@@ -317,6 +317,8 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
       status: 'answered',
       ...(payload.value !== undefined ? { value: payload.value } : {}),
       ...(payload.answers ? { answers: payload.answers } : {}),
+      ...(payload.decisions ? { decisions: payload.decisions } : {}),
+      ...(payload.edits ? { edits: payload.edits } : {}),
       ...(payload.note ? { note: payload.note } : {}),
       answeredAt: Date.now(),
     });

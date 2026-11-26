@@ -9,10 +9,10 @@
  *  - multiselect: checkbox group + optional free-text other
  *  - form: schema-driven via the domain/interactionForm engine
  *
- * `confirm` entries are rendered by the existing approval UI (ToolCall), and
- * `plan-approval` delegates to PlanApprovalCard (Phase 5) — both return null
- * here. CodexUserInputCard and CodebuddyElicitationCard are thin wrappers
- * that keep their own i18n keys via `labels`.
+ * `confirm` entries are rendered by the existing approval UI (ToolCall), so
+ * this card returns null for them; `plan-approval` delegates to
+ * PlanApprovalCard. CodexUserInputCard and CodebuddyElicitationCard are thin
+ * wrappers that keep their own i18n keys via `labels`.
  */
 
 import React, { useCallback, useId, useMemo, useState } from 'react';
@@ -28,8 +28,13 @@ import {
   type InteractionFormField,
   type InteractionFormValidationIssue,
 } from '../../domain/interactionForm';
-import type { InteractionRequest } from '../../infrastructure/ai/shared/interaction/types';
+import type {
+  InteractionRequest,
+  PlanStepView,
+  StepDecision,
+} from '../../infrastructure/ai/shared/interaction/types';
 import { Button } from '../ui/button';
+import { PlanApprovalCard } from './PlanApprovalCard';
 
 export interface InteractionCardLabels {
   title?: string;
@@ -57,6 +62,10 @@ export interface InteractionCardSubmitPayload {
   value?: unknown;
   /** Codex-compatible shape for the questions rendering. */
   answers?: Record<string, { answers: string[] }>;
+  /** Plan approval: per-step decisions (PlanApprovalCard). */
+  decisions?: Record<string, StepDecision>;
+  /** Plan approval: step patches the user applied (PlanApprovalCard). */
+  edits?: Record<string, Partial<PlanStepView>>;
   note?: string;
 }
 
@@ -205,7 +214,18 @@ export const InteractionCard: React.FC<InteractionCardProps> = ({
     }
   };
 
-  if (request.kind === 'confirm' || request.kind === 'plan-approval') return null;
+  // `confirm` belongs to the existing approval UI (ToolCall card).
+  if (request.kind === 'confirm') return null;
+  if (request.kind === 'plan-approval') {
+    return (
+      <PlanApprovalCard
+        request={request}
+        onSubmit={onSubmit ? (payload) => onSubmit(payload) : undefined}
+        onSkip={onSkip}
+        onDefer={onDefer}
+      />
+    );
+  }
 
   const headerTitle = labels?.title ?? request.title ?? t('ai.interaction.title');
   const headerDescription = labels?.description ?? request.why ?? request.description;

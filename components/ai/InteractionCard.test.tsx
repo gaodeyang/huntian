@@ -67,15 +67,39 @@ test('InteractionCard renders the localized select card with note, skip and defe
   assert.match(markup, /Answer later/);
 });
 
-test('InteractionCard renders nothing for confirm and plan-approval kinds', () => {
-  for (const kind of ['confirm', 'plan-approval'] as const) {
-    const markup = renderToStaticMarkup(
-      <I18nProvider locale="en">
-        <InteractionCard request={{ ...baseRequest, kind }} onSubmit={() => {}} />
-      </I18nProvider>,
-    );
-    assert.equal(markup, '');
-  }
+test('InteractionCard renders nothing for confirm and delegates plan-approval', () => {
+  const confirmMarkup = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <InteractionCard request={{ ...baseRequest, kind: 'confirm' }} onSubmit={() => {}} />
+    </I18nProvider>,
+  );
+  assert.equal(confirmMarkup, '');
+
+  const planMarkup = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <InteractionCard
+        request={{
+          ...baseRequest,
+          kind: 'plan-approval',
+          title: 'Restart the web tier',
+          planId: 'plan_1',
+          persistence: 'session',
+          steps: [{
+            id: 's1',
+            title: 'Check the error log',
+            invocation: { capabilityId: 'terminal.execute', args: { command: 'tail log' } },
+          }],
+        }}
+        onSubmit={() => {}}
+        onDefer={() => {}}
+      />
+    </I18nProvider>,
+  );
+  assert.match(planMarkup, /Restart the web tier/);
+  assert.match(planMarkup, /Check the error log/);
+  assert.match(planMarkup, /terminal\.execute/);
+  assert.match(planMarkup, /Submit decisions/);
+  assert.match(planMarkup, /Answer later/);
 });
 
 test('select mode submits the stable option value plus an optional note', async () => {
