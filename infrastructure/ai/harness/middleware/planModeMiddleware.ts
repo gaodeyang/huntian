@@ -1,0 +1,66 @@
+/**
+ * Plan-mode gate (docs/huntian/spec.md §3, interactions.md §5.3): while a
+ * plan is live, the model may read and plan but never write directly —
+ * writes execute only as approved plan steps replayed by the wave scheduler.
+ *
+ * This is AgentScope's DENIED pattern: the middleware short-circuits the
+ * call with a synthetic execution-denied result, and the LOOP writes it back
+ * as an ordinary tool-result, keeping tool_use/tool_result pairing intact.
+ */
+
+import {
+  globalOpsPlanStore,
+  type OpsPlanStore,
+  type PlanStatus,
+} from '../policy/planStore';
+import type { ActingOutcome, MiddlewareBase } from './types';
+
+/** Harness-local meta tools that must keep working while a plan is live. */
+export const PLAN_MODE_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
+  'ask_user',
+  'plan_propose',
+  'todo_write',
+  'todo_read',
+]);
+
+/** Plan statuses during which direct writes are blocked. */
+const GATED_STATUSES: ReadonlySet<PlanStatus> = new Set([
+  'draft',
+  'awaiting_approval',
+  'approved',
+  'executing',
+]);
+
+function denial(reason: string): ActingOutcome {
+  return {
+    output: { type: 'execution-denied', reason },
+    isError: true,
+    preview: reason,
+  };
+}
+
+export interface PlanModeMiddlewareOptions {
+  planStore?: OpsPlanStore;
+}
+
+export function createPlanModeMiddleware(options: PlanModeMiddlewareOptions = {}): MiddlewareBase {
+  const store = options.planStore ?? globalOpsPlanStore;
+  return {
+    name: 'plan-mode',
+    async onActing(ctx, next) {
+      // Scheduler-driven replays carry the plan grant key — they ARE the
+      // approved plan steps and must not be gated a second time.
+      if (ctx.call.plan) return next();
+      // Reads always pass: the model needs them to build and repair plans.
+      if (!ctx.call.policy?.write) return next();
+      if (PLAN_MODE_EXEMPT_TOOLS.has(ctx.call.toolName)) return next();
+      const plan = store.get(ctx.chatSessionId);
+      if (!plan || !GATED_STATUSES.has(plan.status)) return next();
+      return denial(
+        `Plan mode: plan ${plan.id} is ${plan.status}. Write operations execute only as`
+        + ' approved plan steps through the plan scheduler — do not call write tools directly'
+        + ' while a plan is active.',
+      );
+    },
+  };
+}

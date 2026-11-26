@@ -1,0 +1,235 @@
+/**
+ * Plan approval — binds the plan store to the interaction protocol
+ * (docs/huntian/interactions.md §4.5 and §5.3, spec.md §3.1).
+ *
+ * The gate request is only the wake-up: every decision, edit and grant is
+ * applied to the OpsPlanStore, which is the source of truth the wave
+ * scheduler subscribes to. Approval may arrive minutes later or after a
+ * restart, so nothing here awaits scheduler state — it only mutates the
+ * store and reports what changed.
+ */
+
+import { requestInteraction as defaultRequestInteraction } from '../../shared/interaction/gate';
+import type {
+  InteractionAnswer,
+  InteractionRequest,
+  InteractionScope,
+  InteractionStatus,
+  PlanStepView,
+} from '../../shared/interaction/types';
+import {
+  canonicalJson,
+  globalOpsPlanStore,
+  invocationHash,
+  sharedPlanGrantStore,
+  type OpsPlan,
+  type OpsPlanStore,
+  type PlanStep,
+} from './planStore';
+import type { InMemoryPlanGrantStore } from './permissionEngine';
+
+export interface PlanApprovalDeps {
+  planStore?: OpsPlanStore;
+  grants?: InMemoryPlanGrantStore;
+  /** Injectable for tests (same pattern as askUserTool). */
+  requestInteraction?: typeof defaultRequestInteraction;
+}
+
+export interface PlanApprovalOptions {
+  /** Override the generated interaction id (re-approval needs a fresh one). */
+  interactionId?: string;
+  turnId?: string;
+  scope?: InteractionScope;
+  timeoutMs?: number;
+}
+
+/** The card renders exactly what will run — frozen invocations included. */
+export function toPlanStepViews(plan: OpsPlan): PlanStepView[] {
+  return plan.steps.map((step) => ({
+    id: step.id,
+    title: step.title,
+    ...(step.detail ? { detail: step.detail } : {}),
+    ...(step.hosts.length ? { hosts: [...step.hosts] } : {}),
+    ...(step.capabilityId ? { capabilityId: step.capabilityId } : {}),
+    ...(step.dependsOn.length ? { dependsOn: [...step.dependsOn] } : {}),
+    ...(step.invocation
+      ? { invocation: { capabilityId: step.invocation.capabilityId, args: step.invocation.args } }
+      : {}),
+  }));
+}
+
+export function buildPlanApprovalRequest(
+  plan: OpsPlan,
+  options: PlanApprovalOptions = {},
+): InteractionRequest {
+  return {
+    // A re-approval after edits is a NEW interaction: the gate mirror resolves
+    // already-answered ids instantly (gate.ts findMirroredOutcome).
+    interactionId: options.interactionId ?? `plan-approval_${plan.id}_${Date.now()}`,
+    kind: 'plan-approval',
+    source: 'huntian',
+    backend: 'policy-ops',
+    chatSessionId: plan.chatSessionId,
+    ...(options.turnId ? { turnId: options.turnId } : {}),
+    title: plan.goal,
+    planId: plan.id,
+    steps: toPlanStepViews(plan),
+    ...(options.scope ? { scope: options.scope } : {}),
+    // The card must outlive the turn — approval can come after a restart.
+    persistence: 'session',
+    ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+    allowDefer: true,
+  };
+}
+
+export interface PlanApprovalOutcome {
+  status: InteractionStatus;
+  /** The plan after decisions/edits were applied (absent when unknown). */
+  plan?: OpsPlan;
+  /** Contradictions the card should have blocked; the store cascade is the backstop. */
+  contradictions: string[];
+  /** Model-facing summary written into the plan tool's result. */
+  summary: string;
+}
+
+function toStepPatch(patch: Partial<PlanStepView>): Partial<Omit<PlanStep, 'id' | 'status'>> {
+  const { invocation, ...rest } = patch;
+  return {
+    ...rest,
+    ...(invocation
+      ? { invocation: { capabilityId: invocation.capabilityId, args: invocation.args ?? {} } }
+      : {}),
+  };
+}
+
+function summarize(plan: OpsPlan): string {
+  const counts = { approved: 0, rejected: 0, pending: 0 };
+  for (const step of plan.steps) {
+    if (step.status === 'approved') counts.approved += 1;
+    else if (step.status === 'rejected') counts.rejected += 1;
+    else counts.pending += 1;
+  }
+  if (plan.status === 'rejected') {
+    return 'The user rejected the plan. Do not execute any of its steps; propose a revised plan if the goal still stands.';
+  }
+  const parts = [`${counts.approved} approved`];
+  if (counts.rejected) parts.push(`${counts.rejected} rejected`);
+  if (counts.pending) parts.push(`${counts.pending} awaiting re-approval after edits`);
+  return `The user decided on plan ${plan.id}: ${parts.join(', ')}.`
+    + (counts.pending
+      ? ' Edited steps re-enter approval — propose them again before executing.'
+      : '');
+}
+
+/**
+ * Applies an approval answer to the store (spec.md §3.1):
+ *
+ * 1. Edits first — an edit that changes a frozen invocation revokes that
+ *    step's grant (hash mismatch) and returns the step to `pending`.
+ * 2. Then decisions — rejection cascades to transitive dependents inside the
+ *    store; contradictions are reported but cannot be persisted.
+ * 3. Finally grants are (re-)issued for every step that ended `approved`
+ *    with a frozen invocation — one-shot keys spent at engine stage 4.
+ */
+export async function applyPlanAnswer(
+  planId: string,
+  answer: InteractionAnswer,
+  deps: PlanApprovalDeps = {},
+): Promise<PlanApprovalOutcome> {
+  const store = deps.planStore ?? globalOpsPlanStore;
+  const grants = deps.grants ?? sharedPlanGrantStore;
+  const plan = store.getById(planId);
+  if (!plan) {
+    return {
+      status: answer.status,
+      contradictions: [],
+      summary: `Plan ${planId} no longer exists; the approval answer was discarded.`,
+    };
+  }
+  if (answer.status !== 'answered') {
+    const byStatus: Record<string, string> = {
+      deferred: `The user deferred approval of plan ${planId}; it remains awaiting approval. Continue with work that does not depend on it.`,
+      skipped: `The user skipped approval of plan ${planId}; it remains awaiting approval.`,
+      timeout: `Approval of plan ${planId} timed out; it remains awaiting approval.`,
+      cancelled: `Approval of plan ${planId} was cancelled because the turn is stopping.`,
+    };
+    return {
+      status: answer.status,
+      plan,
+      contradictions: [],
+      summary: byStatus[answer.status] ?? `Plan ${planId} was not approved.`,
+    };
+  }
+
+  // 1. Edits — revoke grants whose frozen invocation is about to change.
+  if (answer.edits) {
+    const patches: Record<string, Partial<Omit<PlanStep, 'id' | 'status'>>> = {};
+    for (const [stepId, patch] of Object.entries(answer.edits)) {
+      const step = plan.steps.find(candidate => candidate.id === stepId);
+      const nextInvocation = patch.invocation
+        ? { capabilityId: patch.invocation.capabilityId, args: patch.invocation.args ?? {} }
+        : undefined;
+      const invocationChanged = step?.invocation !== undefined && nextInvocation !== undefined
+        && canonicalJson(nextInvocation) !== canonicalJson(step.invocation);
+      if (step?.invocation && invocationChanged) {
+        grants.revoke({
+          planId,
+          stepId,
+          invocationHash: await invocationHash(step.invocation),
+        });
+      }
+      patches[stepId] = toStepPatch(patch);
+    }
+    store.applyEdits(planId, patches);
+  }
+
+  // 2. Decisions — surface contradictions, then let the store cascade win.
+  const decisions = answer.decisions ?? {};
+  const contradictions = store.detectContradictions(planId, decisions);
+  store.applyDecisions(planId, decisions);
+
+  // 3. Issue one-shot grants for every approved frozen invocation.
+  const updated = store.getById(planId);
+  if (updated) {
+    for (const step of updated.steps) {
+      if (step.status !== 'approved' || !step.invocation) continue;
+      grants.add({
+        planId,
+        stepId: step.id,
+        invocationHash: await invocationHash(step.invocation),
+      });
+    }
+  }
+
+  return {
+    status: 'answered',
+    plan: updated,
+    contradictions,
+    summary: updated ? summarize(updated) : `Plan ${planId} was removed during approval.`,
+  };
+}
+
+/**
+ * Raises the plan-approval card and applies whatever comes back. The returned
+ * outcome never throws on a non-answered status — the caller (the plan tool)
+ * decides how to continue the turn.
+ */
+export async function requestPlanApproval(
+  planId: string,
+  deps: PlanApprovalDeps = {},
+  options: PlanApprovalOptions = {},
+): Promise<PlanApprovalOutcome> {
+  const store = deps.planStore ?? globalOpsPlanStore;
+  const requestInteraction = deps.requestInteraction ?? defaultRequestInteraction;
+  const plan = store.getById(planId);
+  if (!plan) {
+    return {
+      status: 'cancelled',
+      contradictions: [],
+      summary: `Plan ${planId} no longer exists; approval was not requested.`,
+    };
+  }
+  const request = buildPlanApprovalRequest(plan, options);
+  const answer = await requestInteraction(request);
+  return applyPlanAnswer(planId, answer, deps);
+}

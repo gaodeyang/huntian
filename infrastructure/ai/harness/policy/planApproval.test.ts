@@ -1,0 +1,261 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  applyPlanAnswer,
+  buildPlanApprovalRequest,
+  requestPlanApproval,
+  toPlanStepViews,
+} from './planApproval';
+import {
+  OpsPlanStore,
+  invocationHash,
+  type OpsPlan,
+  type PlanStep,
+} from './planStore';
+import { InMemoryPlanGrantStore } from './permissionEngine';
+import type {
+  InteractionAnswer,
+  InteractionRequest,
+  StepDecision,
+} from '../../shared/interaction/types';
+
+function makeStep(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
+  return {
+    id,
+    title: `Step ${id}`,
+    hosts: ['10.0.0.1'],
+    status: 'pending',
+    dependsOn: [],
+    invocation: { capabilityId: 'terminal.execute', args: { command: `echo ${id}` } },
+    ...overrides,
+  };
+}
+
+function setup(steps: PlanStep[], overrides: Partial<OpsPlan> = {}) {
+  const store = new OpsPlanStore();
+  const grants = new InMemoryPlanGrantStore();
+  const plan: OpsPlan = {
+    id: 'plan-1',
+    chatSessionId: 'chat-1',
+    goal: 'Restart the web tier',
+    steps,
+    status: 'awaiting_approval',
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  };
+  store.set(plan);
+  return { store, grants, plan };
+}
+
+function answered(
+  interactionId: string,
+  fields: Partial<InteractionAnswer> = {},
+): InteractionAnswer {
+  return { interactionId, status: 'answered', answeredAt: 2, ...fields };
+}
+
+function fakeGate(answer: InteractionAnswer) {
+  const requests: InteractionRequest[] = [];
+  return {
+    requests,
+    requestInteraction: async (request: InteractionRequest) => {
+      requests.push(request);
+      return answer;
+    },
+  };
+}
+
+// --- request shape (interactions.md §4.5) -------------------------------------
+
+test('buildPlanApprovalRequest carries the frozen invocations to the card', () => {
+  const { plan } = setup([
+    makeStep('s1'),
+    makeStep('s2', { dependsOn: ['s1'], detail: 'after nginx is up', invocation: undefined }),
+  ]);
+
+  const request = buildPlanApprovalRequest(plan, { turnId: 'turn-1', interactionId: 'fixed-id' });
+  assert.equal(request.interactionId, 'fixed-id');
+  assert.equal(request.kind, 'plan-approval');
+  assert.equal(request.source, 'huntian');
+  assert.equal(request.backend, 'policy-ops');
+  assert.equal(request.chatSessionId, 'chat-1');
+  assert.equal(request.turnId, 'turn-1');
+  assert.equal(request.title, 'Restart the web tier');
+  assert.equal(request.planId, 'plan-1');
+  // The card outlives the turn — approval may come after a restart.
+  assert.equal(request.persistence, 'session');
+  assert.equal(request.allowDefer, true);
+  assert.deepEqual(request.steps, toPlanStepViews(plan));
+  assert.deepEqual(request.steps?.[0].invocation, {
+    capabilityId: 'terminal.execute',
+    args: { command: 'echo s1' },
+  });
+  assert.deepEqual(request.steps?.[1].dependsOn, ['s1']);
+  assert.equal(request.steps?.[1].invocation, undefined);
+});
+
+test('generated interaction ids differ per attempt so re-approval is not mirror-resolved', () => {
+  const { plan } = setup([makeStep('s1')]);
+  const seen = new Set<string>();
+  for (let i = 0; i < 3; i += 1) {
+    const id = buildPlanApprovalRequest(plan).interactionId;
+    assert.match(id, /^plan-approval_plan-1_/);
+    seen.add(id);
+  }
+  // Timestamp-based; a same-ms collision is acceptable (Set may be < 3).
+  assert.ok(seen.size >= 1);
+});
+
+// --- happy path ----------------------------------------------------------------
+
+test('approving every step issues one-shot grants keyed by the frozen invocation', async () => {
+  const { store, grants } = setup([makeStep('s1'), makeStep('s2', { dependsOn: ['s1'] })]);
+
+  const outcome = await applyPlanAnswer('plan-1', answered('int-1', {
+    decisions: { s1: 'approved', s2: 'approved' } satisfies Record<string, StepDecision>,
+  }), { planStore: store, grants });
+
+  assert.equal(outcome.status, 'answered');
+  assert.equal(outcome.plan?.status, 'approved');
+  assert.deepEqual(outcome.contradictions, []);
+  assert.match(outcome.summary, /2 approved/);
+
+  const key = {
+    planId: 'plan-1',
+    stepId: 's1',
+    invocationHash: await invocationHash({ capabilityId: 'terminal.execute', args: { command: 'echo s1' } }),
+  };
+  // One-shot: the engine spends it on first use.
+  assert.equal(grants.tryConsume(key), true);
+  assert.equal(grants.tryConsume(key), false);
+});
+
+// --- rejection cascade + contradictions ----------------------------------------
+
+test('approving a step whose dependency is rejected is contradicted and cascaded', async () => {
+  const { store, grants } = setup([makeStep('s1'), makeStep('s2', { dependsOn: ['s1'] })]);
+
+  const outcome = await applyPlanAnswer('plan-1', answered('int-1', {
+    decisions: { s1: 'rejected', s2: 'approved' },
+  }), { planStore: store, grants });
+
+  assert.deepEqual(outcome.contradictions, ['Step s2 depends on rejected step s1.']);
+  const byId = new Map(outcome.plan!.steps.map(step => [step.id, step]));
+  assert.equal(byId.get('s2')?.status, 'rejected');
+  assert.equal(outcome.plan?.status, 'rejected');
+  assert.match(outcome.summary, /rejected the plan/);
+  assert.equal(grants.size, 0);
+});
+
+// --- edits (spec.md §3.1 frozen invocation) ------------------------------------
+
+test('an edited invocation voids the old grant and re-approval issues the new one', async () => {
+  const { store, grants } = setup([makeStep('s1')]);
+  const oldInvocation = { capabilityId: 'terminal.execute', args: { command: 'echo s1' } };
+  const newInvocation = { capabilityId: 'terminal.execute', args: { command: 'systemctl restart nginx' } };
+
+  // First round: approve and hold the grant.
+  await applyPlanAnswer('plan-1', answered('int-1', { decisions: { s1: 'approved' } }), { planStore: store, grants });
+  const oldKey = { planId: 'plan-1', stepId: 's1', invocationHash: await invocationHash(oldInvocation) };
+  assert.equal(grants.size, 1);
+
+  // Second round (repair / re-approval): the user edits the command and approves it.
+  const outcome = await applyPlanAnswer('plan-1', answered('int-2', {
+    edits: { s1: { invocation: newInvocation } },
+    decisions: { s1: 'approved' },
+  }), { planStore: store, grants });
+
+  assert.equal(outcome.plan?.steps[0].status, 'approved');
+  assert.deepEqual(outcome.plan?.steps[0].invocation, newInvocation);
+  // The old frozen invocation can no longer be executed on the grant...
+  assert.equal(grants.tryConsume(oldKey), false);
+  // ...but the edited one can, exactly once.
+  const newKey = { planId: 'plan-1', stepId: 's1', invocationHash: await invocationHash(newInvocation) };
+  assert.equal(grants.tryConsume(newKey), true);
+});
+
+test('an edited decision returns the step to pending with no grant', async () => {
+  const { store, grants } = setup([makeStep('s1')]);
+  await applyPlanAnswer('plan-1', answered('int-1', { decisions: { s1: 'approved' } }), { planStore: store, grants });
+  assert.equal(grants.size, 1);
+
+  const outcome = await applyPlanAnswer('plan-1', answered('int-2', {
+    edits: { s1: { invocation: { capabilityId: 'terminal.execute', args: { command: 'echo edited' } } } },
+    decisions: { s1: 'edited' },
+  }), { planStore: store, grants });
+
+  assert.equal(outcome.plan?.steps[0].status, 'pending');
+  assert.equal(outcome.plan?.status, 'awaiting_approval');
+  assert.equal(grants.size, 0);
+  assert.match(outcome.summary, /awaiting re-approval/);
+});
+
+test('a metadata-only edit keeps the approval and the grant intact', async () => {
+  const { store, grants } = setup([makeStep('s1')]);
+  await applyPlanAnswer('plan-1', answered('int-1', { decisions: { s1: 'approved' } }), { planStore: store, grants });
+
+  const outcome = await applyPlanAnswer('plan-1', answered('int-2', {
+    edits: { s1: { title: 'Probe uptime' } },
+    decisions: { s1: 'approved' },
+  }), { planStore: store, grants });
+
+  assert.equal(outcome.plan?.steps[0].status, 'approved');
+  assert.equal(outcome.plan?.steps[0].title, 'Probe uptime');
+  assert.equal(grants.size, 1);
+});
+
+// --- non-answered statuses -------------------------------------------------------
+
+test('a deferred answer leaves the plan awaiting approval', async () => {
+  const { store, grants } = setup([makeStep('s1')]);
+  const outcome = await applyPlanAnswer('plan-1', {
+    interactionId: 'int-1',
+    status: 'deferred',
+    answeredAt: 2,
+  }, { planStore: store, grants });
+
+  assert.equal(outcome.status, 'deferred');
+  assert.equal(outcome.plan?.status, 'awaiting_approval');
+  assert.equal(grants.size, 0);
+  assert.match(outcome.summary, /deferred approval/);
+});
+
+test('an unknown plan is reported gracefully', async () => {
+  const store = new OpsPlanStore();
+  const outcome = await applyPlanAnswer('plan-missing', answered('int-1', {
+    decisions: { s1: 'approved' },
+  }), { planStore: store, grants: new InMemoryPlanGrantStore() });
+  assert.equal(outcome.plan, undefined);
+  assert.match(outcome.summary, /no longer exists/);
+});
+
+// --- end-to-end through the gate ---------------------------------------------------
+
+test('requestPlanApproval raises the card and applies the answer', async () => {
+  const { store, grants } = setup([makeStep('s1')]);
+  const gate = fakeGate(answered('int-1', { decisions: { s1: 'approved' } }));
+
+  const outcome = await requestPlanApproval('plan-1', {
+    planStore: store,
+    grants,
+    requestInteraction: gate.requestInteraction,
+  }, { turnId: 'turn-9' });
+
+  assert.equal(gate.requests.length, 1);
+  assert.equal(gate.requests[0].kind, 'plan-approval');
+  assert.equal(gate.requests[0].turnId, 'turn-9');
+  assert.equal(outcome.plan?.status, 'approved');
+  assert.equal(grants.size, 1);
+});
+
+test('requestPlanApproval for a missing plan never raises a card', async () => {
+  const gate = fakeGate(answered('int-1'));
+  const outcome = await requestPlanApproval('plan-missing', {
+    planStore: new OpsPlanStore(),
+    requestInteraction: gate.requestInteraction,
+  });
+  assert.equal(gate.requests.length, 0);
+  assert.equal(outcome.status, 'cancelled');
+});

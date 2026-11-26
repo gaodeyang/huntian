@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createPlanModeMiddleware } from './planModeMiddleware';
+import type { ActingContext, ActingOutcome } from './types';
+import { OpsPlanStore, type OpsPlan, type PlanStatus } from '../policy/planStore';
+
+function actingContext(overrides: Partial<ActingContext['call']> = {}): ActingContext {
+  return {
+    call: {
+      toolCallId: 'call-1',
+      toolName: 'terminal_execute',
+      args: { command: 'systemctl restart nginx' },
+      capabilityId: 'terminal.execute',
+      policy: { write: true },
+      ...overrides,
+    },
+    stepNumber: 1,
+    stepMessages: [],
+    chatSessionId: 'chat-1',
+    turnId: 'turn-1',
+    abortSignal: new AbortController().signal,
+    permissionMode: 'confirm',
+  };
+}
+
+function storeWithPlan(status: PlanStatus): OpsPlanStore {
+  const store = new OpsPlanStore();
+  const plan: OpsPlan = {
+    id: 'plan-1',
+    chatSessionId: 'chat-1',
+    goal: 'Restart the web tier',
+    steps: [{ id: 's1', title: 'Restart nginx', hosts: ['10.0.0.1'], status: 'approved', dependsOn: [] }],
+    status,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  store.set(plan);
+  return store;
+}
+
+const pass: ActingOutcome = {
+  output: { type: 'text', value: 'ok' },
+  isError: false,
+  preview: 'ok',
+};
+
+async function run(store: OpsPlanStore | undefined, ctx: ActingContext) {
+  const middleware = createPlanModeMiddleware(store ? { planStore: store } : {});
+  let nextCalled = false;
+  const outcome = await middleware.onActing!(ctx, async () => {
+    nextCalled = true;
+    return pass;
+  });
+  return { outcome, nextCalled };
+}
+
+test('writes are blocked while the plan is awaiting approval', async () => {
+  const { outcome, nextCalled } = await run(storeWithPlan('awaiting_approval'), actingContext());
+  assert.equal(nextCalled, false);
+  assert.equal(outcome.isError, true);
+  assert.equal(outcome.output.type, 'execution-denied');
+  assert.match((outcome.output as { reason: string }).reason, /Plan mode: plan plan-1 is awaiting_approval/);
+});
+
+test('every live plan status gates writes', async () => {
+  for (const status of ['draft', 'awaiting_approval', 'approved', 'executing'] as const) {
+    const { nextCalled } = await run(storeWithPlan(status), actingContext());
+    assert.equal(nextCalled, false, `${status} must gate writes`);
+  }
+});
+
+test('terminal plan statuses let writes through', async () => {
+  for (const status of ['completed', 'rejected', 'aborted'] as const) {
+    const { nextCalled } = await run(storeWithPlan(status), actingContext());
+    assert.equal(nextCalled, true, `${status} must not gate writes`);
+  }
+});
+
+test('without a plan the middleware is transparent', async () => {
+  const { nextCalled } = await run(new OpsPlanStore(), actingContext());
+  assert.equal(nextCalled, true);
+});
+
+test('reads always pass — the model needs them to build and repair plans', async () => {
+  const { nextCalled } = await run(
+    storeWithPlan('awaiting_approval'),
+    actingContext({ toolName: 'terminal_read', capabilityId: 'terminal.execute', policy: { write: false } }),
+  );
+  assert.equal(nextCalled, true);
+
+  const noPolicy = await run(
+    storeWithPlan('executing'),
+    actingContext({ toolName: 'vault_list', capabilityId: 'vault.list', policy: undefined }),
+  );
+  assert.equal(noPolicy.nextCalled, true);
+});
+
+test('plan-scheduler replays carrying a grant key are never gated', async () => {
+  const { nextCalled } = await run(
+    storeWithPlan('executing'),
+    actingContext({ plan: { planId: 'plan-1', stepId: 's1', invocationHash: 'abc' } }),
+  );
+  assert.equal(nextCalled, true);
+});
+
+test('meta tools stay callable while a plan is live', async () => {
+  for (const toolName of ['ask_user', 'plan_propose', 'todo_write', 'todo_read']) {
+    const { nextCalled } = await run(
+      storeWithPlan('awaiting_approval'),
+      actingContext({ toolName, capabilityId: toolName, policy: { write: true } }),
+    );
+    assert.equal(nextCalled, true, `${toolName} must be exempt`);
+  }
+});
+
+test('only the plan-owning chat session is gated', async () => {
+  const store = storeWithPlan('awaiting_approval');
+  const other: ActingContext = { ...actingContext(), chatSessionId: 'chat-2' };
+  const { nextCalled } = await run(store, other);
+  assert.equal(nextCalled, true);
+});
