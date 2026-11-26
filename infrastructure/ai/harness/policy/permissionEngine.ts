@@ -91,6 +91,11 @@ export class InMemoryPlanGrantStore implements PlanGrantStore {
     return this.grants.delete(InMemoryPlanGrantStore.keyOf(key));
   }
 
+  /** Editing an approved step voids its grant (spec.md §3.1). */
+  revoke(key: PlanGrantKey): boolean {
+    return this.grants.delete(InMemoryPlanGrantStore.keyOf(key));
+  }
+
   get size(): number {
     return this.grants.size;
   }

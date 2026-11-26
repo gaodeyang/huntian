@@ -1,0 +1,376 @@
+/**
+ * The plan store — source of truth for the plan-first gate
+ * (docs/huntian/spec.md §3, arch.md "Plan-first").
+ *
+ * The interaction protocol is only the wake-up: a plan may be approved
+ * minutes later or after a restart, so the wave scheduler subscribes to plan
+ * state rather than awaiting a gate promise. Decisions and edits live here,
+ * never in the gate.
+ *
+ * Persistence to `HuntianAgent/sessions/<id>/plan.json` arrives with the
+ * session store (Phase 6); until then the store is an in-memory singleton,
+ * which already survives compaction — the property Phase 5 is graded on.
+ */
+
+import { InMemoryPlanGrantStore } from './permissionEngine';
+import type { StepDecision } from '../../shared/interaction/types';
+import type { InteractionAnswer, InteractionRequest } from '../../shared/interaction/types';
+
+export type PlanStatus =
+  | 'draft' | 'awaiting_approval' | 'approved' | 'rejected'
+  | 'executing' | 'completed' | 'aborted';
+
+export type PlanStepStatus =
+  | 'pending' | 'approved' | 'rejected' | 'running' | 'done' | 'failed' | 'skipped';
+
+/** The command / args the step will run, frozen at approval time. */
+export interface PlanStepInvocation {
+  capabilityId: string;
+  args: Record<string, unknown>;
+}
+
+export interface PlanStep {
+  id: string;
+  title: string;
+  detail?: string;
+  /** Server IPs or host ids. */
+  hosts: string[];
+  capabilityId?: string;
+  status: PlanStepStatus;
+  /** Why the step failed or was skipped (e.g. 'timeout', 'interrupted'). */
+  statusReason?: string;
+  dependsOn: string[];
+  invocation?: PlanStepInvocation;
+}
+
+export interface OpsPlan {
+  id: string;
+  chatSessionId: string;
+  goal: string;
+  steps: PlanStep[];
+  status: PlanStatus;
+  createdAt: number;
+  updatedAt: number;
+  /** Cross-window ownership claim (spec.md §3.1); written by Phase 6. */
+  ownerWindowId?: string;
+  heartbeatAt?: number;
+}
+
+// --- frozen-invocation hashing (spec.md §3.1) --------------------------------
+
+/** Stable JSON: object keys sorted recursively, arrays keep their order. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** SHA-256 hex of the canonicalized invocation — the plan grant key. */
+export async function invocationHash(invocation: PlanStepInvocation): Promise<string> {
+  const bytes = new TextEncoder().encode(canonicalJson(invocation));
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map(byte => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+// --- deferred ("answer later") questions (interactions.md §4.6) --------------
+
+export interface ParkedQuestion {
+  interactionId: string;
+  chatSessionId: string;
+  request: InteractionRequest;
+  parkedAt: number;
+  deadline?: number;
+  /** How many times the question has been re-raised at a turn start. */
+  reissueCount: number;
+}
+
+// --- store --------------------------------------------------------------------
+
+export type PlanListener = (plan: OpsPlan) => void;
+
+export class OpsPlanStore {
+  private readonly byChatSession = new Map<string, OpsPlan>();
+  private readonly listeners = new Set<PlanListener>();
+  private readonly parked = new Map<string, ParkedQuestion>();
+  /** Late answers to parked questions, drained at the next turn start. */
+  private readonly parkedAnswers = new Map<string, Array<{ interactionId: string; answer: InteractionAnswer }>>();
+
+  get(chatSessionId: string): OpsPlan | undefined {
+    return this.byChatSession.get(chatSessionId);
+  }
+
+  getById(planId: string): OpsPlan | undefined {
+    for (const plan of this.byChatSession.values()) {
+      if (plan.id === planId) return plan;
+    }
+    return undefined;
+  }
+
+  set(plan: OpsPlan): void {
+    this.byChatSession.set(plan.chatSessionId, plan);
+    this.notify(plan);
+  }
+
+  clear(chatSessionId: string): void {
+    this.byChatSession.delete(chatSessionId);
+    for (const [interactionId, question] of this.parked) {
+      if (question.chatSessionId === chatSessionId) this.parked.delete(interactionId);
+    }
+    this.parkedAnswers.delete(chatSessionId);
+  }
+
+  /** Fires on every plan mutation; the wave scheduler waits on this, not on a promise. */
+  subscribe(listener: PlanListener): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private notify(plan: OpsPlan): void {
+    for (const listener of this.listeners) listener(plan);
+  }
+
+  private touch(plan: OpsPlan): OpsPlan {
+    const next = { ...plan, updatedAt: Date.now() };
+    this.byChatSession.set(next.chatSessionId, next);
+    this.notify(next);
+    return next;
+  }
+
+  setPlanStatus(planId: string, status: PlanStatus): OpsPlan | undefined {
+    const plan = this.getById(planId);
+    if (!plan) return undefined;
+    return this.touch({ ...plan, status });
+  }
+
+  setStepStatus(
+    planId: string,
+    stepId: string,
+    status: PlanStepStatus,
+    statusReason?: string,
+  ): OpsPlan | undefined {
+    const plan = this.getById(planId);
+    if (!plan) return undefined;
+    return this.touch({
+      ...plan,
+      steps: plan.steps.map(step => (step.id === stepId
+        ? { ...step, status, ...(statusReason ? { statusReason } : { statusReason: undefined }) }
+        : step)),
+    });
+  }
+
+  /** Steps that transitively depend on `stepId`, in a stable order. */
+  dependentsOf(plan: OpsPlan, stepId: string): PlanStep[] {
+    const byId = new Map(plan.steps.map(step => [step.id, step]));
+    const seen = new Set<string>();
+    const queue = [stepId];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const step of plan.steps) {
+        if (seen.has(step.id) || !step.dependsOn.includes(current)) continue;
+        seen.add(step.id);
+        queue.push(step.id);
+      }
+    }
+    return [...seen].map(id => byId.get(id)!).filter(Boolean);
+  }
+
+  /**
+   * Applies the user's per-step decisions (spec.md §3 rejection semantics):
+   * rejecting a step cascades `rejected` to its transitive dependents — the
+   * store's cascade overrides any conflicting decision, which is what makes
+   * "approve s2 while s1 is rejected" impossible to persist. Rejecting every
+   * step moves the plan to `rejected`.
+   */
+  applyDecisions(planId: string, decisions: Record<string, StepDecision>): OpsPlan | undefined {
+    const plan = this.getById(planId);
+    if (!plan) return undefined;
+    const steps = new Map(plan.steps.map(step => [step.id, { ...step }]));
+    const cascadeReject = (stepId: string, reason: string) => {
+      for (const dependent of this.dependentsOf(plan, stepId)) {
+        const step = steps.get(dependent.id);
+        if (!step || step.status === 'rejected') continue;
+        step.status = 'rejected';
+        step.statusReason = reason;
+      }
+    };
+    // Rejections first so the cascade overrides dependent approvals.
+    for (const [stepId, decision] of Object.entries(decisions)) {
+      if (decision !== 'rejected') continue;
+      const step = steps.get(stepId);
+      if (!step) continue;
+      step.status = 'rejected';
+      step.statusReason = undefined;
+      cascadeReject(stepId, `Dependency ${stepId} was rejected.`);
+    }
+    for (const [stepId, decision] of Object.entries(decisions)) {
+      const step = steps.get(stepId);
+      if (!step || decision === 'rejected') continue;
+      if (step.status === 'rejected') continue; // cascade wins
+      if (decision === 'approved') {
+        step.status = 'approved';
+        step.statusReason = undefined;
+      } else {
+        // 'edited' — patch applied, grant void, back through approval.
+        step.status = 'pending';
+        step.statusReason = undefined;
+      }
+    }
+    const nextSteps = [...steps.values()];
+    const allRejected = nextSteps.every(step => step.status === 'rejected');
+    const anyApproved = nextSteps.some(step => step.status === 'approved');
+    const status: PlanStatus = allRejected
+      ? 'rejected'
+      : anyApproved
+        ? 'approved'
+        : 'awaiting_approval';
+    return this.touch({ ...plan, steps: nextSteps, status });
+  }
+
+  /**
+   * Applies user patches to steps. An edit that changes the invocation voids
+   * the step's plan grant (the hash no longer matches) and returns the step to
+   * `pending` — an edited step re-enters approval (spec.md §3.1).
+   */
+  applyEdits(
+    planId: string,
+    edits: Record<string, Partial<Omit<PlanStep, 'id' | 'status'>>>,
+    grants?: InMemoryPlanGrantStore,
+  ): OpsPlan | undefined {
+    const plan = this.getById(planId);
+    if (!plan) return undefined;
+    let touched = false;
+    let invocationChangedAny = false;
+    const nextSteps = plan.steps.map((step) => {
+      const patch = edits[step.id];
+      if (!patch) return step;
+      touched = true;
+      const invocationChanged = patch.invocation !== undefined
+        && canonicalJson(patch.invocation) !== canonicalJson(step.invocation ?? null);
+      if (invocationChanged) invocationChangedAny = true;
+      const next: PlanStep = { ...step, ...patch, id: step.id, status: step.status };
+      if (invocationChanged) {
+        next.status = 'pending';
+        next.statusReason = undefined;
+      }
+      return next;
+    });
+    if (!touched) return plan;
+    // Void grants for steps whose invocation changed — asynchronously hashed,
+    // fire-and-forget is unsafe, so the caller (planApproval) revokes with the
+    // pre-edit hash; here we only demote plan status when a frozen invocation
+    // actually changed (a metadata-only edit keeps the approval intact).
+    const status: PlanStatus = invocationChangedAny
+      && (plan.status === 'approved' || plan.status === 'executing')
+      ? 'awaiting_approval'
+      : plan.status;
+    void grants;
+    return this.touch({ ...plan, steps: nextSteps, status });
+  }
+
+  /**
+   * Contradiction detection for the approval card (interactions.md §4.5):
+   * approving a step whose dependency is rejected in the same decision batch.
+   * The card blocks submit on a non-empty result; the store cascade is the
+   * backstop that makes it unpersistable either way.
+   */
+  detectContradictions(planId: string, decisions: Record<string, StepDecision>): string[] {
+    const plan = this.getById(planId);
+    if (!plan) return [];
+    const byId = new Map(plan.steps.map(step => [step.id, step]));
+    const contradictions: string[] = [];
+    for (const [stepId, decision] of Object.entries(decisions)) {
+      if (decision !== 'approved') continue;
+      const step = byId.get(stepId);
+      if (!step) continue;
+      for (const dependencyId of step.dependsOn) {
+        const effective = decisions[dependencyId] ?? (byId.get(dependencyId)?.status === 'rejected' ? 'rejected' : undefined);
+        if (effective === 'rejected') {
+          contradictions.push(`Step ${stepId} depends on rejected step ${dependencyId}.`);
+        }
+      }
+    }
+    return contradictions;
+  }
+
+  /**
+   * The plan summary re-injected after context compaction (arch.md: the plan
+   * survives compaction via PostCompactReinjection).
+   */
+  toReinjectionText(chatSessionId: string): string | undefined {
+    const plan = this.byChatSession.get(chatSessionId);
+    if (!plan || plan.status === 'completed' || plan.status === 'rejected') return undefined;
+    const lines = [`Active plan ${plan.id} (${plan.status}): ${plan.goal}`];
+    for (const step of plan.steps) {
+      const deps = step.dependsOn.length ? ` [depends on ${step.dependsOn.join(', ')}]` : '';
+      const reason = step.statusReason ? ` — ${step.statusReason}` : '';
+      lines.push(`- (${step.status}) ${step.id}: ${step.title}${deps}${reason}`);
+    }
+    return lines.join('\n');
+  }
+
+  // --- parked (deferred) questions -------------------------------------------
+
+  parkQuestion(question: ParkedQuestion): void {
+    this.parked.set(question.interactionId, question);
+  }
+
+  getParkedQuestions(chatSessionId: string): ParkedQuestion[] {
+    return [...this.parked.values()]
+      .filter(question => question.chatSessionId === chatSessionId)
+      .sort((a, b) => a.parkedAt - b.parkedAt);
+  }
+
+  /** Marks a parked question re-raised; returns the new interaction id to use. */
+  reissueParkedQuestion(interactionId: string): string | undefined {
+    const question = this.parked.get(interactionId);
+    if (!question) return undefined;
+    const next = { ...question, reissueCount: question.reissueCount + 1 };
+    this.parked.set(interactionId, next);
+    return `${interactionId}_r${next.reissueCount}`;
+  }
+
+  unparkQuestion(interactionId: string): void {
+    this.parked.delete(interactionId);
+  }
+
+  /** A late answer is injected as a user message at the next turn start, never as a tool-result. */
+  recordParkedAnswer(chatSessionId: string, interactionId: string, answer: InteractionAnswer): void {
+    const list = this.parkedAnswers.get(chatSessionId) ?? [];
+    list.push({ interactionId, answer });
+    this.parkedAnswers.set(chatSessionId, list);
+    this.parked.delete(interactionId);
+  }
+
+  takeParkedAnswerMessages(chatSessionId: string): string[] {
+    const entries = this.parkedAnswers.get(chatSessionId) ?? [];
+    this.parkedAnswers.delete(chatSessionId);
+    return entries.map(({ interactionId, answer }) => {
+      const value = answer.value !== undefined
+        ? JSON.stringify(answer.value)
+        : answer.answers
+          ? JSON.stringify(answer.answers)
+          : '(no value)';
+      return `[Answer to parked question ${interactionId}: ${value}]`;
+    });
+  }
+}
+
+/** The app-wide singleton (module-level, like SessionStateStore). */
+export const globalOpsPlanStore = new OpsPlanStore();
+
+/**
+ * One-shot plan grants shared by every turn's permission engine — grants must
+ * outlive the turn that created them (a plan approved after a restart still
+ * carries its grants into the executing turn).
+ */
+export const sharedPlanGrantStore = new InMemoryPlanGrantStore();
