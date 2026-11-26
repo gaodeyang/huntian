@@ -24,6 +24,7 @@ import {
 import { localStorageAdapter } from '../../persistence/localStorageAdapter';
 import { STORAGE_KEY_AI_PERMISSION_GRANTS } from '../../config/storageKeys';
 import { globalTraceStore } from '../harness/traceStore';
+import type { AgentBackend } from '../harness/types';
 import {
   getActivePermissionGrants,
   matchPermissionGrant,
@@ -41,6 +42,8 @@ export interface ApprovalRequest {
   chatSessionId?: string;
   capabilityId?: string;
   source?: 'catty' | 'mcp' | 'codex-app-server';
+  /** Harness backend that raised the request; falls back to `source` mapping. */
+  backend?: AgentBackend;
   approvalType?: 'command' | 'file-change' | 'permissions';
   itemId?: string;
   allowSession?: boolean;
@@ -128,7 +131,8 @@ function emitApprovalEvent(
   const base = {
     sessionId,
     chatSessionId: request.chatSessionId,
-    backend: request.source === 'codex-app-server' ? 'external-sdk' as const : 'catty' as const,
+    backend: request.backend
+      ?? (request.source === 'codex-app-server' ? 'external-sdk' as const : 'catty' as const),
     timestamp: Date.now(),
     toolCallId: request.toolCallId,
     toolName: request.toolName,

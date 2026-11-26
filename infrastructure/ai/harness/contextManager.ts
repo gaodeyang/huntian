@@ -21,6 +21,7 @@ import { estimateModelMessagesTokensWithKind } from './tokenEstimator';
 import { pruneStaleToolContext } from './staleContextPruner';
 import type { PrepareStepContextInput } from './turnDrivers/types';
 import type {
+  AgentBackend,
   AgentEventListener,
   CompactionTrace,
   ContextPrepareResult,
@@ -33,7 +34,7 @@ import { pruneFirstModelMessage } from './compactionPruner';
 
 export interface PrepareTurnContextInput {
   messages: ModelMessage[];
-  backend: 'catty' | 'external-bridge';
+  backend: 'catty' | 'policy-ops' | 'external-bridge';
   contextWindow?: number;
   reservedTokens?: number;
   maxOutputTokens?: number;
@@ -57,6 +58,10 @@ export interface PostCompactReinjection {
   pendingToolHandleIds?: string[];
 }
 
+function toEventBackend(backend: PrepareTurnContextInput['backend']): AgentBackend {
+  return backend === 'external-bridge' ? 'external-sdk' : backend;
+}
+
 function emitCompactionEvent(
   onEvent: AgentEventListener | undefined,
   input: {
@@ -72,7 +77,7 @@ function emitCompactionEvent(
     type: 'compaction',
     sessionId: input.sessionId,
     chatSessionId: input.chatSessionId,
-    backend: input.backend === 'catty' ? 'catty' : 'external-sdk',
+    backend: toEventBackend(input.backend),
     timestamp: Date.now(),
     trace,
   });
@@ -93,7 +98,7 @@ function emitCompactionStart(
     type: 'compaction_start',
     sessionId: input.sessionId,
     chatSessionId: input.chatSessionId,
-    backend: input.backend === 'catty' ? 'catty' : 'external-sdk',
+    backend: toEventBackend(input.backend),
     timestamp: Date.now(),
     trigger,
   });

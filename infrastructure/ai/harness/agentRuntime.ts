@@ -14,6 +14,7 @@ import type {
 import { globalTwoPassCompactionCache } from './twoPassCompaction';
 import { redactSecretsForModel, redactSecretsInValueForModel, setReversibleModelPrivacy } from './modelSecretRedaction';
 import { globalTerminalMonitorGuard } from './terminalMonitorGuard';
+import { getBackendDescriptor } from './backendRegistry';
 import { huntianBridge } from '../../services/huntianBridge';
 
 let turnCounter = 0;
@@ -127,7 +128,8 @@ export class AgentRuntime {
     toolResultDedup.beginTurn();
     const sessionStateStore = this.sessionStateStore;
 
-    if (input.backend === 'catty') {
+    const descriptor = getBackendDescriptor(input.backend);
+    if (descriptor.mergesUserGoal) {
       sessionStateStore.mergeFromUserGoal(chatSessionId, input.userText);
     }
 
@@ -157,14 +159,14 @@ export class AgentRuntime {
       if (event.type === 'tool_result') {
         event = {
           ...event,
-          result: redactSecretsForModel(event.result, input.backend === 'catty' ? chatSessionId : undefined),
+          result: redactSecretsForModel(event.result, descriptor.scopedSecretRedaction ? chatSessionId : undefined),
         };
       }
 
       if (event.type === 'tool_call') {
         event = {
           ...event,
-          args: redactSecretsInValueForModel(event.args, input.backend === 'catty' ? chatSessionId : undefined),
+          args: redactSecretsInValueForModel(event.args, descriptor.scopedSecretRedaction ? chatSessionId : undefined),
         };
         toolCallMeta.set(event.toolCallId, {
           toolName: event.toolName,
@@ -217,9 +219,9 @@ export class AgentRuntime {
     emit({
       id: `turn-start-${turnId}`,
       type: 'turn_start',
-      backendLabel: input.backend === 'external-sdk'
+      backendLabel: descriptor.isExternalAgent
         ? ('agentConfig' in input ? input.agentConfig.name : undefined)
-        : 'catty',
+        : descriptor.label,
     } as AgentEvent);
 
     let reason: TurnResult['reason'] = 'completed';
