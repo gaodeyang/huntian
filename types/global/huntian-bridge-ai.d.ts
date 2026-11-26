@@ -1,7 +1,37 @@
 import type { CodebuddyAdvancedOptions } from '../../infrastructure/ai/types';
+import type { OpsPlan, ParkedQuestion } from '../../infrastructure/ai/harness/policy/planStore';
 
 declare global {
+  /** The persisted `sessions/<chatSessionId>/plan.json` record (spec.md §3.1). */
+  interface HuntianAgentPlanRecord {
+    plan: OpsPlan;
+    /** Ownership claim — the owning window's webContents id. */
+    ownerWindowId?: number;
+    heartbeatAt?: number;
+    reconciledAt?: number;
+  }
+
+  /** One NDJSON line of `memory/audit/<chatSessionId>.ndjson`. */
+  type HuntianAgentAuditRecord = Record<string, unknown>;
+
   interface HuntianBridge {
+    // HuntianAgent session + audit stores (<userData>/HuntianAgent/)
+    huntianSessionGetPlan?(chatSessionId: string): Promise<{ ok: boolean; record?: HuntianAgentPlanRecord | null; callerWindowId?: number; error?: string }>;
+    huntianSessionSetPlan?(chatSessionId: string, record: Partial<HuntianAgentPlanRecord>): Promise<{ ok: boolean; record?: HuntianAgentPlanRecord; error?: string }>;
+    huntianSessionClaimPlan?(chatSessionId: string): Promise<{ ok: boolean; reason?: 'no-plan' | 'owned'; ownerWindowId?: number; heartbeatAt?: number; callerWindowId?: number; error?: string }>;
+    huntianSessionPlanHeartbeat?(chatSessionId: string): Promise<{ ok: boolean; reason?: 'not-owner'; ownerWindowId?: number; heartbeatAt?: number; error?: string }>;
+    huntianSessionReleasePlan?(chatSessionId: string): Promise<{ ok: boolean; reason?: 'not-owner'; error?: string }>;
+    huntianSessionListPlans?(): Promise<{ ok: boolean; entries?: Array<{ chatSessionId: string; record: HuntianAgentPlanRecord }>; error?: string }>;
+    huntianSessionGetDeferred?(chatSessionId: string): Promise<{ ok: boolean; questions?: ParkedQuestion[] | null; error?: string }>;
+    huntianSessionSetDeferred?(chatSessionId: string, questions: ParkedQuestion[]): Promise<{ ok: boolean; error?: string }>;
+    huntianSessionGetTodo?(chatSessionId: string): Promise<{ ok: boolean; todo?: unknown; error?: string }>;
+    huntianSessionSetTodo?(chatSessionId: string, todo: unknown): Promise<{ ok: boolean; error?: string }>;
+    huntianSessionDelete?(chatSessionId: string): Promise<{ ok: boolean; error?: string }>;
+    huntianAuditAppend?(chatSessionId: string, records: HuntianAgentAuditRecord[]): Promise<{ ok: boolean; appended?: number; error?: string }>;
+    huntianAuditRead?(chatSessionId: string): Promise<{ ok: boolean; records?: HuntianAgentAuditRecord[]; error?: string }>;
+    huntianAuditExport?(chatSessionId: string): Promise<{ ok: boolean; filePath?: string; recordCount?: number; error?: string }>;
+    huntianAuditPrune?(): Promise<{ ok: boolean; removed?: number; error?: string }>;
+
     // AI / external agents
     aiPrivacyStatus?(): Promise<{ ok: boolean; enabled?: boolean; error?: string }>;
     aiPrivacyTransform?(request: { chatSessionId: string; operation: 'redact' | 'restore'; value: unknown }): Promise<{ ok: boolean; value?: unknown; error?: string }>;

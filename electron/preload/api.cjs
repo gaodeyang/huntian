@@ -2085,6 +2085,22 @@ function createPreloadApi(ctx) {
   aiPrivacyStatus: async () => ipcRenderer.invoke("huntian:ai:privacy:status"),
   aiPrivacyTransform: async (request) => ipcRenderer.invoke("huntian:ai:privacy:transform", request),
   aiPrivacyClearSession: async (chatSessionId) => ipcRenderer.invoke("huntian:ai:privacy:clear", chatSessionId),
+  // HuntianAgent session + audit stores (<userData>/HuntianAgent/)
+  huntianSessionGetPlan: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:session:plan:get", { chatSessionId }),
+  huntianSessionSetPlan: async (chatSessionId, record) => ipcRenderer.invoke("huntian:agent:session:plan:set", { chatSessionId, record }),
+  huntianSessionClaimPlan: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:session:plan:claim", { chatSessionId }),
+  huntianSessionPlanHeartbeat: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:session:plan:heartbeat", { chatSessionId }),
+  huntianSessionReleasePlan: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:session:plan:release", { chatSessionId }),
+  huntianSessionListPlans: async () => ipcRenderer.invoke("huntian:agent:session:plan:list"),
+  huntianSessionGetDeferred: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:session:deferred:get", { chatSessionId }),
+  huntianSessionSetDeferred: async (chatSessionId, questions) => ipcRenderer.invoke("huntian:agent:session:deferred:set", { chatSessionId, questions }),
+  huntianSessionGetTodo: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:session:todo:get", { chatSessionId }),
+  huntianSessionSetTodo: async (chatSessionId, todo) => ipcRenderer.invoke("huntian:agent:session:todo:set", { chatSessionId, todo }),
+  huntianSessionDelete: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:session:delete", { chatSessionId }),
+  huntianAuditAppend: async (chatSessionId, records) => ipcRenderer.invoke("huntian:agent:audit:append", { chatSessionId, records }),
+  huntianAuditRead: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:audit:read", { chatSessionId }),
+  huntianAuditExport: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:audit:export", { chatSessionId }),
+  huntianAuditPrune: async () => ipcRenderer.invoke("huntian:agent:audit:prune"),
   aiMcpUpdateSessions: async (sessions, chatSessionId, delegationTag) => {
     return ipcRenderer.invoke("huntian:ai:mcp:update-sessions", { sessions, chatSessionId, ...(delegationTag ? { delegationTag } : {}) });
   },
