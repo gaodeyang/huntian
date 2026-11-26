@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildCodebuddyElicitationContent,
-  initialCodebuddyElicitationValues,
-  parseCodebuddyElicitationFields,
-  selectedCodebuddyOptionKey,
-  toggleCodebuddyArrayOption,
-  validateCodebuddyElicitationValues,
-} from './codebuddyElicitationForm';
+  buildInteractionFormContent,
+  initialInteractionFormValues,
+  parseInteractionFormFields,
+  selectedInteractionFormOptionKey,
+  toggleInteractionFormArrayOption,
+  validateInteractionFormValues,
+} from './interactionForm';
 
 test('CodeBuddy elicitation options preserve typed enum and const values', () => {
-  const fields = parseCodebuddyElicitationFields({
+  const fields = parseInteractionFormFields({
     type: 'object',
     properties: {
       retries: {
@@ -36,17 +36,17 @@ test('CodeBuddy elicitation options preserve typed enum and const values', () =>
 
   assert.equal(fields[0].options[1].value, 2);
   assert.equal(fields[1].options[1].value, false);
-  assert.equal(selectedCodebuddyOptionKey(fields[0].options, 1), 'enum:0');
-  assert.deepEqual(initialCodebuddyElicitationValues(fields), { retries: 1 });
+  assert.equal(selectedInteractionFormOptionKey(fields[0].options, 1), 'enum:0');
+  assert.deepEqual(initialInteractionFormValues(fields), { retries: 1 });
 
   let mixed: unknown[] = [];
-  mixed = toggleCodebuddyArrayOption(mixed, 1, true);
-  mixed = toggleCodebuddyArrayOption(mixed, '1', true);
-  mixed = toggleCodebuddyArrayOption(mixed, false, true);
-  mixed = toggleCodebuddyArrayOption(mixed, '1', true);
+  mixed = toggleInteractionFormArrayOption(mixed, 1, true);
+  mixed = toggleInteractionFormArrayOption(mixed, '1', true);
+  mixed = toggleInteractionFormArrayOption(mixed, false, true);
+  mixed = toggleInteractionFormArrayOption(mixed, '1', true);
 
   assert.deepEqual(mixed, [1, '1', false]);
-  assert.deepEqual(buildCodebuddyElicitationContent({
+  assert.deepEqual(buildInteractionFormContent({
     retries: 2,
     enabled: false,
     mixed,
@@ -59,14 +59,14 @@ test('CodeBuddy elicitation options preserve typed enum and const values', () =>
 });
 
 test('CodeBuddy elicitation content excludes stale fields from a replaced schema', () => {
-  const fields = parseCodebuddyElicitationFields({
+  const fields = parseInteractionFormFields({
     type: 'object',
     properties: {
       current: { type: 'string' },
     },
   });
 
-  assert.deepEqual(buildCodebuddyElicitationContent({
+  assert.deepEqual(buildInteractionFormContent({
     stale: 'must not leak',
     current: 'kept',
     omitted: undefined,
@@ -76,7 +76,7 @@ test('CodeBuddy elicitation content excludes stale fields from a replaced schema
 });
 
 test('CodeBuddy elicitation validation enforces numeric and array constraints', () => {
-  const fields = parseCodebuddyElicitationFields({
+  const fields = parseInteractionFormFields({
     type: 'object',
     properties: {
       retries: {
@@ -97,7 +97,7 @@ test('CodeBuddy elicitation validation enforces numeric and array constraints', 
   });
 
   assert.deepEqual(
-    validateCodebuddyElicitationValues(fields, {
+    validateInteractionFormValues(fields, {
       retries: 1,
       choices: ['a'],
     }).map(({ fieldId, code, limit }) => ({ fieldId, code, limit })),
@@ -106,21 +106,21 @@ test('CodeBuddy elicitation validation enforces numeric and array constraints', 
       { fieldId: 'choices', code: 'minItems', limit: 2 },
     ],
   );
-  assert.deepEqual(validateCodebuddyElicitationValues(fields, {
+  assert.deepEqual(validateInteractionFormValues(fields, {
     retries: 10.5,
     choices: ['a', 'b', 'c'],
   }).map(({ fieldId, code, limit }) => ({ fieldId, code, limit })), [
     { fieldId: 'retries', code: 'notInteger', limit: undefined },
     { fieldId: 'choices', code: 'maxItems', limit: 2 },
   ]);
-  assert.deepEqual(validateCodebuddyElicitationValues(fields, {
+  assert.deepEqual(validateInteractionFormValues(fields, {
     retries: 12,
     choices: ['a', 'b'],
   }), []);
 });
 
 test('CodeBuddy elicitation validation reports notInteger for fractional numeric input', () => {
-  const fields = parseCodebuddyElicitationFields({
+  const fields = parseInteractionFormFields({
     type: 'object',
     properties: {
       retries: {
@@ -133,7 +133,7 @@ test('CodeBuddy elicitation validation reports notInteger for fractional numeric
     required: ['retries'],
   });
 
-  const issues = validateCodebuddyElicitationValues(fields, { retries: 3.5 });
+  const issues = validateInteractionFormValues(fields, { retries: 3.5 });
   assert.equal(issues.length, 1);
   assert.equal(issues[0].code, 'notInteger');
   assert.equal(issues[0].fieldId, 'retries');
@@ -141,7 +141,7 @@ test('CodeBuddy elicitation validation reports notInteger for fractional numeric
 });
 
 test('CodeBuddy elicitation validation enforces string lengths, formats, and options', () => {
-  const fields = parseCodebuddyElicitationFields({
+  const fields = parseInteractionFormFields({
     type: 'object',
     properties: {
       name: {
@@ -173,9 +173,9 @@ test('CodeBuddy elicitation validation enforces string lengths, formats, and opt
     required: ['name', 'email', 'date', 'dateTime', 'environment'],
   });
 
-  assert.deepEqual(initialCodebuddyElicitationValues(fields), {});
+  assert.deepEqual(initialInteractionFormValues(fields), {});
   assert.deepEqual(
-    validateCodebuddyElicitationValues(fields, {
+    validateInteractionFormValues(fields, {
       name: 'a',
       email: 'not-an-email',
       date: '2026-02-30',
@@ -190,7 +190,7 @@ test('CodeBuddy elicitation validation enforces string lengths, formats, and opt
       { fieldId: 'environment', code: 'option' },
     ],
   );
-  assert.deepEqual(validateCodebuddyElicitationValues(fields, {
+  assert.deepEqual(validateInteractionFormValues(fields, {
     name: '猫猫',
     email: 'cat@example.com',
     date: '2026-07-27',
@@ -200,7 +200,7 @@ test('CodeBuddy elicitation validation enforces string lengths, formats, and opt
 });
 
 test('CodeBuddy elicitation validation follows standard email and date-time boundaries', () => {
-  const fields = parseCodebuddyElicitationFields({
+  const fields = parseInteractionFormFields({
     type: 'object',
     properties: {
       email: {
@@ -215,16 +215,16 @@ test('CodeBuddy elicitation validation follows standard email and date-time boun
     required: ['email', 'dateTime'],
   });
 
-  assert.deepEqual(validateCodebuddyElicitationValues(fields, {
+  assert.deepEqual(validateInteractionFormValues(fields, {
     email: 'cat+alerts@example.com',
     dateTime: '2026-07-27t15:30:00z',
   }), []);
-  assert.deepEqual(validateCodebuddyElicitationValues(fields, {
+  assert.deepEqual(validateInteractionFormValues(fields, {
     email: 'cat@example.com',
     dateTime: '1990-12-31T23:59:60Z',
   }), []);
   assert.deepEqual(
-    validateCodebuddyElicitationValues(fields, {
+    validateInteractionFormValues(fields, {
       email: 'cat@example..com',
       dateTime: '2026-07-27T15:30:00Z',
     }).map(({ fieldId, code }) => ({ fieldId, code })),
@@ -233,7 +233,7 @@ test('CodeBuddy elicitation validation follows standard email and date-time boun
 });
 
 test('CodeBuddy required fields allow empty values unless size constraints reject them', () => {
-  const fields = parseCodebuddyElicitationFields({
+  const fields = parseInteractionFormFields({
     type: 'object',
     properties: {
       note: { type: 'string' },
@@ -255,7 +255,7 @@ test('CodeBuddy required fields allow empty values unless size constraints rejec
   });
 
   assert.deepEqual(
-    validateCodebuddyElicitationValues(fields, {
+    validateInteractionFormValues(fields, {
       note: '',
       choices: [],
       constrainedNote: '',

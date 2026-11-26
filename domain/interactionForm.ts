@@ -1,17 +1,17 @@
-export interface CodebuddyElicitationOption {
+export interface InteractionFormOption {
   key: string;
   value: unknown;
   label: string;
 }
 
-export interface CodebuddyElicitationField {
+export interface InteractionFormField {
   id: string;
   title: string;
   description: string;
   type: string;
   required: boolean;
   defaultValue?: unknown;
-  options: CodebuddyElicitationOption[];
+  options: InteractionFormOption[];
   minimum?: number;
   maximum?: number;
   minLength?: number;
@@ -21,7 +21,7 @@ export interface CodebuddyElicitationField {
   format?: string;
 }
 
-export type CodebuddyElicitationValidationCode =
+export type InteractionFormValidationCode =
   | 'required'
   | 'invalidType'
   | 'integer'
@@ -35,10 +35,10 @@ export type CodebuddyElicitationValidationCode =
   | 'format'
   | 'option';
 
-export interface CodebuddyElicitationValidationIssue {
+export interface InteractionFormValidationIssue {
   fieldId: string;
   fieldTitle: string;
-  code: CodebuddyElicitationValidationCode;
+  code: InteractionFormValidationCode;
   limit?: number;
   format?: string;
 }
@@ -59,7 +59,7 @@ function optionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function fieldOptions(schema: Record<string, unknown>): CodebuddyElicitationOption[] {
+function fieldOptions(schema: Record<string, unknown>): InteractionFormOption[] {
   if (Array.isArray(schema.enum)) {
     const labels = Array.isArray(schema.enumNames) ? schema.enumNames : [];
     return schema.enum.map((value, index) => ({
@@ -85,9 +85,9 @@ function fieldOptions(schema: Record<string, unknown>): CodebuddyElicitationOpti
   });
 }
 
-export function parseCodebuddyElicitationFields(
+export function parseInteractionFormFields(
   requestedSchema: unknown,
-): CodebuddyElicitationField[] {
+): InteractionFormField[] {
   const schema = asRecord(requestedSchema);
   const properties = asRecord(schema.properties);
   const required = new Set(
@@ -115,8 +115,8 @@ export function parseCodebuddyElicitationFields(
   });
 }
 
-export function initialCodebuddyElicitationValues(
-  fields: CodebuddyElicitationField[],
+export function initialInteractionFormValues(
+  fields: InteractionFormField[],
 ): Record<string, unknown> {
   return Object.fromEntries(
     fields
@@ -125,14 +125,14 @@ export function initialCodebuddyElicitationValues(
   );
 }
 
-export function selectedCodebuddyOptionKey(
-  options: CodebuddyElicitationOption[],
+export function selectedInteractionFormOptionKey(
+  options: InteractionFormOption[],
   value: unknown,
 ): string {
   return options.find((option) => Object.is(option.value, value))?.key || '';
 }
 
-export function toggleCodebuddyArrayOption(
+export function toggleInteractionFormArrayOption(
   currentValue: unknown,
   optionValue: unknown,
   checked: boolean,
@@ -146,9 +146,9 @@ export function toggleCodebuddyArrayOption(
   return selected.filter((value) => !Object.is(value, optionValue));
 }
 
-export function buildCodebuddyElicitationContent(
+export function buildInteractionFormContent(
   values: Record<string, unknown>,
-  fields?: CodebuddyElicitationField[],
+  fields?: InteractionFormField[],
 ): Record<string, unknown> {
   const allowedFieldIds = fields
     ? new Set(fields.map((field) => field.id))
@@ -162,7 +162,7 @@ export function buildCodebuddyElicitationContent(
 }
 
 function hasOptionValue(
-  options: CodebuddyElicitationOption[],
+  options: InteractionFormOption[],
   value: unknown,
 ): boolean {
   return options.some((option) => Object.is(option.value, value));
@@ -215,10 +215,10 @@ function matchesFormat(value: string, format: string | undefined): boolean {
 }
 
 function issue(
-  field: CodebuddyElicitationField,
-  code: CodebuddyElicitationValidationCode,
-  details: Pick<CodebuddyElicitationValidationIssue, 'limit' | 'format'> = {},
-): CodebuddyElicitationValidationIssue {
+  field: InteractionFormField,
+  code: InteractionFormValidationCode,
+  details: Pick<InteractionFormValidationIssue, 'limit' | 'format'> = {},
+): InteractionFormValidationIssue {
   return {
     fieldId: field.id,
     fieldTitle: field.title,
@@ -228,9 +228,9 @@ function issue(
 }
 
 function validateField(
-  field: CodebuddyElicitationField,
+  field: InteractionFormField,
   value: unknown,
-): CodebuddyElicitationValidationIssue | null {
+): InteractionFormValidationIssue | null {
   if (value === undefined) {
     return field.required ? issue(field, 'required') : null;
   }
@@ -296,10 +296,10 @@ function validateField(
   return null;
 }
 
-export function validateCodebuddyElicitationValues(
-  fields: CodebuddyElicitationField[],
+export function validateInteractionFormValues(
+  fields: InteractionFormField[],
   values: Record<string, unknown>,
-): CodebuddyElicitationValidationIssue[] {
+): InteractionFormValidationIssue[] {
   return fields.flatMap((field) => {
     const validationIssue = validateField(field, values[field.id]);
     return validationIssue ? [validationIssue] : [];

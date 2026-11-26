@@ -2,15 +2,15 @@ import React, { useCallback, useId, useMemo, useState } from 'react';
 import { MessageCircleQuestion } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import {
-  buildCodebuddyElicitationContent,
-  initialCodebuddyElicitationValues,
-  parseCodebuddyElicitationFields,
-  selectedCodebuddyOptionKey,
-  toggleCodebuddyArrayOption,
-  validateCodebuddyElicitationValues,
-  type CodebuddyElicitationField,
-  type CodebuddyElicitationValidationIssue,
-} from '../../domain/codebuddyElicitationForm';
+  buildInteractionFormContent,
+  initialInteractionFormValues,
+  parseInteractionFormFields,
+  selectedInteractionFormOptionKey,
+  toggleInteractionFormArrayOption,
+  validateInteractionFormValues,
+  type InteractionFormField,
+  type InteractionFormValidationIssue,
+} from '../../domain/interactionForm';
 import type {
   CodebuddyElicitation,
   CodebuddyElicitationAction,
@@ -18,7 +18,7 @@ import type {
 import { Button } from '../ui/button';
 
 function validationMessage(
-  validationIssue: CodebuddyElicitationValidationIssue,
+  validationIssue: InteractionFormValidationIssue,
   t: ReturnType<typeof useI18n>['t'],
 ): string {
   const values = {
@@ -29,7 +29,7 @@ function validationMessage(
   return t(`ai.codebuddy.elicitation.validation.${validationIssue.code}`, values);
 }
 
-function inputType(field: CodebuddyElicitationField): React.HTMLInputTypeAttribute {
+function inputType(field: InteractionFormField): React.HTMLInputTypeAttribute {
   if (field.type === 'number' || field.type === 'integer') return 'number';
   if (field.format === 'email') return 'email';
   if (field.format === 'uri') return 'url';
@@ -47,16 +47,16 @@ export const CodebuddyElicitationCard: React.FC<{
   const { t } = useI18n();
   const formId = useId();
   const fields = useMemo(
-    () => parseCodebuddyElicitationFields(elicitation.request.requestedSchema),
+    () => parseInteractionFormFields(elicitation.request.requestedSchema),
     [elicitation.request.requestedSchema],
   );
   const [values, setValues] = useState<Record<string, unknown>>(
-    () => initialCodebuddyElicitationValues(fields),
+    () => initialInteractionFormValues(fields),
   );
   const [touchedFields, setTouchedFields] = useState<Set<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const validationIssues = validateCodebuddyElicitationValues(fields, values);
+  const validationIssues = validateInteractionFormValues(fields, values);
   const validationByField = new Map(
     validationIssues.map((validationIssue) => [validationIssue.fieldId, validationIssue]),
   );
@@ -141,7 +141,7 @@ export const CodebuddyElicitationCard: React.FC<{
                         onChange={(event) => {
                           markFieldTouched(field.id);
                           setValues((current) => {
-                            const next = toggleCodebuddyArrayOption(
+                            const next = toggleInteractionFormArrayOption(
                               current[field.id],
                               option.value,
                               event.target.checked,
@@ -162,7 +162,7 @@ export const CodebuddyElicitationCard: React.FC<{
               </div>
             ) : field.options.length > 0 ? (
               <select
-                value={selectedCodebuddyOptionKey(field.options, values[field.id])}
+                value={selectedInteractionFormOptionKey(field.options, values[field.id])}
                 disabled={submitting}
                 aria-invalid={Boolean(visibleValidationIssue)}
                 aria-describedby={errorId}
@@ -262,7 +262,7 @@ export const CodebuddyElicitationCard: React.FC<{
           disabled={submitting || !complete}
           onClick={() => void respond(
             'accept',
-            buildCodebuddyElicitationContent(values, fields),
+            buildInteractionFormContent(values, fields),
           )}
         >
           {t('ai.codebuddy.elicitation.accept')}
