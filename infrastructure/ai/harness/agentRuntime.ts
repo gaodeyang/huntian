@@ -13,6 +13,7 @@ import type {
 } from './turnDrivers/types';
 import { globalTwoPassCompactionCache } from './twoPassCompaction';
 import { globalOpsPlanStore } from './policy/planStore';
+import { getGlobalPlanPersistence } from './policy/planPersistence';
 import { redactSecretsForModel, redactSecretsInValueForModel, setReversibleModelPrivacy } from './modelSecretRedaction';
 import { globalTerminalMonitorGuard } from './terminalMonitorGuard';
 import { getBackendDescriptor } from './backendRegistry';
@@ -80,7 +81,13 @@ export class AgentRuntime {
     this.traceStore.clear(chatSessionId);
     globalTwoPassCompactionCache.clear(chatSessionId);
     globalTerminalMonitorGuard.clearPrefix(`${chatSessionId}:`);
+    // Stop persistence tracking BEFORE store.clear so the parked-change
+    // notification cannot re-create deferred.json on its way out.
+    getGlobalPlanPersistence()?.forgetSession(chatSessionId);
     globalOpsPlanStore.clear(chatSessionId);
+    // Chat GC = delete sessions/<id>/ (plan, deferred, todo, tool spills).
+    // The audit log under memory/audit/ deliberately survives (huntianAgent.md).
+    void huntianBridge.get()?.huntianSessionDelete?.(chatSessionId).catch(() => {});
   }
 
   clearTerminalSession(terminalSessionId: string): void {

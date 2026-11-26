@@ -59,6 +59,7 @@ import { createToolResultEvictionMiddleware } from '../../middleware/toolResultE
 import { createPlanModeMiddleware } from '../../middleware/planModeMiddleware';
 import { PermissionEngine } from '../../policy/permissionEngine';
 import { globalOpsPlanStore, sharedPlanGrantStore } from '../../policy/planStore';
+import { initGlobalPlanPersistence } from '../../policy/planPersistence';
 import { requestInteraction } from '../../../shared/interaction/gate';
 import type { StepSessionResolution } from '../../orchestration/waveScheduler';
 import type { MiddlewareBase } from '../../middleware/types';
@@ -199,6 +200,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     ctx.toolOutputStore.setPersistence?.(undefined);
   }
   await clearChatSessionCancelled(sessionId, huntianBridge);
+  // Idempotent: hydrates plans + parked questions from disk before the turn
+  // reads the store (spec.md §3 — plans survive restarts).
+  await initGlobalPlanPersistence();
   if (huntianBridge.aiMcpUpdateSessions) {
     // The bridge surface requires hostId; harness session info keeps it optional.
     await huntianBridge.aiMcpUpdateSessions(

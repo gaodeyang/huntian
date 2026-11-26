@@ -267,6 +267,29 @@ test('parked questions sort by parkedAt and clear with the chat session', () => 
   assert.equal(store.getParkedQuestions('chat-2').length, 1);
 });
 
+test('subscribeParked fires on every parked-set change and only then', () => {
+  const store = new OpsPlanStore();
+  const seen: string[] = [];
+  const unsubscribe = store.subscribeParked(chatSessionId => { seen.push(chatSessionId); });
+
+  store.parkQuestion({ interactionId: 'int-1', chatSessionId: 'chat-1', request, parkedAt: 100, reissueCount: 0 });
+  store.reissueParkedQuestion('int-1');
+  store.recordParkedAnswer('chat-1', 'int-1', { interactionId: 'int-1', status: 'answered', answeredAt: 1 });
+  store.parkQuestion({ interactionId: 'int-2', chatSessionId: 'chat-1', request, parkedAt: 200, reissueCount: 0 });
+  store.unparkQuestion('int-2');
+  // A clear with no parked questions left must not notify.
+  store.clear('chat-1');
+  assert.deepEqual(seen, ['chat-1', 'chat-1', 'chat-1', 'chat-1', 'chat-1']);
+
+  store.parkQuestion({ interactionId: 'int-3', chatSessionId: 'chat-1', request, parkedAt: 300, reissueCount: 0 });
+  store.clear('chat-1');
+  assert.equal(seen.length, 7);
+
+  unsubscribe();
+  store.parkQuestion({ interactionId: 'int-4', chatSessionId: 'chat-1', request, parkedAt: 400, reissueCount: 0 });
+  assert.equal(seen.length, 7);
+});
+
 test('reissueParkedQuestion mints a fresh interaction id each time', () => {
   const store = new OpsPlanStore();
   store.parkQuestion({ interactionId: 'int-1', chatSessionId: 'chat-1', request, parkedAt: 100, reissueCount: 0 });

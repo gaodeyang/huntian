@@ -7,9 +7,10 @@
  * state rather than awaiting a gate promise. Decisions and edits live here,
  * never in the gate.
  *
- * Persistence to `HuntianAgent/sessions/<id>/plan.json` arrives with the
- * session store (Phase 6); until then the store is an in-memory singleton,
- * which already survives compaction — the property Phase 5 is graded on.
+ * The store itself is an in-memory singleton (it survives compaction — the
+ * property Phase 5 is graded on); `planPersistence.ts` subscribes to it and
+ * mirrors every mutation into `HuntianAgent/sessions/<id>/plan.json` (and
+ * parked questions into `deferred.json`) via the main-process session store.
  */
 
 import { InMemoryPlanGrantStore } from './permissionEngine';
@@ -97,11 +98,13 @@ export interface ParkedQuestion {
 // --- store --------------------------------------------------------------------
 
 export type PlanListener = (plan: OpsPlan) => void;
+export type ParkedListener = (chatSessionId: string) => void;
 
 export class OpsPlanStore {
   private readonly byChatSession = new Map<string, OpsPlan>();
   private readonly listeners = new Set<PlanListener>();
   private readonly parked = new Map<string, ParkedQuestion>();
+  private readonly parkedListeners = new Set<ParkedListener>();
   /** Late answers to parked questions, drained at the next turn start. */
   private readonly parkedAnswers = new Map<string, Array<{ interactionId: string; answer: InteractionAnswer }>>();
 
@@ -123,10 +126,15 @@ export class OpsPlanStore {
 
   clear(chatSessionId: string): void {
     this.byChatSession.delete(chatSessionId);
+    let parkedChanged = false;
     for (const [interactionId, question] of this.parked) {
-      if (question.chatSessionId === chatSessionId) this.parked.delete(interactionId);
+      if (question.chatSessionId === chatSessionId) {
+        this.parked.delete(interactionId);
+        parkedChanged = true;
+      }
     }
     this.parkedAnswers.delete(chatSessionId);
+    if (parkedChanged) this.notifyParked(chatSessionId);
   }
 
   /** Fires on every plan mutation; the wave scheduler waits on this, not on a promise. */
@@ -135,8 +143,21 @@ export class OpsPlanStore {
     return () => { this.listeners.delete(listener); };
   }
 
+  /**
+   * Fires whenever the parked-question set of a session changes — the hook
+   * plan persistence uses to mirror parked questions into `deferred.json`.
+   */
+  subscribeParked(listener: ParkedListener): () => void {
+    this.parkedListeners.add(listener);
+    return () => { this.parkedListeners.delete(listener); };
+  }
+
   private notify(plan: OpsPlan): void {
     for (const listener of this.listeners) listener(plan);
+  }
+
+  private notifyParked(chatSessionId: string): void {
+    for (const listener of this.parkedListeners) listener(chatSessionId);
   }
 
   private touch(plan: OpsPlan): OpsPlan {
@@ -325,6 +346,7 @@ export class OpsPlanStore {
 
   parkQuestion(question: ParkedQuestion): void {
     this.parked.set(question.interactionId, question);
+    this.notifyParked(question.chatSessionId);
   }
 
   getParkedQuestions(chatSessionId: string): ParkedQuestion[] {
@@ -339,11 +361,14 @@ export class OpsPlanStore {
     if (!question) return undefined;
     const next = { ...question, reissueCount: question.reissueCount + 1 };
     this.parked.set(interactionId, next);
+    this.notifyParked(question.chatSessionId);
     return `${interactionId}_r${next.reissueCount}`;
   }
 
   unparkQuestion(interactionId: string): void {
+    const question = this.parked.get(interactionId);
     this.parked.delete(interactionId);
+    if (question) this.notifyParked(question.chatSessionId);
   }
 
   /** A late answer is injected as a user message at the next turn start, never as a tool-result. */
@@ -351,7 +376,7 @@ export class OpsPlanStore {
     const list = this.parkedAnswers.get(chatSessionId) ?? [];
     list.push({ interactionId, answer });
     this.parkedAnswers.set(chatSessionId, list);
-    this.parked.delete(interactionId);
+    if (this.parked.delete(interactionId)) this.notifyParked(chatSessionId);
   }
 
   takeParkedAnswerMessages(chatSessionId: string): string[] {
