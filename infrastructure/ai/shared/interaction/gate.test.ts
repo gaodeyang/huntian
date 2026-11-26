@@ -8,8 +8,10 @@ import {
 import {
   clearAllInteractions,
   clearInteractionIds,
+  getPendingInteractionRequests,
   hasPendingInteraction,
   onInteractionRequested,
+  onInteractionResolved,
   onInteractionsCleared,
   pendingInteractionCount,
   registerExternalInteraction,
@@ -18,6 +20,7 @@ import {
   resolveInteraction,
   type InteractionAnswer,
   type InteractionRequest,
+  type InteractionStatus,
 } from './gate';
 
 // --- fake window + localStorage so the multi-window mirror is live -----------
@@ -368,5 +371,133 @@ test('a request already resolved elsewhere resolves immediately and is not re-ra
   assert.equal(hasPendingInteraction(request.interactionId), false);
   assert.deepEqual(seen, []);
   unsub();
+  clearAllInteractions();
+});
+
+// --- confirm exemption -----------------------------------------------------------------
+
+test('confirm answers pass through verbatim — harness decisions are not model-bound', async () => {
+  clearAllInteractions();
+  const request = selectRequest({ kind: 'confirm', title: 'approve command' });
+  const promise = requestInteraction(request);
+
+  resolveInteraction({
+    interactionId: request.interactionId,
+    status: 'answered',
+    value: { approved: true, scope: 'once', command: 'rm password=hunter2' },
+    answeredAt: 0,
+  });
+
+  const answer = await promise;
+  const value = answer.value as Record<string, unknown>;
+  assert.equal(value.approved, true);
+  assert.equal(value.command, 'rm password=hunter2');
+  clearAllInteractions();
+});
+
+// --- resolved subscription ----------------------------------------------------------------
+
+test('onInteractionResolved fires for answered, timeout, and cancelled outcomes', async () => {
+  clearAllInteractions();
+  const seen: Array<{ id: string; status: InteractionStatus }> = [];
+  const unsub = onInteractionResolved((request, answer) => {
+    seen.push({ id: request.interactionId, status: answer.status });
+  });
+
+  const first = selectRequest();
+  const firstPromise = requestInteraction(first);
+  resolveInteraction(answered(first.interactionId, 'svc:web'));
+  await firstPromise;
+
+  const second = selectRequest({ timeoutMs: 0 }); // synchronous timeout
+  void requestInteraction(second);
+
+  const third = selectRequest();
+  const thirdPromise = requestInteraction(third);
+  clearInteractionIds([third.interactionId]);
+  await thirdPromise;
+
+  const fourth = selectRequest({ chatSessionId: 'chat-stop-r' });
+  registerExternalInteraction(fourth, () => {});
+  clearAllInteractions('chat-stop-r');
+
+  assert.deepEqual(seen, [
+    { id: first.interactionId, status: 'answered' },
+    { id: second.interactionId, status: 'timeout' },
+    { id: third.interactionId, status: 'cancelled' },
+    { id: fourth.interactionId, status: 'cancelled' },
+  ]);
+  unsub();
+  clearAllInteractions();
+});
+
+// --- pending snapshot ---------------------------------------------------------------------
+
+test('getPendingInteractionRequests snapshots local and external entries', () => {
+  clearAllInteractions();
+  const local = selectRequest();
+  const external = selectRequest({ chatSessionId: 'chat-2' });
+  void requestInteraction(local);
+  registerExternalInteraction(external, () => {});
+
+  const snapshot = getPendingInteractionRequests();
+  assert.deepEqual(
+    snapshot.map(request => request.interactionId).sort(),
+    [local.interactionId, external.interactionId].sort(),
+  );
+
+  clearAllInteractions();
+  assert.equal(getPendingInteractionRequests().length, 0);
+});
+
+// --- force re-registration ------------------------------------------------------------------
+
+test('force re-registration replaces a live entry and swaps the callback', () => {
+  clearAllInteractions();
+  const request = selectRequest();
+  const seen: InteractionRequest[] = [];
+  const unsub = onInteractionRequested((raised) => seen.push(raised));
+  const firstResponses: InteractionAnswer[] = [];
+  const secondResponses: InteractionAnswer[] = [];
+
+  registerExternalInteraction(request, (answer) => firstResponses.push(answer));
+  registerExternalInteraction(
+    { ...request, title: 'second registration' },
+    (answer) => secondResponses.push(answer),
+    { force: true },
+  );
+
+  assert.equal(seen.length, 2);
+  resolveInteraction(answered(request.interactionId, 'svc:web'));
+  assert.deepEqual(firstResponses, []);
+  assert.equal(secondResponses.length, 1);
+  assert.equal(secondResponses[0].value, 'svc:web');
+  unsub();
+  clearAllInteractions();
+});
+
+test('force re-registration bypasses a mirrored outcome that would dedupe it', () => {
+  clearAllInteractions();
+  const request = selectRequest();
+  const firstResponses: InteractionAnswer[] = [];
+  const secondResponses: InteractionAnswer[] = [];
+
+  registerExternalInteraction(request, (answer) => firstResponses.push(answer));
+  resolveInteraction(answered(request.interactionId, 'svc:web'));
+  assert.equal(firstResponses.length, 1);
+  assert.equal(hasPendingInteraction(request.interactionId), false);
+
+  // The mirrored outcome dedupes a plain re-registration...
+  registerExternalInteraction(request, (answer) => secondResponses.push(answer));
+  assert.equal(hasPendingInteraction(request.interactionId), false);
+
+  // ...but force retires the outcome and re-registers (failed IPC round-trip).
+  registerExternalInteraction(request, (answer) => secondResponses.push(answer), { force: true });
+  assert.equal(hasPendingInteraction(request.interactionId), true);
+
+  resolveInteraction(answered(request.interactionId, 'svc:api'));
+  assert.equal(firstResponses.length, 1);
+  assert.equal(secondResponses.length, 1);
+  assert.equal(secondResponses[0].value, 'svc:api');
   clearAllInteractions();
 });

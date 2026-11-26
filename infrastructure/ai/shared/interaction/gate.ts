@@ -72,8 +72,10 @@ const pending = new Map<string, PendingInteraction>();
 
 type RequestListener = (request: InteractionRequest) => void;
 type ClearedListener = (interactionIds: string[]) => void;
+type ResolvedListener = (request: InteractionRequest, answer: InteractionAnswer) => void;
 const listeners = new Set<RequestListener>();
 const clearedListeners = new Set<ClearedListener>();
+const resolvedListeners = new Set<ResolvedListener>();
 
 let traceEventCounter = 0;
 
@@ -104,7 +106,7 @@ function emitInteractionTrace(
   const base = {
     sessionId: request.chatSessionId,
     chatSessionId: request.chatSessionId,
-    backend: backendForSource(request.source),
+    backend: request.backend ?? backendForSource(request.source),
     timestamp: Date.now(),
     ...(request.turnId ? { turnId: request.turnId } : {}),
     ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
@@ -142,6 +144,12 @@ function fireCleared(interactionIds: string[]): void {
   if (interactionIds.length === 0) return;
   for (const listener of clearedListeners) {
     try { listener(interactionIds); } catch { /* ignore listener errors */ }
+  }
+}
+
+function fireResolved(request: InteractionRequest, answer: InteractionAnswer): void {
+  for (const listener of resolvedListeners) {
+    try { listener(request, answer); } catch { /* ignore listener errors */ }
   }
 }
 
@@ -219,8 +227,11 @@ const MIRROR_MAX_ENTRIES = 100;
 const MIRROR_TTL_MS = 2 * 60 * 60 * 1000;
 
 function mirrorAvailable(): boolean {
-  // Same guard as approvalGate: in the renderer, window implies localStorage.
-  return typeof window !== 'undefined';
+  // The renderer always has the full trio; test fakes may install a partial
+  // window (bridge only), and the mirror must stay inert there.
+  return typeof window !== 'undefined'
+    && typeof window.addEventListener === 'function'
+    && typeof globalThis.localStorage !== 'undefined';
 }
 
 function readMirror<T>(key: string): T[] {
@@ -262,6 +273,14 @@ function findMirroredOutcome(interactionId: string): InteractionAnswer | undefin
     .find(entry => entry.interactionId === interactionId)?.answer;
 }
 
+/** Retire a mirrored outcome so a forced re-registration is not deduped away. */
+function removeOutcomeMirror(interactionId: string): void {
+  if (!mirrorAvailable()) return;
+  const entries = readMirror<MirroredOutcome>(STORAGE_KEY_AI_INTERACTION_OUTCOMES)
+    .filter(entry => entry.interactionId !== interactionId);
+  localStorageAdapter.write(STORAGE_KEY_AI_INTERACTION_OUTCOMES, entries);
+}
+
 /**
  * Import requests mirrored by other windows so this window renders the card
  * too. Remote entries carry no waiter and arm no timer — the originating
@@ -296,6 +315,7 @@ function consumeRemoteOutcomes(): void {
     for (const waiter of local.waiters) {
       try { waiter(entry.answer); } catch { /* ignore */ }
     }
+    fireResolved(local.request, entry.answer);
     clearedIds.push(entry.interactionId);
   }
   fireCleared(clearedIds);
@@ -348,7 +368,12 @@ function dispatchResolution(
     entry.timeout?.cancel();
   }
 
-  const sanitized = sanitizeInteractionAnswer(request, answer);
+  // Confirm answers are harness-bound decisions ({approved, scope, ...}),
+  // never model-bound content — they pass through verbatim so rule text and
+  // decision flags cannot be corrupted by the scrubber.
+  const sanitized = request.kind === 'confirm'
+    ? answer
+    : sanitizeInteractionAnswer(request, answer);
 
   if (opts.record !== false) {
     appendInteractionAudit(buildInteractionAuditRecord(request, sanitized));
@@ -363,6 +388,7 @@ function dispatchResolution(
   if (entry?.onResolved) {
     try { entry.onResolved(opts.raw ? answer : sanitized); } catch { /* ignore */ }
   }
+  fireResolved(request, sanitized);
 
   fireCleared([answer.interactionId]);
 }
@@ -416,20 +442,32 @@ export function requestInteraction(request: InteractionRequest): Promise<Interac
  * the card renders here and `onResolved` ships the raw answer back. The
  * backend owns its timer unless `timeoutMs` explicitly asks for a local one.
  * Returns a disposer that removes the registration when the backend session
- * ends. Duplicate ids are ignored (the first registration wins).
+ * ends. Duplicate ids are ignored (the first registration wins), unless
+ * `force` is set — then the existing entry and any mirrored outcome are
+ * replaced (a backend re-raising the same id after a failed IPC round-trip,
+ * or an elicitation protocol that reuses request ids, must win).
  */
 export function registerExternalInteraction(
   request: InteractionRequest,
   onResolved: (answer: InteractionAnswer) => void,
+  opts?: { force?: boolean },
 ): () => void {
   ensureMirrorSubscription();
   const id = request.interactionId;
-  if (pending.has(id) || findMirroredOutcome(id)) return () => {};
+
+  const existing = pending.get(id);
+  if (existing && !opts?.force) return () => {};
+  if (!opts?.force && findMirroredOutcome(id)) return () => {};
+  if (existing) {
+    pending.delete(id);
+    existing.timeout?.cancel();
+  }
+  if (opts?.force) removeOutcomeMirror(id);
 
   const entry: PendingInteraction = {
     request,
     createdAt: Date.now(),
-    waiters: [],
+    waiters: existing?.waiters ?? [],
     onResolved,
     remote: false,
   };
@@ -493,6 +531,22 @@ export function onInteractionsCleared(listener: ClearedListener): () => void {
 }
 
 /**
+ * Subscribe to resolutions with the sanitized answer — answered, timed out,
+ * or cancelled. Adapters use this to translate gate outcomes back into their
+ * legacy event shapes (e.g. approval_resolved on timeout) without owning a
+ * pending map.
+ */
+export function onInteractionResolved(listener: ResolvedListener): () => void {
+  resolvedListeners.add(listener);
+  return () => { resolvedListeners.delete(listener); };
+}
+
+/** Snapshot of every still-pending request, for adapter-side lookups. */
+export function getPendingInteractionRequests(): InteractionRequest[] {
+  return Array.from(pending.values(), entry => entry.request);
+}
+
+/**
  * Replay every still-pending request to a listener — required because the
  * chat panel unmounts on session switches and the card must come back
  * (§3.2). Also imports requests mirrored by other windows first.
@@ -533,6 +587,7 @@ export function clearAllInteractions(chatSessionId?: string): void {
     if (entry.onResolved) {
       try { entry.onResolved(answer); } catch { /* ignore */ }
     }
+    fireResolved(entry.request, answer);
 
     if (!entry.remote) {
       appendInteractionAudit(buildInteractionAuditRecord(entry.request, answer));
@@ -564,6 +619,7 @@ export function clearInteractionIds(interactionIds: string[]): void {
     for (const waiter of entry.waiters) {
       try { waiter(answer); } catch { /* ignore */ }
     }
+    fireResolved(entry.request, answer);
     if (!entry.remote) {
       removeRequestMirror(id);
       writeOutcomeMirror(answer);

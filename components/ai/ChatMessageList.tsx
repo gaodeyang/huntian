@@ -45,27 +45,24 @@ import { parseVaultToolArtifact } from './toolArtifacts/vaultToolArtifact';
 import { VaultArtifactToolResult } from './toolArtifacts/VaultArtifactToolResult';
 import type { Host, Snippet, VaultNote } from '../../types';
 import {
-  onApprovalRequest,
-  onApprovalCleared,
-  replayPendingApprovals,
   resolveApproval,
   type ApprovalRequest,
 } from '../../infrastructure/ai/shared/approvalGate';
 import {
-  onCodexAppServerInteraction,
-  onCodexAppServerInteractionCleared,
-  replayPendingCodexAppServerInteractions,
   respondCodexUserInput,
   type CodexAppServerInteraction,
 } from '../../infrastructure/ai/shared/codexAppServerInteractions';
 import {
-  onCodebuddyElicitation,
-  onCodebuddyElicitationCleared,
-  replayPendingCodebuddyElicitations,
   respondCodebuddyElicitation,
   type CodebuddyElicitation,
   type CodebuddyElicitationAction,
 } from '../../infrastructure/ai/shared/codebuddyElicitations';
+import {
+  onInteractionRequested,
+  onInteractionsCleared,
+  replayPendingInteractions,
+  type InteractionRequest,
+} from '../../infrastructure/ai/shared/interaction/gate';
 import {
   buildGrantsFromApproval,
   resolveCapabilityId,
@@ -197,100 +194,98 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onOpenVaultSnippet,
   onOpenVaultSection,
 }) => {
-  // Track pending approvals from the approval gate
-  const [pendingApprovals, setPendingApprovals] = useState<Map<string, ApprovalRequest>>(new Map());
+  // One pending registry for everything "the agent needs something from the
+  // user" — approvals, Codex user-input, CodeBuddy elicitations (and later
+  // ask_user / plan-approval). The gate is the source of truth; the three
+  // legacy card families are derived views below (interactions.md §3.2).
+  const [pendingInteractions, setPendingInteractions] = useState<Map<string, InteractionRequest>>(new Map());
   const [resolvedApprovals, setResolvedApprovals] = useState<Map<string, boolean>>(new Map());
-  const [pendingCodexInteractions, setPendingCodexInteractions] = useState<Map<string, CodexAppServerInteraction>>(new Map());
-  const [pendingCodebuddyElicitations, setPendingCodebuddyElicitations] = useState<Map<string, CodebuddyElicitation>>(new Map());
 
   useEffect(() => {
     setResolvedApprovals((previous) => pruneResolvedApprovals(previous, messages));
   }, [activeSessionId, messages]);
 
-  // Subscribe to approval gate events (SDK + MCP tool calls)
   useEffect(() => {
-    const handler = (request: ApprovalRequest) => {
-      setPendingApprovals(prev => new Map(prev).set(request.toolCallId, request));
+    const handler = (request: InteractionRequest) => {
+      setPendingInteractions(prev => new Map(prev).set(request.interactionId, request));
     };
-    const unsub = onApprovalRequest(handler);
-    // Replay any approvals that fired while this component was unmounted
-    replayPendingApprovals(handler);
+    const unsub = onInteractionRequested(handler);
+    // Replay anything that fired while this component was unmounted.
+    replayPendingInteractions(handler);
     return unsub;
   }, []);
 
-  // Subscribe to approval cleared/removed events (fired on session stop or timeout)
+  // Fired on answer, timeout, cancellation, and session stop — every path
+  // that retires a card.
   useEffect(() => {
-    return onApprovalCleared((clearedIds) => {
-      setPendingApprovals(prev => {
-        const m = new Map(prev);
-        for (const id of clearedIds) m.delete(id);
-        return m;
+    return onInteractionsCleared((interactionIds) => {
+      setPendingInteractions(prev => {
+        const next = new Map(prev);
+        for (const id of interactionIds) next.delete(id);
+        return next;
       });
     });
   }, []);
 
-  useEffect(() => {
-    const handler = (interaction: CodexAppServerInteraction) => {
-      setPendingCodexInteractions((current) => new Map(current).set(interaction.interactionId, interaction));
-    };
-    const unsubscribe = onCodexAppServerInteraction(handler);
-    replayPendingCodexAppServerInteractions(handler);
-    return unsubscribe;
-  }, []);
+  // Keyed by toolCallId (interactionId === toolCallId for confirm entries),
+  // preserving the O(1) lookup in renderPendingToolCallCards.
+  const pendingApprovals = useMemo(() => {
+    const approvals = new Map<string, ApprovalRequest>();
+    for (const request of pendingInteractions.values()) {
+      if (request.kind !== 'confirm') continue;
+      const approval = request.metadata?.approval;
+      if (!approval || typeof approval !== 'object') continue;
+      approvals.set(request.interactionId, approval as ApprovalRequest);
+    }
+    return approvals;
+  }, [pendingInteractions]);
 
-  useEffect(() => onCodexAppServerInteractionCleared((interactionIds) => {
-    setPendingCodexInteractions((current) => {
-      const next = new Map(current);
-      for (const interactionId of interactionIds) next.delete(interactionId);
-      return next;
-    });
-  }), []);
+  const pendingCodexInteractions = useMemo(() => {
+    const interactions = new Map<string, CodexAppServerInteraction>();
+    for (const request of pendingInteractions.values()) {
+      // Codex approvals are confirm-kind entries owned by pendingApprovals.
+      if (request.source !== 'codex-app-server' || request.kind === 'confirm') continue;
+      const codex = request.metadata?.codex;
+      if (!codex || typeof codex !== 'object') continue;
+      interactions.set(request.interactionId, codex as CodexAppServerInteraction);
+    }
+    return interactions;
+  }, [pendingInteractions]);
 
-  useEffect(() => {
-    const handler = (elicitation: CodebuddyElicitation) => {
-      setPendingCodebuddyElicitations((current) =>
-        new Map(current).set(elicitation.elicitationId, elicitation));
-    };
-    const unsubscribe = onCodebuddyElicitation(handler);
-    replayPendingCodebuddyElicitations(handler);
-    return unsubscribe;
-  }, []);
-
-  useEffect(() => onCodebuddyElicitationCleared((elicitationIds) => {
-    setPendingCodebuddyElicitations((current) => {
-      const next = new Map(current);
-      for (const elicitationId of elicitationIds) next.delete(elicitationId);
-      return next;
-    });
-  }), []);
+  const pendingCodebuddyElicitations = useMemo(() => {
+    const elicitations = new Map<string, CodebuddyElicitation>();
+    for (const request of pendingInteractions.values()) {
+      if (request.source !== 'codebuddy') continue;
+      const elicitation = request.metadata?.codebuddy;
+      if (!elicitation || typeof elicitation !== 'object') continue;
+      elicitations.set(request.interactionId, elicitation as CodebuddyElicitation);
+    }
+    return elicitations;
+  }, [pendingInteractions]);
 
   const handleApproveOnce = useCallback((toolCallId: string) => {
     const request = pendingApprovals.get(toolCallId);
     resolveApproval(toolCallId, request?.source === 'codex-app-server'
       ? { approved: true, scope: 'once' }
       : true);
-    setPendingApprovals(prev => { const m = new Map(prev); m.delete(toolCallId); return m; });
     setResolvedApprovals(prev => new Map(prev).set(request?.itemId ?? toolCallId, true));
   }, [pendingApprovals]);
 
   const handleAlwaysAllow = useCallback((toolCallId: string, request: ApprovalRequest) => {
     if (request.source === 'codex-app-server') {
       resolveApproval(toolCallId, { approved: true, scope: 'session' });
-      setPendingApprovals(prev => { const m = new Map(prev); m.delete(toolCallId); return m; });
       setResolvedApprovals(prev => new Map(prev).set(request.itemId ?? toolCallId, true));
       return;
     }
     const capabilityId = request.capabilityId ?? resolveCapabilityId(request.toolName);
     const persistGrants = buildGrantsFromApproval(capabilityId, request.args, request.chatSessionId);
     resolveApproval(toolCallId, { approved: true, persistGrants });
-    setPendingApprovals(prev => { const m = new Map(prev); m.delete(toolCallId); return m; });
     setResolvedApprovals(prev => new Map(prev).set(toolCallId, true));
   }, []);
 
   const handleReject = useCallback((toolCallId: string) => {
     const request = pendingApprovals.get(toolCallId);
     resolveApproval(toolCallId, false);
-    setPendingApprovals(prev => { const m = new Map(prev); m.delete(toolCallId); return m; });
     setResolvedApprovals(prev => new Map(prev).set(request?.itemId ?? toolCallId, false));
   }, [pendingApprovals]);
 

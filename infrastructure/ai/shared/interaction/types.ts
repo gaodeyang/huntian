@@ -8,6 +8,8 @@
  * boundary (§8.3).
  */
 
+import type { AgentBackend } from '../../harness/types';
+
 /**
  * Codex-compatible question shape. Structurally compatible with
  * `CodexUserInputQuestion` (relaxed to optional fields so the external type
@@ -80,6 +82,8 @@ export interface InteractionRequest {
   interactionId: string;
   kind: InteractionKind;
   source: InteractionSource;
+  /** Trace-backend override; defaults to the source-derived mapping. */
+  backend?: AgentBackend;
   /** Decides which chat the card appears in. */
   chatSessionId: string;
   /** App session — decides which window. */

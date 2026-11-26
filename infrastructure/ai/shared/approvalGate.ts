@@ -1,26 +1,26 @@
 /**
- * approvalGate — Promise-based approval system for tool execution.
+ * approvalGate — the approval facade over the generic interaction gate.
  *
- * Catty write tools are gated by `streamText({ toolApproval })` (see cattyToolApproval.ts).
- * MCP/external agents use main-process approval via `setupMcpApprovalBridge()`.
- * `requestApproval()` is the shared renderer Promise used by both paths.
- * a Promise that resolves when the user approves/rejects from the UI, or after
- * a timeout (default 5 minutes) to prevent indefinite hangs.
+ * Public API, event shapes, and grant semantics are unchanged; the pending
+ * registry moved into shared/interaction/gate.ts (docs/huntian/interactions.md
+ * §8.1). Every approval lives in the gate as a `confirm`-kind interaction
+ * carrying the original ApprovalRequest in `metadata.approval`:
  *
- * Also supports MCP/SDK-agent tool calls from the Electron main process:
- * the main process sends an IPC approval request, and we route it
- * through the same listener/UI system. MCP approvals are stored in
- * the same pendingApprovals map so they survive ChatMessageList
- * unmount/remount cycles via replayPendingApprovals().
+ *  - Catty / policy-ops tool approvals: requestApproval() → requestInteraction()
+ *    (local pull; the gate owns the two-window idle/hard-deadline timers —
+ *    same math approvalGate used to arm itself).
+ *  - Codex app-server approvals: registerExternalApproval() (push; the main
+ *    process owns the timer, so no local timeoutMs).
+ *  - MCP approvals: setupMcpApprovalBridge() (push; main-process timer, and
+ *    resolution is IPC-first in resolveApproval).
  *
- * Approvals are scoped by optional chatSessionId to prevent cross-session
- * interference when stopping or cancelling sessions.
+ * The grants stack, approval trace events, and the MCP IPC-first resolution
+ * ordering live here — the gate stays permission-agnostic. Answered approvals
+ * never fire cleared listeners (the UI drops its own card), matching the
+ * pre-adapter behavior; timeout and cancellation do.
  */
 
-import {
-  CATTY_APPROVAL_TIMEOUT_MS,
-  resolveCattyApprovalDeadlines,
-} from './approvalConstants';
+import { CATTY_APPROVAL_TIMEOUT_MS } from './approvalConstants';
 import { localStorageAdapter } from '../../persistence/localStorageAdapter';
 import { STORAGE_KEY_AI_PERMISSION_GRANTS } from '../../config/storageKeys';
 import { globalTraceStore } from '../harness/traceStore';
@@ -33,6 +33,22 @@ import {
   setActivePermissionGrants,
   type PermissionGrantRule,
 } from '../harness/permissionGrants';
+import {
+  clearAllInteractions,
+  clearInteractionIds,
+  getPendingInteractionRequests,
+  hasPendingInteraction,
+  onInteractionRequested,
+  onInteractionResolved,
+  onInteractionsCleared,
+  registerExternalInteraction,
+  replayPendingInteractions,
+  requestInteraction,
+  resolveInteraction,
+  reviewInteraction,
+  type InteractionAnswer,
+  type InteractionRequest,
+} from './interaction/gate';
 
 export interface ApprovalRequest {
   toolCallId: string;
@@ -97,15 +113,10 @@ export function registerGrantPersister(persister: GrantPersister): () => void {
   };
 }
 
-// Pending approval entries keyed by toolCallId.
-// SDK approvals have a real `resolve` callback; MCP approvals use a no-op
-// (the real resolution goes via IPC in resolveApproval).
-const pendingApprovals = new Map<string, {
-  resolve: (resolution: ApprovalResolution) => void;
-  request: ApprovalRequest;
-  /** Clears the auto-deny timer without resolving the approval. */
-  cancelTimeout?: () => void;
-}>();
+// --- gate adapter plumbing -----------------------------------------------------
+
+/** Gate interaction ids owned by this facade (entries carrying metadata.approval). */
+const approvalInteractionIds = new Set<string>();
 
 // Subscribers for approval request events (UI listens here)
 type ApprovalRequestListener = (request: ApprovalRequest) => void;
@@ -168,6 +179,109 @@ function isGrantedByRules(request: ApprovalRequest): boolean {
   }) !== null;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Recover the original ApprovalRequest from a gate interaction, if it is one. */
+function toApprovalRequest(interaction: InteractionRequest): ApprovalRequest | undefined {
+  const approval = interaction.metadata?.approval;
+  return isPlainRecord(approval) ? (approval as unknown as ApprovalRequest) : undefined;
+}
+
+function findPendingApprovalInteraction(toolCallId: string): InteractionRequest | undefined {
+  return getPendingInteractionRequests().find((interaction) => (
+    interaction.interactionId === toolCallId
+    && interaction.kind === 'confirm'
+    && isPlainRecord(interaction.metadata?.approval)
+  ));
+}
+
+function toInteractionRequest(approval: ApprovalRequest, timeoutMs?: number): InteractionRequest {
+  const source = approval.source === 'codex-app-server'
+    ? 'codex-app-server' as const
+    : approval.source === 'mcp'
+      ? 'mcp' as const
+      : 'huntian' as const;
+  return {
+    interactionId: approval.toolCallId,
+    kind: 'confirm',
+    source,
+    // Same fallback emitApprovalEvent has always used for trace attribution.
+    backend: approval.backend
+      ?? (approval.source === 'codex-app-server' ? 'external-sdk' : 'catty'),
+    chatSessionId: approval.chatSessionId ?? 'global',
+    toolCallId: approval.toolCallId,
+    toolName: approval.toolName,
+    title: approval.toolName,
+    persistence: 'turn',
+    ...(timeoutMs != null
+      ? {
+          timeoutMs,
+          autoResolution: {
+            value: { approved: false, scope: 'once', cancelled: false },
+            status: 'timeout' as const,
+          },
+        }
+      : {}),
+    metadata: { approval },
+  };
+}
+
+/** Translate a gate answer back into the legacy resolution shape. */
+function resolutionFromAnswer(answer: InteractionAnswer): ApprovalResolution {
+  if (answer.status === 'cancelled') return { approved: false, scope: 'once', cancelled: true };
+  if (answer.status === 'timeout') return { approved: false, scope: 'once', cancelled: false };
+  const value = isPlainRecord(answer.value) ? (answer.value as Partial<ApprovalResolution>) : {};
+  return {
+    approved: value.approved === true,
+    scope: value.scope === 'session' ? 'session' : 'once',
+    cancelled: value.cancelled === true,
+  };
+}
+
+let adapterSubscribed = false;
+
+/**
+ * One-time bridge from gate events to the legacy approval listener/event
+ * shapes. Order matters: the gate fires resolved before cleared, which
+ * reproduces the legacy timeout sequence (promise → approval_resolved →
+ * clearedListeners).
+ */
+function ensureApprovalAdapterSubscriptions(): void {
+  if (adapterSubscribed) return;
+  adapterSubscribed = true;
+
+  onInteractionRequested((interaction) => {
+    const approval = toApprovalRequest(interaction);
+    if (!approval) return;
+    approvalInteractionIds.add(interaction.interactionId);
+    for (const listener of listeners) {
+      try { listener(approval); } catch { /* ignore listener errors */ }
+    }
+  });
+
+  onInteractionResolved((interaction, answer) => {
+    // Answered approvals emit from resolveApproval's finish(); cancellation
+    // historically emits nothing. Only the timeout path emits here.
+    if (answer.status !== 'timeout') return;
+    if (!approvalInteractionIds.has(interaction.interactionId)) return;
+    const approval = toApprovalRequest(interaction);
+    if (approval) emitApprovalEvent('approval_resolved', approval, { outcome: 'timeout' });
+  });
+
+  onInteractionsCleared((interactionIds) => {
+    const forwarded: string[] = [];
+    for (const id of interactionIds) {
+      if (approvalInteractionIds.delete(id)) forwarded.push(id);
+    }
+    if (forwarded.length === 0) return;
+    for (const cl of clearedListeners) {
+      try { cl(forwarded); } catch { /* ignore listener errors */ }
+    }
+  });
+}
+
 /**
  * Called from a tool's `execute` function when it needs user approval.
  * Returns a Promise<boolean> that resolves to `true` (approved) or `false` (denied).
@@ -176,7 +290,7 @@ function isGrantedByRules(request: ApprovalRequest): boolean {
  * Idle auto-deny uses `timeoutMs` (default 5 minutes). Review activity re-arms
  * a fresh idle window from *now*, but never past a hard deadline from creation
  * (default 3× idle, capped at 30 minutes) so late review is not cut off at the
- * original idle mark while still staying bounded.
+ * original idle mark while still staying bounded. The gate owns both windows.
  */
 export function requestApproval(
   toolCallId: string,
@@ -203,94 +317,27 @@ export function requestApproval(
     return Promise.resolve(true);
   }
 
-  const existing = pendingApprovals.get(toolCallId);
-  if (existing) {
-    return new Promise<boolean>((resolve) => {
-      const previousResolve = existing.resolve;
-      existing.resolve = (resolution) => {
-        previousResolve(resolution);
-        resolve(resolution.approved);
-      };
-    });
+  ensureApprovalAdapterSubscriptions();
+  // A duplicate join keeps the first registration (and must not re-trace).
+  if (!hasPendingInteraction(toolCallId)) {
+    emitApprovalEvent('approval_requested', request);
   }
+  approvalInteractionIds.add(toolCallId);
 
-  emitApprovalEvent('approval_requested', request);
-
-  return new Promise<boolean>((resolve) => {
-    let timerId: ReturnType<typeof setTimeout> | null = null;
-    const { idleMs, hardDeadlineMs } = resolveCattyApprovalDeadlines(timeoutMs);
-    // Hard ceiling from creation — review re-arms idle from now for idleMs
-    // but never past this bound.
-    const hardDeadlineAt = Date.now() + hardDeadlineMs;
-
-    const clearTimer = () => {
-      if (timerId) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-    };
-
-    const wrappedResolve = (resolution: ApprovalResolution) => {
-      clearTimer();
-      resolve(resolution.approved);
-    };
-
-    const denyTimedOut = () => {
-      const entry = pendingApprovals.get(toolCallId);
-      if (!entry) return;
-      pendingApprovals.delete(toolCallId);
-      wrappedResolve({ approved: false, scope: 'once', cancelled: false });
-      emitApprovalEvent('approval_resolved', request, { outcome: 'timeout' });
-      for (const cl of clearedListeners) {
-        try { cl([toolCallId]); } catch { /* ignore */ }
-      }
-    };
-
-    const armTimer = (ms: number) => {
-      clearTimer();
-      if (ms <= 0) {
-        // Hard deadline already elapsed — reject synchronously so a late
-        // approve cannot race a deferred setTimeout(0) deny.
-        denyTimedOut();
-        return;
-      }
-      timerId = setTimeout(denyTimedOut, ms);
-    };
-
-    // Initial arm is the idle window. Review re-arms idle (capped by hard deadline).
-    armTimer(idleMs);
-
-    pendingApprovals.set(toolCallId, {
-      resolve: wrappedResolve,
-      request,
-      cancelTimeout: () => {
-        const remainingHard = hardDeadlineAt - Date.now();
-        if (remainingHard <= 0) {
-          armTimer(0);
-          return;
-        }
-        // Re-arm a full idle window from now, never past the hard deadline.
-        armTimer(Math.min(idleMs, remainingHard));
-      },
-    });
-
-    // Notify all UI listeners
-    for (const listener of listeners) {
-      try { listener(request); } catch { /* ignore listener errors */ }
-    }
-  });
+  return requestInteraction(toInteractionRequest(request, timeoutMs))
+    .then(resolutionFromAnswer)
+    .then((resolution) => resolution.approved);
 }
 
 /**
  * Cancel / reset the idle auto-deny timer after the user starts reviewing or
- * interacting with the card. Catty local approvals re-arm idle from *now* for
- * a fresh idleMs window, never past the hard creation deadline.
+ * interacting with the card. Local approvals re-arm idle from *now* for a
+ * fresh idleMs window, never past the hard creation deadline (gate review).
  * Timeout never auto-approves.
  */
 export function cancelApprovalTimeout(toolCallId: string): void {
-  const entry = pendingApprovals.get(toolCallId);
-  // Keep cancelTimeout registered so further review activity can re-arm idle.
-  entry?.cancelTimeout?.();
+  // Safe no-op when the entry or its timer does not exist.
+  reviewInteraction(toolCallId);
 
   // MCP / Codex App Server approvals are timed in the main process.
   // MCP cancel drops idle but keeps the absolute creation deadline.
@@ -326,17 +373,24 @@ export function resolveApproval(
     cancelled: typeof decision === 'boolean' ? false : decision.cancelled === true,
   };
 
-  const entry = pendingApprovals.get(toolCallId);
-  const request = entry?.request;
-
-  if (!entry) {
-    // Stale UI click after the map entry was already drained — do not fan out
+  const interaction = findPendingApprovalInteraction(toolCallId);
+  if (!interaction) {
+    // Stale UI click after the entry was already drained — do not fan out
     // a second MCP IPC response for a missing approval.
     return;
   }
+  const request = toApprovalRequest(interaction);
 
-  pendingApprovals.delete(toolCallId);
-  entry.resolve(resolution);
+  // Answered approvals never fired cleared events historically (the UI drops
+  // its own card) — unregister before resolving so the cleared bridge skips
+  // this id while timeout/cancel paths still forward.
+  approvalInteractionIds.delete(toolCallId);
+  resolveInteraction({
+    interactionId: toolCallId,
+    status: 'answered',
+    value: resolution,
+    answeredAt: Date.now(),
+  });
 
   const finish = (accepted: boolean) => {
     let persistedGrantId: string | undefined;
@@ -378,6 +432,7 @@ export function resolveApproval(
  * Subscribe to approval request events. Returns an unsubscribe function.
  */
 export function onApprovalRequest(listener: ApprovalRequestListener): () => void {
+  ensureApprovalAdapterSubscriptions();
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
@@ -388,6 +443,7 @@ export function onApprovalRequest(listener: ApprovalRequestListener): () => void
  * so the UI can remove stale approval cards.
  */
 export function onApprovalCleared(listener: ApprovalClearedListener): () => void {
+  ensureApprovalAdapterSubscriptions();
   clearedListeners.add(listener);
   return () => { clearedListeners.delete(listener); };
 }
@@ -398,43 +454,56 @@ export function onApprovalCleared(listener: ApprovalClearedListener): () => void
  * approvals that fired while unmounted would be silently missed and the
  * corresponding execute Promises would hang indefinitely.
  *
- * This covers both SDK and MCP approvals since both are stored in the same map.
+ * This covers both SDK and MCP approvals since both live in the same gate,
+ * and imports requests mirrored by other windows first.
  */
 export function replayPendingApprovals(listener: ApprovalRequestListener): void {
-  for (const [, entry] of pendingApprovals) {
-    try { listener(entry.request); } catch { /* ignore */ }
+  ensureApprovalAdapterSubscriptions();
+  replayPendingInteractions(() => {});
+  for (const interaction of getPendingInteractionRequests()) {
+    const approval = toApprovalRequest(interaction);
+    if (!approval) continue;
+    approvalInteractionIds.add(interaction.interactionId);
+    try { listener(approval); } catch { /* ignore */ }
   }
 }
 
+/**
+ * Register an approval raised by an external backend (Codex app-server).
+ * Duplicate ids are ignored unless `force` — a re-registration after a
+ * failed IPC round-trip must replace the drained entry and its mirrored
+ * outcome so the card comes back.
+ */
 export function registerExternalApproval(
   request: ApprovalRequest,
   onResolve: (resolution: ApprovalResolution) => void,
+  opts?: { force?: boolean },
 ): void {
-  if (pendingApprovals.has(request.toolCallId)) return;
-  emitApprovalEvent('approval_requested', request);
-  pendingApprovals.set(request.toolCallId, { request, resolve: onResolve });
-  for (const listener of listeners) {
-    try { listener(request); } catch { /* ignore listener errors */ }
+  ensureApprovalAdapterSubscriptions();
+  if (opts?.force || !hasPendingInteraction(request.toolCallId)) {
+    emitApprovalEvent('approval_requested', request);
   }
+  approvalInteractionIds.add(request.toolCallId);
+  registerExternalInteraction(
+    toInteractionRequest(request),
+    (answer) => onResolve(resolutionFromAnswer(answer)),
+    opts,
+  );
 }
 
 export function clearPendingApprovalIds(toolCallIds: string[]): void {
-  const clearedIds: string[] = [];
-  for (const toolCallId of toolCallIds) {
-    if (pendingApprovals.delete(toolCallId)) clearedIds.push(toolCallId);
-  }
-  if (clearedIds.length > 0) {
-    for (const listener of clearedListeners) {
-      try { listener(clearedIds); } catch { /* ignore listener errors */ }
-    }
-  }
+  ensureApprovalAdapterSubscriptions();
+  const owned = toolCallIds.filter((id) => approvalInteractionIds.has(id));
+  // The gate drop fires its cleared event; the adapter bridge above forwards
+  // the approval-owned ids to clearedListeners and unregisters them.
+  clearInteractionIds(owned);
 }
 
 /**
  * Check if a specific toolCallId has a pending approval.
  */
 export function hasPendingApproval(toolCallId: string): boolean {
-  return pendingApprovals.has(toolCallId);
+  return approvalInteractionIds.has(toolCallId) && hasPendingInteraction(toolCallId);
 }
 
 /**
@@ -445,41 +514,21 @@ export function hasPendingApproval(toolCallId: string): boolean {
  * When chatSessionId is provided, only approvals belonging to that session
  * are cleared — preventing cross-session interference in concurrent chats.
  * When omitted, all pending approvals are cleared (backward-compatible).
+ *
+ * Note (interactions.md §3.5): this now drops *every* pending interaction for
+ * the scope — agent questions and elicitations share the one lifecycle, so a
+ * stopped chat never leaves an orphaned card or a hung tool execute.
  */
 export function clearAllPendingApprovals(chatSessionId?: string): void {
-  const clearedIds: string[] = [];
-
-  if (!chatSessionId) {
-    // Clear everything (legacy / global stop)
-    for (const [id, entry] of pendingApprovals) {
-      entry.resolve({ approved: false, scope: 'once', cancelled: true });
-      clearedIds.push(id);
-    }
-    pendingApprovals.clear();
-  } else {
-    // Scoped clear: only remove approvals for this chatSessionId
-    for (const [id, entry] of pendingApprovals) {
-      if (entry.request.chatSessionId === chatSessionId) {
-        pendingApprovals.delete(id);
-        entry.resolve({ approved: false, scope: 'once', cancelled: true });
-        clearedIds.push(id);
-      }
-    }
-  }
-
-  // Notify UI listeners to remove the cards
-  if (clearedIds.length > 0) {
-    for (const cl of clearedListeners) {
-      try { cl(clearedIds); } catch { /* ignore */ }
-    }
-  }
+  ensureApprovalAdapterSubscriptions();
+  clearAllInteractions(chatSessionId);
 }
 
 /**
  * Set up a bridge to receive MCP/SDK-agent approval requests from the Electron main process.
- * Subscribes to IPC events and stores them in the same pendingApprovals map,
- * so the same ToolCall UI handles both SDK and MCP approvals, and approvals
- * survive ChatMessageList unmount/remount cycles via replayPendingApprovals().
+ * Registers them in the gate, so the same ToolCall UI handles both SDK and
+ * MCP approvals, and approvals survive ChatMessageList unmount/remount cycles
+ * via replayPendingApprovals().
  *
  * IMPORTANT: Call this from a component that stays mounted for the lifetime of
  * the AI panel (e.g. AIChatSidePanel), NOT from ChatMessageList which unmounts
@@ -504,6 +553,7 @@ export function setupMcpApprovalBridge(): () => void {
     };
   }).huntian;
   if (!bridge?.onMcpApprovalRequest) return () => {};
+  ensureApprovalAdapterSubscriptions();
 
   const unsubRequest = bridge.onMcpApprovalRequest((payload) => {
     const request: ApprovalRequest = {
@@ -517,17 +567,18 @@ export function setupMcpApprovalBridge(): () => void {
       allowSession: payload.allowSession,
     };
 
-    // Store in pendingApprovals so it survives unmount/remount
-    // The resolve is a no-op because MCP approval resolution goes through IPC
-    // (handled in resolveApproval when toolCallId starts with 'mcp_approval_')
-    if (!pendingApprovals.has(payload.approvalId)) {
-      pendingApprovals.set(payload.approvalId, {
-        resolve: () => {}, // no-op; real resolution is via IPC
-        request,
-      });
-    }
+    // Registered in the gate so it survives unmount/remount. onResolved is a
+    // no-op because MCP resolution goes through IPC (handled in
+    // resolveApproval when toolCallId starts with 'mcp_approval_'), and no
+    // timeoutMs because the main process owns the timer.
+    const isNew = !hasPendingInteraction(payload.approvalId);
+    approvalInteractionIds.add(payload.approvalId);
+    registerExternalInteraction(toInteractionRequest(request), () => {});
 
-    // Notify all UI listeners
+    // Fresh registrations notify listeners via the gate bridge; a duplicate
+    // delivery is deduped silently there, so re-notify directly (legacy
+    // behavior notified listeners unconditionally).
+    if (isNew) return;
     for (const listener of listeners) {
       try { listener(request); } catch { /* ignore listener errors */ }
     }
@@ -536,18 +587,7 @@ export function setupMcpApprovalBridge(): () => void {
   // Subscribe to main-process approval cleared events (timeout, cancel)
   // so stale approval cards are removed from the renderer UI.
   const unsubCleared = bridge.onMcpApprovalCleared?.((payload) => {
-    const clearedIds: string[] = [];
-    for (const id of payload.approvalIds) {
-      if (pendingApprovals.has(id)) {
-        pendingApprovals.delete(id);
-        clearedIds.push(id);
-      }
-    }
-    if (clearedIds.length > 0) {
-      for (const cl of clearedListeners) {
-        try { cl(clearedIds); } catch { /* ignore */ }
-      }
-    }
+    clearPendingApprovalIds(payload.approvalIds);
   });
 
   return () => {
