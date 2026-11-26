@@ -34,6 +34,11 @@ import {
 import { requestApproval as defaultRequestApproval } from '../../../shared/approvalGate';
 import { resolveCapabilityId } from '../../permissionGrants';
 import { previewToolResult } from '../../toolResultDedup';
+import { MiddlewareChain } from '../../middleware/chain';
+import { createPermissionMiddleware } from '../../middleware/permissionMiddleware';
+import { createToolResultEvictionMiddleware } from '../../middleware/toolResultEvictionMiddleware';
+import { PermissionEngine } from '../../policy/permissionEngine';
+import type { ActingContext, ActingOutcome, MiddlewareBase } from '../../middleware/types';
 import { buildCallOptions, mapV4Usage, type FlatUsage } from './modelAdapter';
 import type { PolicyOpsToolsBundle } from './opsTools';
 
@@ -71,6 +76,16 @@ export interface PolicyOpsLoopInput {
   continuationContext?: CattyProviderContinuationContext;
   /** Injectable for tests; defaults to the shared approval gate. */
   requestApproval?: typeof defaultRequestApproval;
+  /** Middleware chain hooks; defaults to permission + tool-result eviction. */
+  middleware?: MiddlewareBase[];
+  /** Used by the default permission middleware; ignored when `middleware` is provided. */
+  permissionEngine?: PermissionEngine;
+  /** Resolves host/session targets from tool args for permission rule matching. */
+  resolveTarget?: (args: Record<string, unknown>) => {
+    sessionId?: string;
+    hostId?: string;
+    hostname?: string;
+  };
   emit: TurnDriverContext['emit'];
   ui: Pick<TurnUiCallbacks, 'addMessageToSession' | 'updateMessageById'>;
 }
@@ -141,10 +156,6 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
   return typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
 }
 
-function deniedOutput(reason: string): LanguageModelV4ToolResultOutput {
-  return { type: 'execution-denied', reason };
-}
-
 /**
  * The self-written ReAct loop over `model.doStream()` (docs/huntian/spec.md §10).
  * Replaces the SDK's streamText for the policy-ops backend: explicit per-step
@@ -169,6 +180,19 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
   } = input;
 
   const { tools, toolsContext, specByToolName, declarations } = toolsBundle;
+
+  const resolveTarget = input.resolveTarget
+    ?? ((args: Record<string, unknown>) => ({
+      sessionId: typeof args.sessionId === 'string' ? args.sessionId : undefined,
+    }));
+  const chain = new MiddlewareChain(input.middleware ?? [
+    createPermissionMiddleware({
+      engine: input.permissionEngine ?? new PermissionEngine(),
+      permissionMode,
+      requestApproval,
+    }),
+    createToolResultEvictionMiddleware(),
+  ]);
 
   let messages = input.messages;
   let runtimeContext = input.runtimeContext;
@@ -280,44 +304,20 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     lastAddedRole = 'tool';
   };
 
-  // --- tool execution (Phase 2: mode-based gate; Phase 3 swaps in the permission engine) ---
-  const runToolCall = async (
+  // --- tool execution: the middleware chain gates (Phase 3 permission engine),
+  // --- the executor below only validates and runs the tool.
+  const lookupToolEntry = (toolName: string) => tools[toolName] as
+    | { inputSchema?: unknown; execute?: (input: never, options: never) => unknown }
+    | undefined;
+
+  const executeToolCall = async (
     call: PendingToolCall,
     stepMessages: ModelMessage[],
-  ): Promise<{ output: LanguageModelV4ToolResultOutput; isError: boolean; preview: string }> => {
-    if (call.malformed) {
-      const preview = 'Tool call arguments were not valid JSON and the tool was not executed.';
-      return { output: { type: 'error-text', value: preview }, isError: true, preview };
-    }
-    const toolEntry = tools[call.toolName] as
-      | { inputSchema?: unknown; execute?: (input: never, options: never) => unknown }
-      | undefined;
+  ): Promise<ActingOutcome> => {
+    const toolEntry = lookupToolEntry(call.toolName);
     if (!toolEntry?.execute) {
       const preview = `Unknown tool "${call.toolName}". List the available tools and choose one of them.`;
       return { output: { type: 'error-text', value: preview }, isError: true, preview };
-    }
-
-    const spec = specByToolName.get(call.toolName);
-    if (spec?.policy.write) {
-      if (permissionMode === 'observer' && !spec.policy.bypassesObserverBlock) {
-        const preview = 'Observer mode blocks write operations.';
-        return { output: deniedOutput(preview), isError: true, preview };
-      }
-      if (permissionMode === 'confirm' && !spec.policy.bypassesApproval) {
-        const approved = await requestApproval(
-          call.toolCallId,
-          call.toolName,
-          call.args,
-          chatSessionId,
-          undefined,
-          spec.capabilityId ?? resolveCapabilityId(call.toolName),
-          'policy-ops',
-        );
-        if (!approved) {
-          const preview = 'User denied tool execution.';
-          return { output: deniedOutput(preview), isError: true, preview };
-        }
-      }
     }
 
     const schema = toolEntry.inputSchema != null
@@ -361,6 +361,40 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     }
   };
 
+  const runToolCall = async (
+    call: PendingToolCall,
+    stepMessages: ModelMessage[],
+    stepNumber: number,
+  ): Promise<ActingOutcome> => {
+    // Malformed calls never reach the permission gate — nothing would execute.
+    if (call.malformed) {
+      const preview = 'Tool call arguments were not valid JSON and the tool was not executed.';
+      return { output: { type: 'error-text', value: preview }, isError: true, preview };
+    }
+    if (!lookupToolEntry(call.toolName)?.execute) {
+      const preview = `Unknown tool "${call.toolName}". List the available tools and choose one of them.`;
+      return { output: { type: 'error-text', value: preview }, isError: true, preview };
+    }
+    const spec = specByToolName.get(call.toolName);
+    const actingContext: ActingContext = {
+      call: {
+        toolCallId: call.toolCallId,
+        toolName: call.toolName,
+        args: call.args,
+        capabilityId: spec?.capabilityId ?? resolveCapabilityId(call.toolName),
+        policy: spec?.policy,
+        target: resolveTarget(call.args),
+      },
+      stepNumber,
+      stepMessages,
+      chatSessionId,
+      turnId,
+      abortSignal: signal,
+      permissionMode,
+    };
+    return chain.runOnActing(actingContext, () => executeToolCall(call, stepMessages));
+  };
+
   try {
     for (let stepNumber = 1; stepNumber <= maxSteps; stepNumber += 1) {
       if (signal.aborted) {
@@ -376,8 +410,39 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       if (stepMessages.length === 0) {
         throw new Error('Invalid prompt: huntian-AI refused an empty messages array (#4102).');
       }
-      messages = stepMessages;
-      const callMessages = input.prepareMessages ? input.prepareMessages(stepMessages) : stepMessages;
+      const reasoning = await chain.runOnReasoning({
+        stepNumber,
+        messages: stepMessages,
+        modelId,
+        providerId,
+        chatSessionId,
+        turnId,
+        abortSignal: signal,
+      });
+      if ('veto' in reasoning) {
+        // A middleware veto ends the turn without a model call; the synthetic
+        // assistant text keeps the transcript coherent.
+        const vetoText = reasoning.veto.text;
+        if (vetoText) {
+          const messageId = ensureAssistantMessage();
+          ui.updateMessageById(chatSessionId, messageId, msg => ({
+            ...msg,
+            content: msg.content + vetoText,
+          }));
+          emit({
+            id: `model-delta-veto-${turnId}-${stepNumber}`,
+            type: 'model_delta',
+            text: vetoText,
+          } as AgentEvent);
+          messages = [...stepMessages, { role: 'assistant', content: [{ type: 'text', text: vetoText }] }];
+        } else {
+          messages = stepMessages;
+        }
+        break;
+      }
+      messages = reasoning.messages;
+      stepMessages = reasoning.messages;
+      const callMessages = input.prepareMessages ? input.prepareMessages(reasoning.messages) : reasoning.messages;
 
       const callId = generateId();
       emit({
@@ -698,27 +763,34 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       } as AgentEvent);
 
       if (assistantParts.length > 0) {
-        messages = [
-          ...messages,
-          {
-            role: 'assistant',
-            content: assistantParts.map(part => (part.type === 'reasoning'
-              ? {
-                type: 'reasoning' as const,
-                text: part.text,
-                ...(part.providerOptions ? { providerOptions: part.providerOptions } : {}),
-              }
-              : part.type === 'text'
-                ? { type: 'text' as const, text: part.text }
-                : {
-                  type: 'tool-call' as const,
-                  toolCallId: part.toolCallId,
-                  toolName: part.toolName,
-                  input: part.input,
-                  ...(part.providerExecuted ? { providerExecuted: true } : {}),
-                })),
-          },
-        ];
+        const assistantMessage: ModelMessage = {
+          role: 'assistant',
+          content: assistantParts.map(part => (part.type === 'reasoning'
+            ? {
+              type: 'reasoning' as const,
+              text: part.text,
+              ...(part.providerOptions ? { providerOptions: part.providerOptions } : {}),
+            }
+            : part.type === 'text'
+              ? { type: 'text' as const, text: part.text }
+              : {
+                type: 'tool-call' as const,
+                toolCallId: part.toolCallId,
+                toolName: part.toolName,
+                input: part.input,
+                ...(part.providerExecuted ? { providerExecuted: true } : {}),
+              })),
+        };
+        const after = await chain.runOnReasoningAfter({
+          stepNumber,
+          messages: [...messages, assistantMessage],
+          assistantMessage,
+          ...(stepUsage ? { usage: stepUsage } : {}),
+          ...(finishReasonText ? { finishReason: finishReasonText } : {}),
+          chatSessionId,
+          turnId,
+        });
+        messages = [...messages, after?.assistantMessage ?? assistantMessage];
       }
 
       if (pendingCalls.length === 0 && providerToolResults.length === 0) {
@@ -741,7 +813,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       }
       // Sequential on purpose: same-host SSH writes must stay ordered.
       for (const call of pendingCalls) {
-        const { output, isError, preview } = await runToolCall(call, stepMessages);
+        const { output, isError, preview } = await runToolCall(call, stepMessages, stepNumber);
         toolResultParts.push({
           type: 'tool-result',
           toolCallId: call.toolCallId,

@@ -186,6 +186,7 @@ export function requestApproval(
   timeoutMs: number = CATTY_APPROVAL_TIMEOUT_MS,
   capabilityId?: string,
   backend?: AgentBackend,
+  opts?: { skipGrantCheck?: boolean },
 ): Promise<boolean> {
   const request: ApprovalRequest = {
     toolCallId,
@@ -196,7 +197,9 @@ export function requestApproval(
     ...(backend ? { backend } : {}),
   };
 
-  if (isGrantedByRules(request)) {
+  // Self-check-driven approvals are bypass-immune: a stored "always allow"
+  // grant must never satisfy them (docs/huntian/arch.md — permission engine).
+  if (!opts?.skipGrantCheck && isGrantedByRules(request)) {
     return Promise.resolve(true);
   }
 

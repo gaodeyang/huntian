@@ -53,6 +53,11 @@ import {
 } from '../../modelPrivacy';
 import { createCattyPromptCache } from '../../cattyPromptCache';
 import { getBackendDescriptor } from '../../backendRegistry';
+import { MiddlewareChain } from '../../middleware/chain';
+import { createPermissionMiddleware } from '../../middleware/permissionMiddleware';
+import { createToolResultEvictionMiddleware } from '../../middleware/toolResultEvictionMiddleware';
+import { PermissionEngine } from '../../policy/permissionEngine';
+import type { MiddlewareBase } from '../../middleware/types';
 import { buildHuntianSystemPrompt } from './promptBuilder';
 import { createPolicyOpsToolsBundle } from './opsTools';
 import { runPolicyOpsLoop } from './policyOpsLoop';
@@ -194,14 +199,40 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   });
   const { tools } = toolsBundle;
 
-  const systemPrompt = buildHuntianSystemPrompt({
+  // Phase 3: the middleware chain gates every tool call through the permission
+  // engine (5-stage evaluation, bypass-immune self-checks, builtin DENY set)
+  // and guards the context budget on executed results. Rule persistence in
+  // HuntianAgent/policy/rules.json arrives with the data home (Phase 10);
+  // until then the engine runs on the shipped builtin rules.
+  const permissionEngine = new PermissionEngine();
+  const middleware: MiddlewareBase[] = [
+    createPermissionMiddleware({
+      engine: permissionEngine,
+      permissionMode: context.permissionMode ?? context.globalPermissionMode,
+    }),
+    createToolResultEvictionMiddleware(),
+  ];
+  const middlewareChain = new MiddlewareChain(middleware);
+  const resolveTarget = (args: Record<string, unknown>) => {
+    const targetSessionId = typeof args.sessionId === 'string' ? args.sessionId : undefined;
+    const info = targetSessionId
+      ? context.terminalSessions.find(session => session.sessionId === targetSessionId)
+      : undefined;
+    return {
+      sessionId: targetSessionId,
+      hostId: info?.hostId,
+      hostname: info?.hostname,
+    };
+  };
+
+  const systemPrompt = await middlewareChain.runOnSystemPrompt(buildHuntianSystemPrompt({
     scopeType: context.scopeType,
     scopeLabel: context.scopeLabel,
     hosts: context.terminalSessions,
     permissionMode: context.globalPermissionMode,
     webSearchEnabled: isWebSearchReady(context.webSearchConfig),
     userSkillsContext,
-  });
+  }));
 
   if (!context.activeProvider) {
     ui.reportStreamError(sessionId, signal, 'No AI provider configured. Please configure a provider in Settings → AI.');
@@ -531,6 +562,8 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
         };
       },
       continuationContext,
+      middleware,
+      resolveTarget,
       emit: event => ctx.emit(event),
       ui: {
         addMessageToSession: ui.addMessageToSession,

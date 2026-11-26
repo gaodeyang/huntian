@@ -102,7 +102,7 @@ function globOrRegexMatch(pattern: string, value: string): boolean {
   return new RegExp(`^${escaped}$`, 's').test(value);
 }
 
-function argsPatternMatches(
+export function argsPatternMatches(
   argsPattern: Record<string, string> | undefined,
   args: Record<string, unknown> | undefined,
 ): boolean {
@@ -140,7 +140,7 @@ export function matchPermissionGrant(
   return null;
 }
 
-function matchCommandPatternGrants(
+export function matchCommandPatternGrants(
   rules: readonly PermissionGrantRule[],
   ctx: PermissionGrantMatchContext,
   command: string,
