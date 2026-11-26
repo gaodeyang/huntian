@@ -1,0 +1,29 @@
+#!/bin/sh
+
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+CLI_SCRIPT="$SCRIPT_DIR/huntian-ai.cjs"
+
+APP_BIN=""
+if [ -n "${HUNTIAN_CLI_ELECTRON_EXEC_PATH:-}" ] && [ -x "${HUNTIAN_CLI_ELECTRON_EXEC_PATH}" ]; then
+  APP_BIN="${HUNTIAN_CLI_ELECTRON_EXEC_PATH}"
+elif [ -x "$SCRIPT_DIR/../../../../MacOS/Huntian" ]; then
+  APP_BIN="$SCRIPT_DIR/../../../../MacOS/Huntian"
+elif [ -x "$SCRIPT_DIR/../../../../Huntian" ]; then
+  APP_BIN="$SCRIPT_DIR/../../../../Huntian"
+elif [ -x "$SCRIPT_DIR/../../../../huntian" ]; then
+  APP_BIN="$SCRIPT_DIR/../../../../huntian"
+fi
+
+if [ -n "$APP_BIN" ]; then
+  export ELECTRON_RUN_AS_NODE=1
+  exec "$APP_BIN" "$CLI_SCRIPT" "$@"
+fi
+
+if command -v node >/dev/null 2>&1; then
+  exec node "$CLI_SCRIPT" "$@"
+fi
+
+printf '%s\n' "Failed to locate the bundled Huntian runtime for huntian-ai." >&2
+exit 1

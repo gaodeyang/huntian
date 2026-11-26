@@ -1,0 +1,82 @@
+{
+  "manifestVersion": 1,
+  "id": "com.huntian.globalagent",
+  "name": "global-agent-example",
+  "displayName": "Global Agent Chat Example",
+  "description": "Custom sandbox Chat UI reusing Huntian's configured Agent backends and explicitly selected terminal targets.",
+  "version": "0.1.0",
+  "publisher": "huntian",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "huntian": ">=0.0.0",
+    "api": ">=0.1.0-internal.1 <0.2.0"
+  },
+  "main": {
+    "browser": "dist/host.js"
+  },
+  "activationEvents": [
+    "onView:com.huntian.globalagent.panel"
+  ],
+  "permissions": {
+    "required": [
+      "commands",
+      "views",
+      "ai.agent.use"
+    ],
+    "optional": [
+      "ai.agent.actions"
+    ]
+  },
+  "features": {
+    "required": [
+      "ai.agent-sessions"
+    ]
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "com.huntian.globalagent.backends",
+        "title": "Global Agent: List Backends"
+      },
+      {
+        "id": "com.huntian.globalagent.targets",
+        "title": "Global Agent: Select Targets"
+      },
+      {
+        "id": "com.huntian.globalagent.chats",
+        "title": "Global Agent: List Conversations"
+      },
+      {
+        "id": "com.huntian.globalagent.open",
+        "title": "Global Agent: Open Conversation"
+      },
+      {
+        "id": "com.huntian.globalagent.send",
+        "title": "Global Agent: Send"
+      },
+      {
+        "id": "com.huntian.globalagent.read",
+        "title": "Global Agent: Read Events"
+      },
+      {
+        "id": "com.huntian.globalagent.history",
+        "title": "Global Agent: Read Conversation"
+      },
+      {
+        "id": "com.huntian.globalagent.stop",
+        "title": "Global Agent: Stop"
+      },
+      {
+        "id": "com.huntian.globalagent.close",
+        "title": "Global Agent: Close Conversation"
+      }
+    ],
+    "views": [
+      {
+        "id": "com.huntian.globalagent.panel",
+        "title": "Global Agent Chat",
+        "location": "modal"
+      }
+    ]
+  }
+}

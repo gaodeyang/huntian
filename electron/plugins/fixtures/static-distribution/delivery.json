@@ -1,0 +1,48 @@
+{
+  "builderSha256": "57199cc6a5d30f5f356adb072d51de9e2283dac6e26c647a4404e4c2261c4a70",
+  "catalogSha256": "438d4ceb199ff5943c52b6f9c602cfa0f4f49d615773904946aa08c488e4dc58",
+  "indexSha256": "3b3aadac507aecce12aba68c8e8e94fb6b4a861b44278ad4810e5e42f5ea108b",
+  "plugins": [
+    {
+      "artifact": null,
+      "avatar": null,
+      "commit": "f4a6b205adca486d4e9cda0270e13a9ff0afd7be",
+      "iconDark": {
+        "path": "/assets/7a897a67ae6b652339c77a113d1c759919776fead82d2eefd0238d3c05ba87fe.png",
+        "sha256": "7a897a67ae6b652339c77a113d1c759919776fead82d2eefd0238d3c05ba87fe",
+        "size": 873
+      },
+      "iconLight": {
+        "path": "/assets/ec7bcd5e470ee3d3d9f7f77d120a4de7496a9c0ba984094f84e560d240bea947.png",
+        "sha256": "ec7bcd5e470ee3d3d9f7f77d120a4de7496a9c0ba984094f84e560d240bea947",
+        "size": 873
+      },
+      "id": "com.huntian.starter",
+      "readme": {
+        "path": "/assets/a0566b714b421f2debb37fe9a5f19fec6d3a4896366e8250d1552bfe5f1e949f.md",
+        "sha256": "a0566b714b421f2debb37fe9a5f19fec6d3a4896366e8250d1552bfe5f1e949f",
+        "size": 2083
+      },
+      "repository": "gaodeyang/huntian",
+      "version": "0.1.2"
+    },
+    {
+      "artifact": null,
+      "avatar": null,
+      "commit": "4336f8fd53a05a48d6bbc9ad3ce0ca88b121862f",
+      "iconDark": null,
+      "iconLight": null,
+      "id": "com.huntian.hello",
+      "readme": {
+        "path": "/assets/72e43382ece10be2bfac0fd4e9680899c73a6e47be09fd27bb20e456c9406cf1.md",
+        "sha256": "72e43382ece10be2bfac0fd4e9680899c73a6e47be09fd27bb20e456c9406cf1",
+        "size": 2996
+      },
+      "repository": "gaodeyang/huntian",
+      "version": "0.1.0"
+    }
+  ],
+  "registryCommit": "32578ae27ff86f0151511478d698a1cdc12fb2e0",
+  "schemaVersion": 1,
+  "sourceLockSha256": "753711c1860ff0fcc10a558182f8c868d9d06b40e5c8de5522249d0d27b139d6"
+}

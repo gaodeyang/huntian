@@ -1,0 +1,20 @@
+{
+  "catalog": {
+    "path": "/snapshots/bc97eb8355f8afd48e88170d81729036e36ab99f053ca3633fa82c975b8a6771/catalog.json",
+    "size": 5862,
+    "sha256": "438d4ceb199ff5943c52b6f9c602cfa0f4f49d615773904946aa08c488e4dc58"
+  },
+  "delivery": {
+    "path": "/snapshots/bc97eb8355f8afd48e88170d81729036e36ab99f053ca3633fa82c975b8a6771/delivery.json",
+    "size": 1913,
+    "sha256": "bc97eb8355f8afd48e88170d81729036e36ab99f053ca3633fa82c975b8a6771"
+  },
+  "index": {
+    "path": "/snapshots/bc97eb8355f8afd48e88170d81729036e36ab99f053ca3633fa82c975b8a6771/index.json",
+    "size": 7862,
+    "sha256": "3b3aadac507aecce12aba68c8e8e94fb6b4a861b44278ad4810e5e42f5ea108b"
+  },
+  "registryCommit": "32578ae27ff86f0151511478d698a1cdc12fb2e0",
+  "schemaVersion": 1,
+  "snapshotId": "bc97eb8355f8afd48e88170d81729036e36ab99f053ca3633fa82c975b8a6771"
+}

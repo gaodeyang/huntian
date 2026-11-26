@@ -1,0 +1,30 @@
+!macro customInit
+  ; #3946: external MCP hosts launch Huntian.exe with ELECTRON_RUN_AS_NODE=1
+  ; via huntian-external-mcp.cmd. Those processes can outlive the host UI as
+  ; orphans and keep $INSTDIR locked, so the in-app updater hangs (AppHangB1).
+  ; Force-kill leftover Huntian.exe before files are replaced. Do not pass /T:
+  ; electron-updater spawns this installer as a child of the UI Huntian.exe,
+  ; and /T would terminate the installer itself. Ignore a missing process.
+  nsExec::ExecToLog "taskkill /F /IM Huntian.exe"
+  Pop $0
+!macroend
+
+!macro customInstall
+  ; Open a selected folder in a new Huntian local terminal.
+  ; Args go after `--` so Electron/Chromium does not swallow them. Use
+  ; `--open-terminal-path="%1."` so paths with spaces stay one token and drive
+  ; roots (`C:\`) do not break Windows quote parsing.
+  WriteRegStr SHCTX "Software\Classes\Directory\shell\Huntian" "MUIVerb" "Open in Huntian"
+  WriteRegStr SHCTX "Software\Classes\Directory\shell\Huntian" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHCTX "Software\Classes\Directory\shell\Huntian\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- --open-terminal-path="%1."'
+
+  ; Open the directory currently displayed by Explorer.
+  WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\Huntian" "MUIVerb" "Open in Huntian"
+  WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\Huntian" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\Huntian\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- --open-terminal-path="%V."'
+!macroend
+
+!macro customUnInstall
+  DeleteRegKey SHCTX "Software\Classes\Directory\shell\Huntian"
+  DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\Huntian"
+!macroend

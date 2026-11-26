@@ -1,0 +1,72 @@
+{
+  "manifestVersion": 1,
+  "id": "com.huntian.assistant",
+  "name": "assistant-example",
+  "displayName": "Selected Note Assistant",
+  "description": "Minimal sandbox assistant using a host-selected model and one explicitly selected reference. No tools or commands are executed.",
+  "version": "0.1.0",
+  "publisher": "huntian",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "huntian": ">=0.0.0",
+    "api": ">=0.1.0-internal.1 <0.2.0"
+  },
+  "main": {
+    "browser": "dist/host.js"
+  },
+  "activationEvents": [
+    "onView:com.huntian.assistant.panel"
+  ],
+  "permissions": {
+    "required": [
+      "commands",
+      "views"
+    ],
+    "optional": [
+      "ai.invoke",
+      "context.selected.list",
+      "context.selected.read"
+    ]
+  },
+  "features": {
+    "required": [
+      "ai.model-invocation",
+      "context.selected-read"
+    ]
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "com.huntian.assistant.open",
+        "title": "Assistant: Open Chat"
+      },
+      {
+        "id": "com.huntian.assistant.contexts",
+        "title": "Assistant: Selected References"
+      },
+      {
+        "id": "com.huntian.assistant.send",
+        "title": "Assistant: Send"
+      },
+      {
+        "id": "com.huntian.assistant.read",
+        "title": "Assistant: Read Stream"
+      },
+      {
+        "id": "com.huntian.assistant.stop",
+        "title": "Assistant: Stop"
+      },
+      {
+        "id": "com.huntian.assistant.close",
+        "title": "Assistant: Close Chat"
+      }
+    ],
+    "views": [
+      {
+        "id": "com.huntian.assistant.panel",
+        "title": "Selected Note Assistant",
+        "location": "modal"
+      }
+    ]
+  }
+}
