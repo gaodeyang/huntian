@@ -1,0 +1,88 @@
+import type { JSONSchema7 } from 'json-schema';
+import type { LanguageModelV4FunctionTool } from '@ai-sdk/provider';
+import type { WebSearchConfig, AIPermissionMode } from '../../../types';
+import type { ExecutorContext, HuntianBridge } from '../../../cattyAgent/executor';
+import type { AgentKind } from '../../../agentKinds';
+import {
+  createCattyToolsFromCatalog,
+  type CattyToolSpec,
+  type CattyToolsBundle,
+  type FieldShape,
+} from '../../capabilityTools';
+import type { ToolOutputStore } from '../../toolOutputStore';
+import type { ToolResultDedup } from '../../toolResultDedup';
+
+export type PolicyOpsToolSpec = CattyToolSpec;
+
+export interface PolicyOpsToolsBundle extends CattyToolsBundle {
+  specs: PolicyOpsToolSpec[];
+  specByToolName: Map<string, PolicyOpsToolSpec>;
+  /** Provider-layer tool declarations for LanguageModelV4CallOptions.tools. */
+  declarations: LanguageModelV4FunctionTool[];
+}
+
+/**
+ * The catalog input shape domain is closed (string/number fields only — the
+ * codegen surface is frozen for the policy-ops agent), so a direct mapping is
+ * faithful and keeps declaration building synchronous.
+ */
+export function inputShapeToJsonSchema(shape: Record<string, FieldShape>): JSONSchema7 {
+  const properties: Record<string, JSONSchema7> = {};
+  const required: string[] = [];
+  for (const [name, field] of Object.entries(shape)) {
+    properties[name] = {
+      type: field.type === 'number' ? 'number' : 'string',
+      ...(field.description ? { description: field.description } : {}),
+    };
+    if (!field.optional) required.push(name);
+  }
+  return {
+    type: 'object',
+    properties,
+    ...(required.length ? { required } : {}),
+    additionalProperties: false,
+  };
+}
+
+export function buildToolDeclarations(specs: PolicyOpsToolSpec[]): LanguageModelV4FunctionTool[] {
+  return specs.map(spec => ({
+    type: 'function' as const,
+    name: spec.toolName,
+    ...(spec.description ? { description: spec.description } : {}),
+    inputSchema: inputShapeToJsonSchema(spec.inputShape),
+  }));
+}
+
+export interface CreatePolicyOpsToolsInput {
+  bridge: HuntianBridge;
+  getExecutorContext: () => ExecutorContext;
+  commandBlocklist?: string[];
+  permissionMode: AIPermissionMode;
+  webSearchConfig?: WebSearchConfig;
+  chatSessionId?: string;
+  toolOutputStore?: ToolOutputStore;
+  toolResultDedup?: ToolResultDedup;
+  agentKind?: AgentKind;
+  allowedCapabilityIds?: readonly string[];
+}
+
+export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): PolicyOpsToolsBundle {
+  const bundle = createCattyToolsFromCatalog(
+    input.bridge,
+    input.getExecutorContext,
+    input.commandBlocklist,
+    input.permissionMode,
+    input.webSearchConfig,
+    input.chatSessionId,
+    input.toolOutputStore,
+    input.toolResultDedup,
+    { agentKind: input.agentKind, allowedCapabilityIds: input.allowedCapabilityIds },
+  );
+  const specs = bundle.specs ?? [];
+  return {
+    ...bundle,
+    specs,
+    specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
+    declarations: buildToolDeclarations(specs),
+  };
+}

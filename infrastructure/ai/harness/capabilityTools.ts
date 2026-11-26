@@ -40,13 +40,13 @@ import {
   type CattyToolContext,
 } from './cattyRuntimeContext';
 
-type FieldShape = {
+export type FieldShape = {
   type: string;
   optional?: boolean;
   description?: string;
 };
 
-type CattyToolSpec = {
+export type CattyToolSpec = {
   capabilityId: string;
   toolName: string;
   rpcMethod: string | null;
@@ -56,12 +56,15 @@ type CattyToolSpec = {
   policy: {
     write: boolean;
     bypassesApproval: boolean;
+    bypassesObserverBlock?: boolean;
   };
 };
 
 export type CattyToolsBundle = {
   tools: Record<string, ReturnType<typeof tool>>;
   toolsContext: Record<string, CattyToolContext>;
+  /** Catalog specs behind the selected tools; absent in hand-built test bundles. */
+  specs?: CattyToolSpec[];
 };
 
 function buildZodObject(shape: Record<string, FieldShape>): z.ZodObject<Record<string, z.ZodTypeAny>> {
@@ -755,6 +758,7 @@ export function createCattyToolsFromCatalog(
 
   const catalogTools: Record<string, ReturnType<typeof tool>> = {};
   const toolsContext: Record<string, CattyToolContext> = {};
+  const specs: CattyToolSpec[] = [];
 
   const selectedSpecs = selection?.agentKind === 'global' ? globalAgentToolSpecs : cattyToolSpecs;
   const allowed = selection?.allowedCapabilityIds ? new Set(selection.allowedCapabilityIds) : null;
@@ -765,9 +769,10 @@ export function createCattyToolsFromCatalog(
     }
     catalogTools[rawSpec.toolName] = createCatalogTool(rawSpec);
     toolsContext[rawSpec.toolName] = sharedContext;
+    specs.push(rawSpec);
   }
 
-  return { tools: catalogTools, toolsContext };
+  return { tools: catalogTools, toolsContext, specs };
 }
 
 /** Test helper: attach shared context when calling tool.execute directly. */

@@ -185,6 +185,7 @@ export function requestApproval(
   chatSessionId?: string,
   timeoutMs: number = CATTY_APPROVAL_TIMEOUT_MS,
   capabilityId?: string,
+  backend?: AgentBackend,
 ): Promise<boolean> {
   const request: ApprovalRequest = {
     toolCallId,
@@ -192,6 +193,7 @@ export function requestApproval(
     args,
     chatSessionId,
     capabilityId: capabilityId ?? resolveCapabilityId(toolName),
+    ...(backend ? { backend } : {}),
   };
 
   if (isGrantedByRules(request)) {

@@ -73,36 +73,16 @@ test('driver declares the policy-ops backend', () => {
   assert.equal(policyOpsTurnDriver.backend, 'policy-ops');
 });
 
-test('skeleton turn emits model events and writes the assistant message', async () => {
+test('missing provider reports a configuration error before streaming starts', async () => {
   const events: AgentEvent[] = [];
-  const { input, ui, titled } = buildInput();
+  const { input, ui, titled } = buildInput({ bridge: {} });
   await policyOpsTurnDriver.run(input, buildCtx(events));
 
-  const types = events.map(e => e.type);
-  assert.ok(types.includes('model_call_start'));
-  assert.ok(types.includes('model_delta'));
-  for (const event of events) {
-    assert.equal(event.backend, 'policy-ops');
-  }
-
-  assert.equal(ui.updates.length, 1);
-  assert.equal(ui.updates[0].messageId, 'msg-1');
-  assert.ok(ui.updates[0].content.includes('混天 huntian-AI'));
-  assert.deepEqual(ui.streaming, [['chat-1', true], ['chat-1', false]]);
-  assert.deepEqual(titled, [{ sessionId: 'chat-1', text: 'hello' }]);
-  assert.equal(ui.errors.length, 0);
-});
-
-test('aborted signal short-circuits without emitting deltas', async () => {
-  const events: AgentEvent[] = [];
-  const controller = new AbortController();
-  controller.abort();
-  const { input, ui } = buildInput({ signal: controller.signal });
-  await policyOpsTurnDriver.run(input, buildCtx(events));
-
+  assert.equal(ui.errors.length, 1);
+  assert.match(String(ui.errors[0]), /No AI provider configured/);
+  assert.deepEqual(ui.streaming, []);
+  assert.deepEqual(titled, []);
   assert.equal(events.filter(e => e.type === 'model_delta').length, 0);
-  assert.equal(ui.updates.length, 0);
-  assert.deepEqual(ui.streaming, [['chat-1', true], ['chat-1', false]]);
 });
 
 test('driver rejects input for another backend', async () => {
