@@ -17,6 +17,12 @@ import {
   askUserDeclaration,
   createAskUserTool,
 } from './opsTools/askUserTool';
+import {
+  PLAN_PROPOSE_TOOL_NAME,
+  planProposeDeclaration,
+  createPlanProposeTool,
+  type PlanExecutionDeps,
+} from './opsTools/planTools';
 
 export type PolicyOpsToolSpec = CattyToolSpec;
 
@@ -74,6 +80,11 @@ export interface CreatePolicyOpsToolsInput {
   turnId?: string;
   interactionScope?: InteractionScope;
   requestInteraction?: Parameters<typeof createAskUserTool>[0]['requestInteraction'];
+  /**
+   * plan_propose wiring: present equips the plan-first gate. The runner is
+   * resolved lazily (getRunner) because it is built from this very bundle.
+   */
+  planExecution?: PlanExecutionDeps;
 }
 
 export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): PolicyOpsToolsBundle {
@@ -98,11 +109,30 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     ...(input.interactionScope ? { scope: input.interactionScope } : {}),
     ...(input.requestInteraction ? { requestInteraction: input.requestInteraction } : {}),
   });
+  // plan_propose joins the bundle only when the driver supplies execution
+  // deps; like ask_user it stays out of specs/specByToolName (harness-local).
+  const planPropose = input.planExecution
+    ? createPlanProposeTool({
+      ...input.planExecution,
+      chatSessionId: input.chatSessionId ?? 'global',
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+      ...(input.interactionScope ? { scope: input.interactionScope } : {}),
+      ...(input.requestInteraction ? { requestInteraction: input.requestInteraction } : {}),
+    })
+    : undefined;
   return {
     ...bundle,
-    tools: { ...bundle.tools, [ASK_USER_TOOL_NAME]: askUser },
+    tools: {
+      ...bundle.tools,
+      [ASK_USER_TOOL_NAME]: askUser,
+      ...(planPropose ? { [PLAN_PROPOSE_TOOL_NAME]: planPropose } : {}),
+    },
     specs,
     specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
-    declarations: [...buildToolDeclarations(specs), askUserDeclaration()],
+    declarations: [
+      ...buildToolDeclarations(specs),
+      askUserDeclaration(),
+      ...(planPropose ? [planProposeDeclaration()] : []),
+    ],
   };
 }

@@ -62,7 +62,7 @@ export interface WaveSchedulerResult {
 }
 
 /** The plan_update checklist view, enriched with step identity (spec.md §1.3). */
-function planItems(plan: OpsPlan): Array<{
+export function planItems(plan: OpsPlan): Array<{
   text: string;
   completed: boolean;
   id: string;

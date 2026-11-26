@@ -54,6 +54,8 @@ export interface PostCompactReinjection {
   permissionMode?: AIPermissionMode;
   sessionScopeSummary?: string;
   sessionStateText?: string;
+  /** The active plan's checklist — the plan must survive compaction (spec.md §3). */
+  planStateText?: string;
   userGoal?: string;
   pendingToolHandleIds?: string[];
 }
@@ -123,6 +125,9 @@ function buildReinjectionMessages(reinjection?: PostCompactReinjection): ModelMe
   }
   if (reinjection.sessionStateText) {
     lines.push(reinjection.sessionStateText);
+  }
+  if (reinjection.planStateText) {
+    lines.push(reinjection.planStateText);
   }
   if (reinjection.sessionScopeSummary) {
     lines.push(reinjection.sessionScopeSummary);

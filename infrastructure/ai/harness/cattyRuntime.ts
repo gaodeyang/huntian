@@ -48,6 +48,8 @@ export interface CompactCattyMessagesInput {
     permissionMode?: import('../types').AIPermissionMode;
     sessionScopeSummary?: string;
     sessionStateText?: string;
+    /** Active plan checklist — the plan must survive compaction (spec.md §3). */
+    planStateText?: string;
   };
 }
 

@@ -24,7 +24,7 @@ export interface CattySessionState {
   activeJobs: Record<string, ActiveTerminalJobState>;
   terminalReadCursors: Record<string, TerminalReadCursorState>;
   editedFiles: string[];
-  planItems: Array<{ text: string; completed: boolean }>;
+  planItems: Array<{ text: string; completed: boolean; id?: string; status?: string; dependsOn?: string[] }>;
   blockers: string[];
   updatedAt: number;
 }
@@ -115,11 +115,16 @@ export class SessionStateStore {
     this.bySession.set(chatSessionId, state);
   }
 
-  mergePlan(chatSessionId: string, items: Array<{ text: string; completed: boolean }>): void {
+  mergePlan(chatSessionId: string, items: Array<{ text: string; completed: boolean; id?: string; status?: string; dependsOn?: string[] }>): void {
     const state = { ...this.get(chatSessionId) };
     state.planItems = items.slice(-30).map(item => ({
       text: item.text.slice(0, 300),
       completed: item.completed,
+      // Plan-step identity (spec.md §1.3) survives into the coarse mirror so
+      // the post-compaction reinjection can name per-step status.
+      ...(item.id ? { id: item.id } : {}),
+      ...(item.status ? { status: item.status } : {}),
+      ...(item.dependsOn?.length ? { dependsOn: [...item.dependsOn] } : {}),
     }));
     state.updatedAt = Date.now();
     this.bySession.set(chatSessionId, state);
@@ -281,7 +286,7 @@ export class SessionStateStore {
       lines.push(`Edited files: ${state.editedFiles.slice(-20).join(', ')}`);
     }
     if (state.planItems.length) {
-      lines.push(`Plan: ${state.planItems.map(item => `${item.completed ? '[done]' : '[todo]'} ${item.text}`).join('; ')}`);
+      lines.push(`Plan: ${state.planItems.map(item => `${item.status ? `[${item.status}]` : item.completed ? '[done]' : '[todo]'} ${item.text}`).join('; ')}`);
     }
     if (state.blockers.length) {
       lines.push(`Open blockers: ${state.blockers.slice(-3).join('; ')}`);

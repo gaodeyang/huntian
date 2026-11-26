@@ -56,13 +56,48 @@ import { getBackendDescriptor } from '../../backendRegistry';
 import { MiddlewareChain } from '../../middleware/chain';
 import { createPermissionMiddleware } from '../../middleware/permissionMiddleware';
 import { createToolResultEvictionMiddleware } from '../../middleware/toolResultEvictionMiddleware';
+import { createPlanModeMiddleware } from '../../middleware/planModeMiddleware';
 import { PermissionEngine } from '../../policy/permissionEngine';
+import { globalOpsPlanStore, sharedPlanGrantStore } from '../../policy/planStore';
+import { requestInteraction } from '../../../shared/interaction/gate';
+import type { StepSessionResolution } from '../../orchestration/waveScheduler';
 import type { MiddlewareBase } from '../../middleware/types';
 import { buildHuntianSystemPrompt } from './promptBuilder';
 import { createPolicyOpsToolsBundle } from './opsTools';
 import { runPolicyOpsLoop } from './policyOpsLoop';
+import { createToolRunner, type ToolRunner } from './toolExecutor';
 import type { AgentEvent } from '../../types';
 import type { PolicyOpsTurnInput, TurnDriver, TurnDriverContext } from '../types';
+
+/**
+ * interactions.md §4.6 — parked (deferred) questions are re-raised at every
+ * turn start as fresh non-blocking interactions: answered results drain into
+ * `userNotices` (injected as user messages mid-turn), deferrals stay parked,
+ * dismissals unpark for good.
+ */
+function reissueParkedQuestions(chatSessionId: string, userNotices: string[]): void {
+  for (const question of globalOpsPlanStore.getParkedQuestions(chatSessionId)) {
+    const newInteractionId = globalOpsPlanStore.reissueParkedQuestion(question.interactionId);
+    if (!newInteractionId) continue;
+    requestInteraction({
+      ...question.request,
+      interactionId: newInteractionId,
+      // The re-raise must outlive this turn — that is the point of parking.
+      persistence: 'session',
+    })
+      .then((answer) => {
+        if (answer.status === 'answered') {
+          globalOpsPlanStore.recordParkedAnswer(chatSessionId, question.interactionId, answer);
+          userNotices.push(...globalOpsPlanStore.takeParkedAnswerMessages(chatSessionId));
+        } else if (answer.status !== 'deferred') {
+          globalOpsPlanStore.unparkQuestion(question.interactionId);
+        }
+      })
+      .catch(() => {
+        // A gate failure leaves the question parked for the next turn.
+      });
+  }
+}
 
 const descriptor = getBackendDescriptor('policy-ops');
 
@@ -188,6 +223,14 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // ask_user scope: a single-session scope names the machine the question is
   // about; multi-session scopes stay unscoped so the card does not mislead.
   const [singleSession] = context.terminalSessions;
+  const effectivePermissionMode = context.permissionMode ?? context.globalPermissionMode;
+  // plan_propose (built with the bundle) needs the ToolRunner, which needs the
+  // bundle — the ref breaks the cycle; it is assigned right after the chain
+  // exists, before the loop can invoke any tool.
+  const planExec: { runner?: ToolRunner } = {};
+  // User-role messages injected at the next step boundary: plan rejections and
+  // late answers to parked questions (spec.md §3 rejection semantics).
+  const userNotices: string[] = [];
   const toolsBundle = createPolicyOpsToolsBundle({
     bridge: huntianBridge,
     getExecutorContext,
@@ -208,6 +251,26 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
         },
       }
       : {}),
+    planExecution: {
+      getRunner: () => planExec.runner,
+      emit: event => ctx.emit(event),
+      permissionMode: effectivePermissionMode,
+      pushUserNotice: text => userNotices.push(text),
+      // v1 session acquisition (spec.md §3.1): bind the step to an already-open
+      // session for the host; starting one from vault credentials arrives with
+      // the data home (Phase 10). No match is a STEP failure, never a plan abort.
+      resolveSession: async (host): Promise<StepSessionResolution> => {
+        const sessions = getExecutorContext().sessions;
+        const match = sessions.find(session =>
+          session.sessionId === host
+          || session.hostId === host
+          || session.hostname === host
+          || session.label === host);
+        if (!match) return { error: `no open terminal session for ${host}` };
+        if (!match.connected) return { error: `session for ${host} is disconnected` };
+        return { sessionId: match.sessionId };
+      },
+    },
   });
   const { tools } = toolsBundle;
 
@@ -216,13 +279,16 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // and guards the context budget on executed results. Rule persistence in
   // HuntianAgent/policy/rules.json arrives with the data home (Phase 10);
   // until then the engine runs on the shipped builtin rules.
-  const permissionEngine = new PermissionEngine();
+  const permissionEngine = new PermissionEngine({ planGrants: sharedPlanGrantStore });
   const middleware: MiddlewareBase[] = [
     createPermissionMiddleware({
       engine: permissionEngine,
-      permissionMode: context.permissionMode ?? context.globalPermissionMode,
+      permissionMode: effectivePermissionMode,
     }),
     createToolResultEvictionMiddleware(),
+    // Registered last = outermost in onActing: the plan-mode denial must
+    // short-circuit before the permission engine spends grants or raises cards.
+    createPlanModeMiddleware(),
   ];
   const middlewareChain = new MiddlewareChain(middleware);
   const resolveTarget = (args: Record<string, unknown>) => {
@@ -236,6 +302,17 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       hostname: info?.hostname,
     };
   };
+  // One shared runner: the loop's live tool calls and the wave scheduler's
+  // approved-step replays go through the identical acting path (spec.md §3.1).
+  planExec.runner = createToolRunner({
+    chain: middlewareChain,
+    toolsBundle,
+    signal,
+    chatSessionId: sessionId,
+    turnId: ctx.turnId,
+    permissionMode: effectivePermissionMode,
+    resolveTarget,
+  });
 
   const systemPrompt = await middlewareChain.runOnSystemPrompt(buildHuntianSystemPrompt({
     scopeType: context.scopeType,
@@ -425,8 +502,11 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
           }
         },
         reinjection: {
-          permissionMode: context.permissionMode ?? context.globalPermissionMode,
+          permissionMode: effectivePermissionMode,
           sessionStateText,
+          // The plan store is the source of truth; this line keeps the model
+          // aware of it after the transcript was compacted away (spec.md §3).
+          planStateText: globalOpsPlanStore.toReinjectionText(sessionId),
           sessionScopeSummary: pendingHandles.length
             ? `Pending tool output handles: ${pendingHandles.map(h => h.id).join(', ')}`
             : undefined,
@@ -489,6 +569,13 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     let messagesForStream = buildSdkMessages(currentSession?.messages ?? [], true);
     messagesForStream = (await compactMessages(messagesForStream, {})).messages;
     messagesForStream = prepareMessagesForStream(messagesForStream);
+    // Late answers to parked questions enter as user messages AFTER compaction
+    // so they can never be summarized away; then the questions are re-raised
+    // non-blocking for this turn (interactions.md §4.6).
+    for (const text of globalOpsPlanStore.takeParkedAnswerMessages(sessionId)) {
+      messagesForStream = [...messagesForStream, { role: 'user', content: text }];
+    }
+    reissueParkedQuestions(sessionId, userNotices);
     emitContextSnapshot(messagesForStream);
 
     const runtimeContext = createInitialCattyRuntimeContext({
@@ -567,6 +654,16 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
           console.warn('[huntian-AI] prepareStep produced empty messages; keeping prior step messages (#4102)');
           stepMessages = messages;
         }
+        // Drain queued user notices (plan rejection, late parked answers) into
+        // the conversation at the step boundary — ordinary user messages keep
+        // the tool_use/tool_result pairing invariant untouched.
+        if (userNotices.length > 0) {
+          const notices = userNotices.splice(0, userNotices.length);
+          stepMessages = [
+            ...stepMessages,
+            ...notices.map(text => ({ role: 'user' as const, content: text })),
+          ];
+        }
         emitContextSnapshot(stepMessages);
         return {
           messages: stepMessages,
@@ -575,6 +672,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       },
       continuationContext,
       middleware,
+      runner: planExec.runner,
       resolveTarget,
       emit: event => ctx.emit(event),
       ui: {

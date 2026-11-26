@@ -12,6 +12,7 @@ import type {
   TurnSteerResult,
 } from './turnDrivers/types';
 import { globalTwoPassCompactionCache } from './twoPassCompaction';
+import { globalOpsPlanStore } from './policy/planStore';
 import { redactSecretsForModel, redactSecretsInValueForModel, setReversibleModelPrivacy } from './modelSecretRedaction';
 import { globalTerminalMonitorGuard } from './terminalMonitorGuard';
 import { getBackendDescriptor } from './backendRegistry';
@@ -79,6 +80,7 @@ export class AgentRuntime {
     this.traceStore.clear(chatSessionId);
     globalTwoPassCompactionCache.clear(chatSessionId);
     globalTerminalMonitorGuard.clearPrefix(`${chatSessionId}:`);
+    globalOpsPlanStore.clear(chatSessionId);
   }
 
   clearTerminalSession(terminalSessionId: string): void {

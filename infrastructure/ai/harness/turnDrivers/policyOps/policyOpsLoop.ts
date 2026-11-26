@@ -36,7 +36,7 @@ import { PermissionEngine } from '../../policy/permissionEngine';
 import type { MiddlewareBase } from '../../middleware/types';
 import { buildCallOptions, mapV4Usage, type FlatUsage } from './modelAdapter';
 import type { PolicyOpsToolsBundle } from './opsTools';
-import { createToolRunner } from './toolExecutor';
+import { createToolRunner, type ToolRunner } from './toolExecutor';
 
 export interface PolicyOpsLoopInput {
   model: LanguageModelV4;
@@ -76,6 +76,12 @@ export interface PolicyOpsLoopInput {
   middleware?: MiddlewareBase[];
   /** Used by the default permission middleware; ignored when `middleware` is provided. */
   permissionEngine?: PermissionEngine;
+  /**
+   * Driver-provided runner — the wave scheduler replays approved plan steps
+   * through the SAME instance (spec.md §3.1). Defaults to one built from the
+   * middleware chain passed here.
+   */
+  runner?: ToolRunner;
   /** Resolves host/session targets from tool args for permission rule matching. */
   resolveTarget?: (args: Record<string, unknown>) => {
     sessionId?: string;
@@ -182,8 +188,9 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     createToolResultEvictionMiddleware(),
   ]);
   // Tool execution lives in toolExecutor.ts so the wave scheduler replays
-  // approved plan steps through the identical path (spec.md §3.1).
-  const runner = createToolRunner({
+  // approved plan steps through the identical path (spec.md §3.1). The driver
+  // passes its own runner when plan execution is wired; otherwise build one.
+  const runner = input.runner ?? createToolRunner({
     chain,
     toolsBundle,
     signal,

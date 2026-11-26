@@ -15,8 +15,10 @@ import type { CattyToolsBundle } from '../../../capabilityTools';
 import { requestInteraction as defaultRequestInteraction } from '../../../../shared/interaction/gate';
 import type {
   InteractionAnswer,
+  InteractionRequest,
   InteractionScope,
 } from '../../../../shared/interaction/types';
+import { globalOpsPlanStore, type OpsPlanStore } from '../../../policy/planStore';
 
 export const ASK_USER_TOOL_NAME = 'ask_user';
 
@@ -85,6 +87,8 @@ export interface CreateAskUserToolDeps {
   scope?: InteractionScope;
   /** Injectable for tests (same pattern as requestApproval in cattyToolApproval). */
   requestInteraction?: typeof defaultRequestInteraction;
+  /** Where deferred questions park until the next turn re-raises them (§4.6). */
+  planStore?: OpsPlanStore;
 }
 
 /**
@@ -121,7 +125,7 @@ export function createAskUserTool(deps: CreateAskUserToolDeps): CattyToolsBundle
     description: ASK_USER_DESCRIPTION,
     inputSchema: jsonSchema<AskUserToolInput>(ASK_USER_INPUT_SCHEMA),
     execute: async (input, { toolCallId }) => {
-      const answer = await requestInteraction({
+      const request: InteractionRequest = {
         interactionId: `int_${toolCallId}`,
         kind: input.kind ?? 'form',
         source: 'huntian',
@@ -146,7 +150,18 @@ export function createAskUserTool(deps: CreateAskUserToolDeps): CattyToolsBundle
         ...(deps.scope ? { scope: deps.scope } : {}),
         persistence: 'turn',
         allowDefer: input.allowDefer !== false,
-      });
+      };
+      const answer = await requestInteraction(request);
+      if (answer.status === 'deferred') {
+        // Parked so the next turn start re-raises it (interactions.md §4.6).
+        (deps.planStore ?? globalOpsPlanStore).parkQuestion({
+          interactionId: request.interactionId,
+          chatSessionId: deps.chatSessionId,
+          request,
+          parkedAt: Date.now(),
+          reissueCount: 0,
+        });
+      }
       return askUserResultContent(answer);
     },
   }) as CattyToolsBundle['tools'][string];
