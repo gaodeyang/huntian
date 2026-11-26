@@ -97,6 +97,8 @@ export interface InteractionRequest {
   /** Why the agent is asking — shown to the user verbatim. */
   why?: string;
   options?: InteractionOption[];
+  /** Select / multiselect: offer a free-text "other" choice alongside options. */
+  allowOther?: boolean;
   /** JSON Schema for `form` kind (domain/interactionForm engine). */
   schema?: Record<string, unknown>;
   /** Codex-compatible question shape, for `source: 'codex-app-server'`. */

@@ -86,6 +86,16 @@ test('system prompt keeps the prompt-cache scope boundary', () => {
   assert.ok(prompt.includes('Safety Reminder'));
 });
 
+test('system prompt teaches ask_user for missing human decisions', () => {
+  const prompt = buildHuntianSystemPrompt({
+    scopeType: 'global',
+    hosts,
+    permissionMode: 'confirm',
+  });
+  assert.ok(prompt.includes('`ask_user`'));
+  assert.ok(prompt.includes('Never use `ask_user` to seek approval'));
+});
+
 test('system prompt renders permission-mode rules and empty-session guidance', () => {
   const observer = buildHuntianSystemPrompt({
     scopeType: 'terminal',

@@ -185,6 +185,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     workspaceId: context.scopeType === 'workspace' ? context.scopeTargetId : undefined,
     workspaceName: context.scopeType === 'workspace' ? context.scopeLabel : undefined,
   }));
+  // ask_user scope: a single-session scope names the machine the question is
+  // about; multi-session scopes stay unscoped so the card does not mislead.
+  const [singleSession] = context.terminalSessions;
   const toolsBundle = createPolicyOpsToolsBundle({
     bridge: huntianBridge,
     getExecutorContext,
@@ -196,6 +199,15 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     toolResultDedup: ctx.toolResultDedup,
     agentKind: context.agentKind,
     allowedCapabilityIds: context.allowedCapabilityIds,
+    turnId: ctx.turnId,
+    ...(singleSession
+      ? {
+        interactionScope: {
+          sessionId: singleSession.sessionId,
+          ...(singleSession.hostId ? { hostId: singleSession.hostId } : {}),
+        },
+      }
+      : {}),
   });
   const { tools } = toolsBundle;
 

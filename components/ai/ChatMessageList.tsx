@@ -31,6 +31,7 @@ import AgentActivityGroup from './AgentActivityGroup';
 import ToolCallGroup from './ToolCallGroup';
 import { CodexUserInputCard } from './CodexUserInputCard';
 import { CodebuddyElicitationCard } from './CodebuddyElicitationCard';
+import { InteractionCard, type InteractionCardSubmitPayload } from './InteractionCard';
 import {
   VaultArtifactNavigationProvider,
   type VaultArtifactNavSection,
@@ -61,6 +62,7 @@ import {
   onInteractionRequested,
   onInteractionsCleared,
   replayPendingInteractions,
+  resolveInteraction,
   type InteractionRequest,
 } from '../../infrastructure/ai/shared/interaction/gate';
 import {
@@ -263,6 +265,17 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     return elicitations;
   }, [pendingInteractions]);
 
+  // Huntian-native interactions (ask_user and future harness gates). Confirm
+  // entries render inside their tool-call card, not here.
+  const pendingHuntianInteractions = useMemo(() => {
+    const interactions: InteractionRequest[] = [];
+    for (const request of pendingInteractions.values()) {
+      if (request.source !== 'huntian' || request.kind === 'confirm') continue;
+      interactions.push(request);
+    }
+    return interactions;
+  }, [pendingInteractions]);
+
   const handleApproveOnce = useCallback((toolCallId: string) => {
     const request = pendingApprovals.get(toolCallId);
     resolveApproval(toolCallId, request?.source === 'codex-app-server'
@@ -292,10 +305,27 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   const handleCodexUserInput = useCallback((
     interactionId: string,
     answers: Record<string, { answers: string[] }>,
+  ) => respondCodexUserInput(interactionId, answers), []);
+  // Huntian-native interactions resolve through the gate; a failed wire
+  // response rejects inside InteractionCard, which keeps the card alive.
+  const handleInteractionSubmit = useCallback((
+    interactionId: string,
+    payload: InteractionCardSubmitPayload,
   ) => {
-    void respondCodexUserInput(interactionId, answers).catch((error) => {
-      console.error('[Codex App Server] Failed to answer request_user_input:', error);
+    resolveInteraction({
+      interactionId,
+      status: 'answered',
+      ...(payload.value !== undefined ? { value: payload.value } : {}),
+      ...(payload.answers ? { answers: payload.answers } : {}),
+      ...(payload.note ? { note: payload.note } : {}),
+      answeredAt: Date.now(),
     });
+  }, []);
+  const handleInteractionSkip = useCallback((interactionId: string) => {
+    resolveInteraction({ interactionId, status: 'skipped', answeredAt: Date.now() });
+  }, []);
+  const handleInteractionDefer = useCallback((interactionId: string) => {
+    resolveInteraction({ interactionId, status: 'deferred', answeredAt: Date.now() });
   }, []);
   const handleCodebuddyElicitation = useCallback((
     elicitationId: string,
@@ -940,6 +970,20 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
               elicitation={elicitation}
               onRespond={(action, content) =>
                 handleCodebuddyElicitation(elicitation.elicitationId, action, content)}
+            />
+          ))}
+        {pendingHuntianInteractions
+          .filter((request) => !activeSessionId || request.chatSessionId === activeSessionId)
+          .map((request) => (
+            <InteractionCard
+              key={request.interactionId}
+              request={request}
+              allowNote
+              onSubmit={(payload) => handleInteractionSubmit(request.interactionId, payload)}
+              onSkip={() => handleInteractionSkip(request.interactionId)}
+              onDefer={request.allowDefer
+                ? () => handleInteractionDefer(request.interactionId)
+                : undefined}
             />
           ))}
         {/* Transient compaction status — inline, no banner */}

@@ -11,6 +11,12 @@ import {
 } from '../../capabilityTools';
 import type { ToolOutputStore } from '../../toolOutputStore';
 import type { ToolResultDedup } from '../../toolResultDedup';
+import type { InteractionScope } from '../../../shared/interaction/types';
+import {
+  ASK_USER_TOOL_NAME,
+  askUserDeclaration,
+  createAskUserTool,
+} from './opsTools/askUserTool';
 
 export type PolicyOpsToolSpec = CattyToolSpec;
 
@@ -64,6 +70,10 @@ export interface CreatePolicyOpsToolsInput {
   toolResultDedup?: ToolResultDedup;
   agentKind?: AgentKind;
   allowedCapabilityIds?: readonly string[];
+  /** ask_user wiring: the turn the question belongs to and the machine it is about. */
+  turnId?: string;
+  interactionScope?: InteractionScope;
+  requestInteraction?: Parameters<typeof createAskUserTool>[0]['requestInteraction'];
 }
 
 export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): PolicyOpsToolsBundle {
@@ -79,10 +89,20 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     { agentKind: input.agentKind, allowedCapabilityIds: input.allowedCapabilityIds },
   );
   const specs = bundle.specs ?? [];
+  // ask_user is a harness-local meta tool: it joins tools + declarations but
+  // never specs/specByToolName, so codegen and the permission engine keep
+  // treating it as a non-catalog, side-effect-free tool.
+  const askUser = createAskUserTool({
+    chatSessionId: input.chatSessionId ?? 'global',
+    ...(input.turnId ? { turnId: input.turnId } : {}),
+    ...(input.interactionScope ? { scope: input.interactionScope } : {}),
+    ...(input.requestInteraction ? { requestInteraction: input.requestInteraction } : {}),
+  });
   return {
     ...bundle,
+    tools: { ...bundle.tools, [ASK_USER_TOOL_NAME]: askUser },
     specs,
     specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
-    declarations: buildToolDeclarations(specs),
+    declarations: [...buildToolDeclarations(specs), askUserDeclaration()],
   };
 }

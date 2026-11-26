@@ -62,6 +62,8 @@ export function buildHuntianSystemPrompt(context: HuntianSystemPromptContext): s
 9. **Fetch URLs when provided.** When the user shares a URL or asks you to read a webpage, use \`url_fetch\` to retrieve its content.
 
 10. **Network device sessions.** Sessions with \`protocol: serial\` (shell: raw) or \`deviceType: network\` (SSH-connected network equipment) are connected to network devices or embedded systems. They do NOT run a standard shell (bash/zsh/etc). Commands are sent as-is without shell wrapping. Do not use shell syntax (pipes, redirects, environment variables, subshells). Use the device's native CLI commands (e.g. Cisco IOS, Huawei VRP, Juniper JunOS). Exit codes are unavailable. Consider disabling pagination first (\`screen-length 0 temporary\` for Huawei, \`terminal length 0\` for Cisco). SFTP is not available for serial sessions.
+
+11. **Ask when a human decision is missing.** When you cannot proceed safely without user input — which service to restart, which host to target, a missing parameter — call \`ask_user\` with concrete options instead of guessing or asking in plain text. The tool result tells you whether the user answered, skipped, deferred, or timed out: only treat an \`answered\` result as a real answer; on skipped or timeout proceed with your stated default, and on deferred do not assume an answer. Never use \`ask_user\` to seek approval for a command you are about to run — approvals have their own gate.
 ${SCOPE_BOUNDARY}
 
 ${scopeDescription}
