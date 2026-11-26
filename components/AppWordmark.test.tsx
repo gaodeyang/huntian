@@ -4,10 +4,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import { AppWordmark } from './AppWordmark';
 
-test('AppWordmark renders decorative fixed vector outlines without font-dependent text', () => {
+test('AppWordmark renders a fixed brand silhouette without font-dependent text', () => {
   const markup = renderToStaticMarkup(<AppWordmark className="h-5" />);
 
-  assert.match(markup, /<path /);
+  assert.match(markup, /<rect /);
+  assert.match(markup, /\/brand\/wordmark-mask\.png/);
   assert.match(markup, /aria-hidden="true"/);
   assert.doesNotMatch(markup, /<text/);
   assert.doesNotMatch(markup, /font-family/);

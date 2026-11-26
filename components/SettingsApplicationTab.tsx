@@ -172,7 +172,7 @@ export default function SettingsApplicationTab({ updateState, checkNow, openRele
       <div className="flex flex-col lg:flex-row gap-10 lg:gap-14">
         <div className="lg:w-[320px] shrink-0">
           <div className="flex items-center gap-4">
-            <AppLogo className="w-16 h-16" />
+            <AppLogo className="h-16 w-auto" />
             <div>
               <AppWordmark accessibleLabel="Huntian" className="h-8 w-auto text-foreground" />
               <div className="flex items-center gap-2 mt-1">

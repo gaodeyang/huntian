@@ -12,6 +12,8 @@
  *   public/icon-win.png                      1024 full-bleed icon (Win/Linux)
  *   public/icons/variants/*.png              12 runtime dock/taskbar variants
  *   public/icons/variants/macos/*.png        same, on the 824px macOS grid
+ *   public/brand/mark.png                    in-app brand mark (sidebar/logo)
+ *   public/brand/wordmark-mask.png           in-app 混天 wordmark silhouette
  *   build/icons/{16..512}.png                Linux hicolor sizes
  *   public/tray-icon.png / @2x.png           tray color (16/32)
  *   public/tray-iconTemplate.png / @2x.png   macOS menu-bar template (22/44)
@@ -208,6 +210,60 @@ function extract(artworkPath) {
   console.log(`cut column ${cut}; mark ${mark.width}x${mark.height}; lockup ${lockup.width}x${lockup.height}`);
 }
 
+/* ----------------------------------------------------------- brand assets */
+
+/**
+ * The in-app chrome (sidebar logo, wordmark) needs the raw brand artwork
+ * rather than the packaged app icons. The wordmark is emitted as an
+ * alpha-only silhouette so the renderer can tint it with the theme
+ * foreground colour instead of baking in the white-on-dark artwork.
+ */
+function quietColumn(png) {
+  const counts = new Array(png.width).fill(0);
+  for (let x = 0; x < png.width; x++) {
+    for (let y = 0; y < png.height; y++) {
+      if (png.data[(y * png.width + x) * 4 + 3] > 30) counts[x]++;
+    }
+  }
+  let cut = -1;
+  let best = Infinity;
+  for (let x = Math.floor(png.width * 0.35); x < Math.floor(png.width * 0.7); x++) {
+    if (counts[x] < best) {
+      best = counts[x];
+      cut = x;
+    }
+  }
+  return cut;
+}
+
+function silhouette(png) {
+  const out = new PNG({ width: png.width, height: png.height });
+  for (let i = 0; i < png.data.length; i += 4) {
+    out.data[i] = 255;
+    out.data[i + 1] = 255;
+    out.data[i + 2] = 255;
+    out.data[i + 3] = png.data[i + 3];
+  }
+  return out;
+}
+
+function writeBrandAssets(mark, lockup) {
+  const brandDir = path.join(PUB, "brand");
+  const bounds = alphaBounds(lockup, 30);
+  const cut = quietColumn(lockup);
+  const wordmark = cropPng(lockup, {
+    minX: cut + 1,
+    minY: bounds.minY,
+    maxX: bounds.maxX,
+    maxY: bounds.maxY,
+  });
+  writePng(mark, path.join(brandDir, "mark.png"));
+  writePng(silhouette(wordmark), path.join(brandDir, "wordmark-mask.png"));
+  console.log(
+    `wrote public/brand/mark.png (${mark.width}x${mark.height}) and wordmark-mask.png (${wordmark.width}x${wordmark.height})`,
+  );
+}
+
 /* --------------------------------------------------------------- sprites */
 
 function transformSprite(base, mode) {
@@ -325,6 +381,8 @@ function writeIco(pngBuffers, file) {
 function main() {
   const mark = readPng(MARK_SRC);
   const lockup = readPng(LOCKUP_SRC);
+
+  writeBrandAssets(mark, lockup);
 
   const desktopViewBox = "44 44 936 936";
   const macosViewBox = "0 0 1024 1024";

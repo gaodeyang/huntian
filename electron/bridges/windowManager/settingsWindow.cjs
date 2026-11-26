@@ -132,7 +132,7 @@ function createSettingsWindowApi(ctx) {
       const windowsChrome = !isMac ? windowsFramelessContentChromeOptions() : {};
 
       const win = new BrowserWindow({
-        title: "huntian Settings",
+        title: "Huntian Settings",
         width: settingsWidth,
         height: settingsHeight,
         ...(settingsX !== undefined && settingsY !== undefined ? { x: settingsX, y: settingsY } : {}),
