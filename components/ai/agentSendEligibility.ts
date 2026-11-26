@@ -1,5 +1,6 @@
 import type { ExternalAgentConfig } from "../../infrastructure/ai/types";
 import { getExternalAgentSdkBackend } from "../../infrastructure/ai/managedAgents";
+import { isBuiltinAgentId } from "../../infrastructure/ai/harness/backendRegistry";
 
 export function findEnabledExternalAgent(
   agents: ExternalAgentConfig[],
@@ -16,5 +17,5 @@ export function canSendWithAgent(
   agentId: string,
   agents: ExternalAgentConfig[],
 ): boolean {
-  return agentId === "catty" || Boolean(findEnabledExternalAgent(agents, agentId));
+  return isBuiltinAgentId(agentId) || Boolean(findEnabledExternalAgent(agents, agentId));
 }

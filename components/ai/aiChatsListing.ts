@@ -1,4 +1,5 @@
 import type { AISession, ExternalAgentConfig } from '../../infrastructure/ai/types';
+import { getDescriptorForAgentId } from '../../infrastructure/ai/harness/backendRegistry';
 import { formatRelativeTime } from '../AIChatSessionHistoryDrawer';
 
 /**
@@ -47,7 +48,8 @@ export function resolveChatAgentLabel(
   agentId: string,
   externalAgents: ExternalAgentConfig[],
 ): string {
-  if (agentId === 'catty') return 'Huntian Agent';
+  const builtin = getDescriptorForAgentId(agentId);
+  if (builtin?.displayName) return builtin.displayName;
   return externalAgents.find((agent) => agent.id === agentId)?.name ?? agentId;
 }
 

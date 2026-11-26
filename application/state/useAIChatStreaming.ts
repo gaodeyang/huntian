@@ -92,6 +92,16 @@ export interface UseAIChatStreamingReturn {
     context: SendToCattyContext,
     attachments?: ChatMessageAttachment[],
   ) => Promise<void>;
+  sendToHuntianAgent: (
+    sessionId: string,
+    sendScopeKey: string,
+    trimmed: string,
+    abortController: AbortController,
+    currentSession: AISession | undefined,
+    assistantMsgId: string,
+    context: SendToHuntianContext,
+    attachments?: ChatMessageAttachment[],
+  ) => Promise<void>;
   sendToExternalAgent: (
     sessionId: string,
     assistantMsgId: string,
@@ -109,6 +119,28 @@ export interface UseAIChatStreamingReturn {
 export interface SendToCattyContext {
   activeProvider: ProviderConfig | undefined;
   activeModelId: string;
+  reasoningEffort?: string;
+  scopeType: 'terminal' | 'workspace';
+  scopeTargetId?: string;
+  scopeLabel?: string;
+  globalPermissionMode: AIPermissionMode;
+  commandBlocklist?: string[];
+  commandTimeout?: number;
+  responseIdleTimeout?: number;
+  terminalSessions: TerminalSessionInfo[];
+  webSearchConfig?: WebSearchConfig | null;
+  getExecutorContext?: () => ExecutorContext;
+  autoTitleSession: (sessionId: string, text: string) => void;
+  titleText?: string;
+  selectedUserSkillSlugs?: string[];
+  permissionMode?: AIPermissionMode;
+  forceCompaction?: boolean;
+}
+
+export interface SendToHuntianContext {
+  activeProvider: ProviderConfig | undefined;
+  activeModelId: string;
+  reasoningEffort?: string;
   scopeType: 'terminal' | 'workspace';
   scopeTargetId?: string;
   scopeLabel?: string;
@@ -270,11 +302,43 @@ export function useAIChatStreaming({
     }
   }, [maxIterations, uiCallbacks]);
 
+  const sendToHuntianAgent = useCallback(async (
+    sessionId: string,
+    sendScopeKey: string,
+    trimmed: string,
+    abortController: AbortController,
+    currentSession: AISession | undefined,
+    assistantMsgId: string,
+    context: SendToHuntianContext,
+    attachments?: ChatMessageAttachment[],
+  ) => {
+    const bridge = getHuntianBridge();
+    try {
+      await getAgentRuntime().runTurn({
+        backend: 'policy-ops',
+        chatSessionId: sessionId,
+        sendScopeKey,
+        userText: trimmed,
+        signal: abortController.signal,
+        currentSession,
+        assistantMsgId,
+        context,
+        attachments,
+        maxIterations,
+        bridge,
+        ui: uiCallbacks(),
+      });
+    } finally {
+      abortControllersRef.current.delete(sessionId);
+    }
+  }, [maxIterations, uiCallbacks]);
+
   return {
     streamingSessionIds,
     setStreamingForScope,
     abortControllersRef,
     sendToCattyAgent,
+    sendToHuntianAgent,
     sendToExternalAgent,
     steerExternalAgent,
     reportStreamError,

@@ -11,6 +11,8 @@ export interface BackendDescriptor {
   readonly agentId?: string;
   /** Product-facing name shown in the agent selector. */
   readonly displayName?: string;
+  /** Product-facing subtitle shown in the agent selector. */
+  readonly description?: string;
   /** Label emitted on turn_start when no external agent name applies. */
   readonly label?: string;
   /** True when the harness owns the model call (vs. delegating to an external SDK). */
@@ -30,6 +32,7 @@ const DESCRIPTORS: Record<AgentBackend, BackendDescriptor> = {
     backend: 'catty',
     agentId: 'catty',
     displayName: 'Huntian Agent',
+    description: 'Built-in terminal assistant',
     label: 'catty',
     ownsModelCall: true,
     supportsTools: true,
@@ -42,6 +45,7 @@ const DESCRIPTORS: Record<AgentBackend, BackendDescriptor> = {
     backend: 'policy-ops',
     agentId: 'huntian',
     displayName: '混天 huntian-AI',
+    description: 'Policy-executing operations agent',
     label: 'policy-ops',
     ownsModelCall: true,
     supportsTools: true,

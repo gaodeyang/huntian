@@ -107,6 +107,44 @@ export interface CattyTurnInput {
   ui: TurnUiCallbacks;
 }
 
+export interface PolicyOpsTurnContext {
+  activeProvider: ProviderConfig | undefined;
+  activeModelId: string;
+  reasoningEffort?: string;
+  scopeType: 'terminal' | 'workspace' | 'global';
+  agentKind?: import('../../agentKinds').AgentKind;
+  allowedCapabilityIds?: readonly string[];
+  scopeTargetId?: string;
+  scopeLabel?: string;
+  globalPermissionMode: AIPermissionMode;
+  permissionMode?: AIPermissionMode;
+  commandBlocklist?: string[];
+  commandTimeout?: number;
+  responseIdleTimeout?: number;
+  terminalSessions: TerminalSessionInfo[];
+  webSearchConfig?: WebSearchConfig | null;
+  getExecutorContext?: () => ExecutorContext;
+  autoTitleSession: (sessionId: string, text: string) => void;
+  titleText?: string;
+  selectedUserSkillSlugs?: string[];
+  forceCompaction?: boolean;
+}
+
+export interface PolicyOpsTurnInput {
+  backend: 'policy-ops';
+  chatSessionId: string;
+  sendScopeKey: string;
+  userText: string;
+  signal: AbortSignal;
+  currentSession: AISession | undefined;
+  assistantMsgId: string;
+  context: PolicyOpsTurnContext;
+  attachments?: ChatMessageAttachment[];
+  maxIterations: number;
+  bridge?: AgentStopBridge | null;
+  ui: TurnUiCallbacks;
+}
+
 export interface ExternalTurnInput {
   backend: 'external-sdk';
   chatSessionId: string;
@@ -120,7 +158,7 @@ export interface ExternalTurnInput {
   ui: TurnUiCallbacks;
 }
 
-export type TurnInput = CattyTurnInput | ExternalTurnInput;
+export type TurnInput = CattyTurnInput | PolicyOpsTurnInput | ExternalTurnInput;
 
 export interface TurnResult {
   turnId: string;

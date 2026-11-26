@@ -15,6 +15,7 @@ import {
   matchesManagedAgentConfig,
 } from '../../infrastructure/ai/managedAgents';
 import type { AgentInfo, ExternalAgentConfig, DiscoveredAgent } from '../../infrastructure/ai/types';
+import { getBuiltinAgents } from '../../infrastructure/ai/harness/backendRegistry';
 import AgentIconBadge from './AgentIconBadge';
 import {
   Dropdown,
@@ -36,15 +37,13 @@ interface AgentSelectorProps {
   disabled?: boolean;
 }
 
-const BUILTIN_AGENTS: AgentInfo[] = [
-  {
-    id: 'catty',
-    name: 'Huntian Agent',
-    type: 'builtin',
-    description: 'Built-in terminal assistant',
-    available: true,
-  },
-];
+const BUILTIN_AGENTS: AgentInfo[] = getBuiltinAgents().map(descriptor => ({
+  id: descriptor.agentId as string,
+  name: descriptor.displayName as string,
+  type: 'builtin' as const,
+  description: descriptor.description,
+  available: true,
+}));
 
 const SectionLabel: React.FC<{ children: React.ReactNode; action?: React.ReactNode }> = ({ children, action }) => (
   <div className="flex items-center justify-between px-3 pb-1.5 pt-1.5">

@@ -22,6 +22,7 @@ import {
   resolveAgentModelSelection,
 } from '../infrastructure/ai/types';
 import { getExternalAgentSdkBackend, getManualAgentCommand, matchesManagedAgentConfig } from '../infrastructure/ai/managedAgents';
+import { isBuiltinAgentId } from '../infrastructure/ai/harness/backendRegistry';
 import {
   appendComposerCustomModelPresets,
   resolveComposerCustomModelIds,
@@ -373,6 +374,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     setStreamingForScope,
     abortControllersRef,
     sendToCattyAgent,
+    sendToHuntianAgent,
     sendToExternalAgent,
     steerExternalAgent,
     reportStreamError,
@@ -760,7 +762,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   }, [removeDraftFile, scopeKey, currentAgentId]);
 
   // External turns keep the tools from launch; changed settings cannot enable note reads mid-turn.
-  const canMentionNotes = currentAgentId === 'catty' || (toolIntegrationMode === 'mcp' && !isStreaming);
+  const canMentionNotes = isBuiltinAgentId(currentAgentId) || (toolIntegrationMode === 'mcp' && !isStreaming);
   const validateNoteMentions = useCallback((attachments: UploadedFile[]) => {
     if (!canMentionNotes && attachments.some(isVaultNoteAttachment)) {
       toast.warning(t('ai.chat.mentionNoteUnavailable'));
@@ -925,43 +927,43 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     [providers, activeProviderId],
   );
 
-  const cattyAgentProvider = useMemo(() => {
-    const overrideId = agentProviderMap['catty'];
+  const builtinAgentProvider = useMemo(() => {
+    const overrideId = agentProviderMap[currentAgentId];
     if (overrideId) {
       const p = providers.find((cfg) => cfg.id === overrideId);
       if (p) return p;
     }
     return activeProvider;
-  }, [agentProviderMap, providers, activeProvider]);
+  }, [agentProviderMap, providers, activeProvider, currentAgentId]);
 
-  const cattyAgentModelId = useMemo(() => {
+  const builtinAgentModelId = useMemo(() => {
     const trim = (s: string | undefined | null): string => (s ?? '').trim();
-    const overrideId = agentProviderMap['catty'];
+    const overrideId = agentProviderMap[currentAgentId];
     const overrideProvider = overrideId
       ? providers.find((cfg) => cfg.id === overrideId)
       : undefined;
     if (overrideProvider) {
-      return trim(agentModelMap['catty']) || trim(overrideProvider.defaultModel);
+      return trim(agentModelMap[currentAgentId]) || trim(overrideProvider.defaultModel);
     }
-    return trim(cattyAgentProvider?.defaultModel) || trim(activeModelId);
-  }, [agentModelMap, agentProviderMap, providers, cattyAgentProvider, activeModelId]);
+    return trim(builtinAgentProvider?.defaultModel) || trim(activeModelId);
+  }, [agentModelMap, agentProviderMap, providers, builtinAgentProvider, activeModelId, currentAgentId]);
 
-  const effectiveActiveProvider = currentAgentId === 'catty' ? cattyAgentProvider : activeProvider;
-  const effectiveActiveModelId = currentAgentId === 'catty' ? cattyAgentModelId : activeModelId;
+  const effectiveActiveProvider = isBuiltinAgentId(currentAgentId) ? builtinAgentProvider : activeProvider;
+  const effectiveActiveModelId = isBuiltinAgentId(currentAgentId) ? builtinAgentModelId : activeModelId;
 
   const cattyConfiguredProviders = useMemo(
-    () => (currentAgentId === 'catty' ? providers : []),
+    () => (isBuiltinAgentId(currentAgentId) ? providers : []),
     [currentAgentId, providers],
   );
 
   // Hide the ring until a real context_snapshot arrives. A synthetic 0% fallback
   // misleads users when reopening long sessions (looks empty until the next turn).
-  const contextUsage = currentAgentId === 'catty' ? observedContextUsage : null;
+  const contextUsage = isBuiltinAgentId(currentAgentId) ? observedContextUsage : null;
 
   // Catty-only manual compact. External agents own their own compaction.
   // No minimum message count: short sessions may still run /compact (even if
   // there is little to summarize).
-  const canCompact = currentAgentId === 'catty'
+  const canCompact = isBuiltinAgentId(currentAgentId)
     && Boolean(activeSessionId)
     && !isStreaming
     && Boolean(effectiveActiveProvider)
@@ -1070,7 +1072,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const modelDisplayName = effectiveActiveModelId || effectiveActiveProvider?.defaultModel || '';
 
   const currentAgentConfig = useMemo(
-    () => currentAgentId !== 'catty' ? externalAgents.find(a => a.id === currentAgentId) : undefined,
+    () => !isBuiltinAgentId(currentAgentId) ? externalAgents.find(a => a.id === currentAgentId) : undefined,
     [currentAgentId, externalAgents],
   );
   const isCodexManagedAgent = useMemo(
@@ -1489,10 +1491,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     applySdkRuntimeModelCatalog,
   ]);
 
-  const selectedCattyThinking = agentThinkingMap.catty;
+  const selectedCattyThinking = agentThinkingMap[currentAgentId] ?? agentThinkingMap.catty;
   const handleCattyThinkingSelect = useCallback((level: string) => {
-    setAgentThinking('catty', level);
-  }, [setAgentThinking]);
+    setAgentThinking(currentAgentId, level);
+  }, [setAgentThinking, currentAgentId]);
 
 
   const handleNewChat = useCallback(() => {
@@ -1605,8 +1607,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     )?.vaultNoteTitle ?? '';
     const titleText = trimmed || noteOnlyTitle.trim();
     const sendAgentId = currentSessionView?.agentId ?? draft?.agentId ?? currentAgentId;
-    const agentConfig = sendAgentId !== 'catty' ? findEnabledExternalAgent(externalAgents, sendAgentId) : undefined;
-    if (sendAgentId !== 'catty' && !agentConfig) return;
+    const agentConfig = !isBuiltinAgentId(sendAgentId) ? findEnabledExternalAgent(externalAgents, sendAgentId) : undefined;
+    if (!isBuiltinAgentId(sendAgentId) && !agentConfig) return;
 
     const selectedSkillSlugs = draft?.selectedUserSkillSlugs ?? [];
     const modelPrompt = buildPromptWithTerminalSelectionAttachments(trimmed, attachments);
@@ -1719,7 +1721,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         return;
       }
 
-      const isExternalAgent = sendAgentId !== 'catty';
+      const isExternalAgent = !isBuiltinAgentId(sendAgentId);
 
       const sendActiveProvider = isExternalAgent ? activeProvider : effectiveActiveProvider;
       const sendActiveModelId = isExternalAgent ? activeModelId : effectiveActiveModelId;
@@ -1812,7 +1814,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
           targetId: scopeTargetId,
           label: scopeLabel,
         } as const;
-        await sendToCattyAgent(sessionId, sendScopeKey, modelPrompt, abortController, currentSession ?? undefined, assistantMsgId, {
+        const sendToBuiltinAgent = sendAgentId === 'huntian' ? sendToHuntianAgent : sendToCattyAgent;
+        await sendToBuiltinAgent(sessionId, sendScopeKey, modelPrompt, abortController, currentSession ?? undefined, assistantMsgId, {
           activeProvider: sendActiveProvider,
           activeModelId: sendActiveModelId,
           reasoningEffort: selectedCattyThinking,
@@ -1844,7 +1847,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     activeModelId, externalAgents,
     createSession, addMessageToSession, updateMessageById, updateLastMessage,
     setStreamingForScope,
-    sendToExternalAgent, sendToCattyAgent, reportStreamError, autoTitleSession, t,
+    sendToExternalAgent, sendToCattyAgent, sendToHuntianAgent, reportStreamError, autoTitleSession, t,
     abortControllersRef, terminalSessions, defaultTargetSession, providers, selectedAgentModel, updateSessionExternalSessionId,
     scopeType, scopeTargetId, scopeHostIds, scopeLabel, commandBlocklist, commandTimeout, responseIdleTimeout, webSearchConfig, buildExecutorContextForScope,
     toolIntegrationMode,
@@ -1856,7 +1859,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const handleCompact = useCallback(async () => {
     const session = activeSessionRef.current;
     if (
-      currentAgentId !== 'catty'
+      !isBuiltinAgentId(currentAgentId)
       || !session
       || isStreaming
       || isAIChatSessionStreaming(session.id)
@@ -1872,7 +1875,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     abortControllersRef.current.set(session.id, controller);
     setStreamingForScope(session.id, true);
     try {
-      await sendToCattyAgent(
+      const sendToBuiltinAgent = currentAgentId === 'huntian' ? sendToHuntianAgent : sendToCattyAgent;
+      await sendToBuiltinAgent(
         session.id,
         scopeKey,
         '',
@@ -1926,6 +1930,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     scopeTargetId,
     scopeType,
     sendToCattyAgent,
+    sendToHuntianAgent,
     setStreamingForScope,
     terminalSessions,
     webSearchConfig,

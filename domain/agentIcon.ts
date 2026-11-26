@@ -5,6 +5,7 @@ import {
 
 export type AgentIconKey =
   | 'catty'
+  | 'huntian'
   | 'copilot'
   | 'cursor'
   | 'openai'
@@ -37,6 +38,11 @@ export const AGENT_ICON_VISUALS: Record<AgentIconKey, AgentIconVisual> = {
     src: '/ai/agents/catty.svg',
     badgeClassName: 'border-violet-500/20 bg-violet-500/10',
     imageClassName: 'object-contain dark:brightness-0 dark:invert opacity-90',
+  },
+  huntian: {
+    src: '/brand/mark.png',
+    badgeClassName: 'border-violet-500/20 bg-violet-500/10',
+    imageClassName: 'object-contain opacity-90',
   },
   copilot: {
     src: '/ai/agents/copilot.svg',
@@ -158,7 +164,7 @@ export function resolveAgentIconKey(source: AgentIconSource | 'add-more'): Agent
   }
 
   if (source.type === 'builtin') {
-    return 'catty';
+    return source.id === 'huntian' ? 'huntian' : 'catty';
   }
 
   const commandCandidates = [source.command, source.name, source.id].filter(

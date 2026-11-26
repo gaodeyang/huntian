@@ -4,6 +4,8 @@ import type { AIPermissionMode, AISession, ChatMessage, DiscoveredAgent, Externa
 import type { Host, VaultNote } from '../types';
 import type { UserSkillOption } from './ai/userSkillsState';
 import type { AIQuickMessage } from '../infrastructure/ai/quickMessages';
+import { isBuiltinAgentId } from '../infrastructure/ai/harness/backendRegistry';
+import { resolveChatAgentLabel } from './ai/aiChatsListing';
 import { Button } from './ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import AgentSelector from './ai/AgentSelector';
@@ -222,7 +224,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   );
   const providerSwitcher = React.useMemo(
     () => (
-      currentAgentId === 'catty' && cattyConfiguredProviders.length > 0
+      isBuiltinAgentId(currentAgentId) && cattyConfiguredProviders.length > 0
         ? {
             providers: cattyConfiguredProviders,
             selectedProviderId: effectiveActiveProvider?.id,
@@ -449,7 +451,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   disabled={!canSendCurrentAgent}
                   providerName={providerDisplayName}
                   modelName={modelDisplayName}
-                  agentName={currentAgentId === 'catty' ? 'Huntian Agent' : externalAgents.find(a => a.id === currentAgentId)?.name}
+                  agentName={resolveChatAgentLabel(currentAgentId, externalAgents)}
                   modelPresets={agentModelPresets}
                   modelCatalogLoading={modelCatalogLoading}
                   modelCatalogSource={modelCatalogSource}
@@ -461,8 +463,8 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   onModelSelect={handleAgentModelSelect}
                   providerSwitcher={providerSwitcher}
                   pickerScope={currentAgentId}
-                  thinkingLevel={currentAgentId === 'catty' ? selectedCattyThinking : undefined}
-                  onThinkingLevelChange={currentAgentId === 'catty' ? handleCattyThinkingSelect : undefined}
+                  thinkingLevel={isBuiltinAgentId(currentAgentId) ? selectedCattyThinking : undefined}
+                  onThinkingLevelChange={isBuiltinAgentId(currentAgentId) ? handleCattyThinkingSelect : undefined}
                   files={files}
                   onAddFiles={addFiles}
                   onRemoveFile={removeFile}

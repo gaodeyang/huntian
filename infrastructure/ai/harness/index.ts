@@ -52,6 +52,7 @@ export { ToolResultDedup, hashScopeKey, previewToolResult } from './toolResultDe
 export type { ToolResultDedupEntry } from './toolResultDedup';
 
 export { cattyTurnDriver } from './turnDrivers/cattyTurnDriver';
+export { policyOpsTurnDriver } from './turnDrivers/policyOps/policyOpsTurnDriver';
 export { externalSdkTurnDriver } from './turnDrivers/externalSdkTurnDriver';
 export type {
   TurnInput,
@@ -60,8 +61,19 @@ export type {
   TurnDriverContext,
   TurnUiCallbacks,
   CattyTurnInput,
+  PolicyOpsTurnInput,
+  PolicyOpsTurnContext,
   ExternalTurnInput,
 } from './turnDrivers/types';
+
+export {
+  getBackendDescriptor,
+  getDescriptorForAgentId,
+  isBuiltinAgentId,
+  getBuiltinAgentIds,
+  getBuiltinAgents,
+} from './backendRegistry';
+export type { BackendDescriptor } from './backendRegistry';
 
 export {
   prepareTurnContext,
