@@ -229,6 +229,10 @@ export const STORAGE_KEY_AI_WEB_SEARCH = 'huntian_ai_web_search_v1';
 export const STORAGE_KEY_AI_QUICK_MESSAGES = 'huntian_ai_quick_messages_v1';
 /** Confirm-mode permission grant memory (capability + session/command patterns). */
 export const STORAGE_KEY_AI_PERMISSION_GRANTS = 'huntian_ai_permission_grants_v1';
+/** Cross-window mirror of pending generic interaction requests (docs/huntian/interactions.md §1.5). */
+export const STORAGE_KEY_AI_INTERACTION_REQUESTS = 'huntian_ai_interaction_requests_v1';
+/** Cross-window mirror of resolved interaction outcomes; first answer wins. */
+export const STORAGE_KEY_AI_INTERACTION_OUTCOMES = 'huntian_ai_interaction_outcomes_v1';
 export const STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION = 'huntian_ai_show_terminal_selection_action_v1';
 /** External MCP: whether the user last enabled the public catalog MCP endpoint. */
 export const STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED = 'huntian_ai_external_mcp_enabled_v1';

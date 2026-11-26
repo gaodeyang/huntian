@@ -232,6 +232,27 @@ test('CodeBuddy elicitation validation follows standard email and date-time boun
   );
 });
 
+test('CodeBuddy elicitation validation enforces the uri format', () => {
+  const fields = parseInteractionFormFields({
+    type: 'object',
+    properties: {
+      endpoint: {
+        type: 'string',
+        format: 'uri',
+      },
+    },
+    required: ['endpoint'],
+  });
+
+  assert.deepEqual(validateInteractionFormValues(fields, {
+    endpoint: 'https://example.com/api?v=1',
+  }), []);
+  assert.deepEqual(
+    validateInteractionFormValues(fields, { endpoint: 'not a uri' }).map(({ fieldId, code, format }) => ({ fieldId, code, format })),
+    [{ fieldId: 'endpoint', code: 'format', format: 'uri' }],
+  );
+});
+
 test('CodeBuddy required fields allow empty values unless size constraints reject them', () => {
   const fields = parseInteractionFormFields({
     type: 'object',

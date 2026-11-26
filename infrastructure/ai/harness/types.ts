@@ -3,6 +3,13 @@
  * Catty (Vercel AI SDK) and external SDK drivers emit the same shapes.
  */
 
+import type {
+  InteractionKind,
+  InteractionOption,
+  InteractionSource,
+  InteractionStatus,
+} from '../shared/interaction/types';
+
 export type AgentEventType =
   | 'turn_start'
   | 'model_delta'
@@ -22,7 +29,9 @@ export type AgentEventType =
   | 'step_end'
   | 'context_snapshot'
   | 'error'
-  | 'turn_end';
+  | 'turn_end'
+  | 'interaction_requested'
+  | 'interaction_resolved';
 
 export type AgentBackend = 'catty' | 'policy-ops' | 'external-sdk';
 
@@ -190,6 +199,29 @@ export interface TurnEndEvent extends AgentEventBase {
   reason?: 'completed' | 'aborted' | 'error';
 }
 
+/**
+ * Generic interaction protocol events (docs/huntian/interactions.md §2.3).
+ * Appended to the union — `approval_requested` / `approval_resolved` stay
+ * for the confirm path so existing consumers keep working unchanged.
+ */
+export interface InteractionRequestedEvent extends AgentEventBase {
+  type: 'interaction_requested';
+  interactionId: string;
+  kind: InteractionKind;
+  source: InteractionSource;
+  title: string;
+  options?: InteractionOption[];
+  toolCallId?: string;
+}
+
+export interface InteractionResolvedEvent extends AgentEventBase {
+  type: 'interaction_resolved';
+  interactionId: string;
+  kind: InteractionKind;
+  status: InteractionStatus;
+  toolCallId?: string;
+}
+
 export type AgentEvent =
   | TurnStartEvent
   | ContextSnapshotEvent
@@ -209,7 +241,9 @@ export type AgentEvent =
   | ModelCallStartEvent
   | StepEndEvent
   | ErrorEvent
-  | TurnEndEvent;
+  | TurnEndEvent
+  | InteractionRequestedEvent
+  | InteractionResolvedEvent;
 
 export type AgentEventListener = (event: AgentEvent) => void;
 

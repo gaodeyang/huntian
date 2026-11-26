@@ -1,0 +1,134 @@
+/**
+ * Generic interaction protocol wire types (docs/huntian/interactions.md §2).
+ *
+ * One registry replaces three ad-hoc mechanisms (approvalGate,
+ * codexAppServerInteractions, codebuddyElicitations). An option's `value` is
+ * the stable machine value — display labels are never parsed back. The Codex
+ * path is the legacy exception; its adapter translates label <-> value at the
+ * boundary (§8.3).
+ */
+
+/**
+ * Codex-compatible question shape. Structurally compatible with
+ * `CodexUserInputQuestion` (relaxed to optional fields so the external type
+ * assigns without casts).
+ */
+export interface InteractionQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  isOther?: boolean;
+  /** Answer is masked before it becomes model-bound (gate §3.6). */
+  isSecret?: boolean;
+  options?: Array<{ label: string; description?: string }> | null;
+}
+
+export type InteractionKind = 'confirm' | 'select' | 'multiselect' | 'form' | 'plan-approval';
+
+export type InteractionSource =
+  | 'huntian'
+  | 'codex-app-server'
+  | 'codebuddy'
+  | 'mcp'
+  | 'sdk';
+
+/**
+ * `turn` — dropped when the turn ends (gate pending map only).
+ * `session` — survives compaction via the plan store.
+ * `durable` — survives app restart via the deferred-question store.
+ */
+export type InteractionPersistence = 'turn' | 'session' | 'durable';
+
+export interface InteractionOption {
+  /** Stable machine value, not a display label. */
+  value: string;
+  label: string;
+  description?: string;
+  /** Rendered greyed out with its description as the reason. */
+  disabled?: boolean;
+}
+
+/**
+ * The frozen invocation rendered by the plan-approval card — the user
+ * approves what will actually run, not a title that paraphrases it.
+ * An edit re-freezes and re-hashes the invocation (spec.md §3.1).
+ */
+export interface PlanStepInvocationView {
+  capabilityId: string;
+  args?: Record<string, unknown>;
+}
+
+export interface PlanStepView {
+  id: string;
+  title: string;
+  detail?: string;
+  hosts?: string[];
+  capabilityId?: string;
+  dependsOn?: string[];
+  invocation?: PlanStepInvocationView;
+}
+
+/** The machine the question is about — same scope key the memory store uses. */
+export interface InteractionScope {
+  sessionId?: string;
+  hostId?: string;
+  serverIp?: string;
+}
+
+export interface InteractionRequest {
+  /** Unique across the app. */
+  interactionId: string;
+  kind: InteractionKind;
+  source: InteractionSource;
+  /** Decides which chat the card appears in. */
+  chatSessionId: string;
+  /** App session — decides which window. */
+  sessionId?: string;
+  turnId?: string;
+  /** Set when the interaction answers a model tool call (ask_user). */
+  toolCallId?: string;
+  toolName?: string;
+  title: string;
+  description?: string;
+  /** Why the agent is asking — shown to the user verbatim. */
+  why?: string;
+  options?: InteractionOption[];
+  /** JSON Schema for `form` kind (domain/interactionForm engine). */
+  schema?: Record<string, unknown>;
+  /** Codex-compatible question shape, for `source: 'codex-app-server'`. */
+  questions?: InteractionQuestion[];
+  /** Plan approval payload, for `plan-approval` kind. */
+  planId?: string;
+  steps?: PlanStepView[];
+  scope?: InteractionScope;
+  persistence: InteractionPersistence;
+  /** Idle window; the hard deadline is min(3x idle, 30 min) from creation. */
+  timeoutMs?: number;
+  /** Value used when the interaction times out. */
+  autoResolution?: { value?: unknown; status: 'timeout' };
+  /** Whether the user may defer instead of answering. */
+  allowDefer?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export type InteractionStatus = 'answered' | 'skipped' | 'deferred' | 'cancelled' | 'timeout';
+
+export type StepDecision = 'approved' | 'rejected' | 'edited';
+
+export interface InteractionAnswer {
+  interactionId: string;
+  status: InteractionStatus;
+  /** Primary value for select / multiselect / form. */
+  value?: unknown;
+  /** Codex-compatible shape: `Record<questionId, { answers: string[] }>`. */
+  answers?: Record<string, { answers: string[] }>;
+  /** Plan approval: per-step decisions. */
+  decisions?: Record<string, StepDecision>;
+  /** Plan approval: patches the user applied to a step. */
+  edits?: Record<string, Partial<PlanStepView>>;
+  /** Free-text note the user typed alongside the choice. */
+  note?: string;
+  answeredAt: number;
+  /** Latency from request creation to answer, for audit. */
+  latencyMs?: number;
+}
