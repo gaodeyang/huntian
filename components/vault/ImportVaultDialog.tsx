@@ -77,6 +77,12 @@ const OPTIONS: ImportOption[] = [
     accept: ".json",
   },
   {
+    format: "xshell",
+    label: "Xshell",
+    iconSrc: "/import/xshell.png",
+    accept: ".xsh",
+  },
+  {
     format: "ssh_config",
     label: "ssh_config",
     iconSrc: "/import/file.png",
@@ -113,7 +119,30 @@ type ImportDialogStep =
   | "ssh-mode"
   | "moba-encoding"
   | "securecrt-source"
-  | "finalshell-source";
+  | "finalshell-source"
+  | "xshell-source";
+
+/** Formats that ask for a folder-or-file source before opening the picker. */
+type BatchSourceFormat = "securecrt" | "finalshell" | "xshell";
+
+const BATCH_SOURCE_META: Record<BatchSourceFormat, { accept: string; iconSrc: string }> = {
+  securecrt: { accept: ".ini", iconSrc: "/import/securecrt.png" },
+  finalshell: { accept: ".json", iconSrc: "/import/file.png" },
+  xshell: { accept: ".xsh", iconSrc: "/import/xshell.png" },
+};
+
+const BATCH_SOURCE_STEPS: Record<BatchSourceFormat, ImportDialogStep> = {
+  securecrt: "securecrt-source",
+  finalshell: "finalshell-source",
+  xshell: "xshell-source",
+};
+
+const batchSourceFormatFromStep = (step: ImportDialogStep): BatchSourceFormat | null => {
+  if (step === "securecrt-source") return "securecrt";
+  if (step === "finalshell-source") return "finalshell";
+  if (step === "xshell-source") return "xshell";
+  return null;
+};
 
 export function VaultImportDestinationControls({
   mode,
@@ -421,6 +450,7 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
     newGroup,
     availableGroups: groups,
   });
+  const batchSourceFormat = batchSourceFormatFromStep(step);
   const destinationSummary = useMemo(() => {
     if (destinationMode === "preserve") {
       return t("vault.import.destination.preserve");
@@ -501,10 +531,12 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
         setStep("ssh-mode");
       } else if (opt.format === "mobaxterm") {
         setStep("moba-encoding");
-      } else if (opt.format === "securecrt") {
-        setStep("securecrt-source");
-      } else if (opt.format === "finalshell") {
-        setStep("finalshell-source");
+      } else if (
+        opt.format === "securecrt"
+        || opt.format === "finalshell"
+        || opt.format === "xshell"
+      ) {
+        setStep(BATCH_SOURCE_STEPS[opt.format]);
       } else {
         pickFile(opt.format, opt.accept);
       }
@@ -532,9 +564,9 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
   );
 
   const handleBatchSourceChoice = useCallback(
-    (format: "securecrt" | "finalshell", source: "folder" | "file") => {
+    (format: BatchSourceFormat, source: "folder" | "file") => {
       setStep("format");
-      pickFile(format, format === "securecrt" ? ".ini" : ".json", undefined, source);
+      pickFile(format, BATCH_SOURCE_META[format].accept, undefined, source);
     },
     [pickFile],
   );
@@ -591,10 +623,10 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-border/60 bg-muted/60 text-muted-foreground">
                   <FolderTree className="h-6 w-6" />
                 </div>
-              ) : step === "securecrt-source" || step === "finalshell-source" ? (
+              ) : batchSourceFormat ? (
                 <div className="mx-auto flex h-14 w-14 items-center justify-center">
                   <img
-                    src={step === "securecrt-source" ? "/import/securecrt.png" : "/import/file.png"}
+                    src={BATCH_SOURCE_META[batchSourceFormat].iconSrc}
                     alt=""
                     className="h-10 w-10 object-contain"
                   />
@@ -609,13 +641,11 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                 </div>
               )}
               <DialogTitle className={step === "destination" || step.endsWith("-source") ? "text-lg" : "text-xl"}>
-                {step === "securecrt-source"
-                  ? t("vault.import.securecrt.promptTitle")
-                  : step === "finalshell-source"
-                    ? t("vault.import.finalshell.promptTitle")
-                    : step === "destination"
-                      ? t("vault.import.destination.settings")
-                      : t("vault.import.title")}
+                {batchSourceFormat
+                  ? t(`vault.import.${batchSourceFormat}.promptTitle`)
+                  : step === "destination"
+                    ? t("vault.import.destination.settings")
+                    : t("vault.import.title")}
               </DialogTitle>
               {step !== "destination" && !step.endsWith("-source") && (
                 <DialogDescription className="mx-auto max-w-xl">
@@ -890,11 +920,11 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                     {t("common.back")}
                   </button>
                 </>
-              ) : step === "securecrt-source" || step === "finalshell-source" ? (
+              ) : batchSourceFormat ? (
                 <>
                   <div
                     className="grid grid-cols-2 gap-3"
-                    data-import-source-prompt={step === "securecrt-source" ? "securecrt" : "finalshell"}
+                    data-import-source-prompt={batchSourceFormat}
                   >
                     <button
                       type="button"
@@ -904,7 +934,7 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                         "flex flex-col items-center gap-2.5",
                       )}
                       onClick={() => handleBatchSourceChoice(
-                        step === "securecrt-source" ? "securecrt" : "finalshell",
+                        batchSourceFormat,
                         "folder",
                       )}
                     >
@@ -912,10 +942,10 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                         <FolderOpen className="h-5 w-5 text-primary" />
                       </div>
                       <div className="text-sm font-medium text-foreground">
-                        {t(`vault.import.${step === "securecrt-source" ? "securecrt" : "finalshell"}.folder`)}
+                        {t(`vault.import.${batchSourceFormat}.folder`)}
                       </div>
                       <div className="text-xs leading-4 text-muted-foreground text-center">
-                        {t(`vault.import.${step === "securecrt-source" ? "securecrt" : "finalshell"}.folderDesc`)}
+                        {t(`vault.import.${batchSourceFormat}.folderDesc`)}
                       </div>
                     </button>
                     <button
@@ -926,7 +956,7 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                         "flex flex-col items-center gap-2.5",
                       )}
                       onClick={() => handleBatchSourceChoice(
-                        step === "securecrt-source" ? "securecrt" : "finalshell",
+                        batchSourceFormat,
                         "file",
                       )}
                     >
@@ -934,10 +964,10 @@ export const ImportVaultDialog: React.FC<ImportVaultDialogProps> = ({
                         <FileText className="h-5 w-5 text-muted-foreground" />
                       </div>
                       <div className="text-sm font-medium text-foreground">
-                        {t(`vault.import.${step === "securecrt-source" ? "securecrt" : "finalshell"}.file`)}
+                        {t(`vault.import.${batchSourceFormat}.file`)}
                       </div>
                       <div className="text-xs leading-4 text-muted-foreground text-center">
-                        {t(`vault.import.${step === "securecrt-source" ? "securecrt" : "finalshell"}.fileDesc`)}
+                        {t(`vault.import.${batchSourceFormat}.fileDesc`)}
                       </div>
                     </button>
                   </div>

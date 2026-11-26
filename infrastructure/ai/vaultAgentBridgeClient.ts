@@ -174,7 +174,7 @@ function resolveVaultImportFormat(raw: unknown): VaultImportFormat | 'auto' | { 
     return format as VaultImportFormat;
   }
   return {
-    error: `Unsupported format "${format}". Use csv, putty, mobaxterm, securecrt, ssh_config, or auto.`,
+    error: `Unsupported format "${format}". Use ${VAULT_IMPORT_FORMATS.join(', ')}, or auto.`,
   };
 }
 

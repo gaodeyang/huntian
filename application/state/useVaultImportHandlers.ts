@@ -17,6 +17,7 @@ import {
   type VaultImportProgress,
 } from "./vaultImportProgress";
 import { importVaultHostsInWorker } from "./vaultImportWorker";
+import { isBatchVaultImportFormat } from "./vaultImportSelection";
 import {
   type VaultLockHandle,
   withVaultImportLock,
@@ -112,7 +113,7 @@ export function useVaultImportHandlers({
 
   const handleImportFileSelected = useCallback(
       async (format: VaultImportFormat, files: File[], options?: VaultImportOptions) => {
-        const preserveProfiles = format === "securecrt" || format === "finalshell";
+        const preserveProfiles = isBatchVaultImportFormat(format);
         const file = files[0];
         if (!file) return;
         if (importInFlightRef.current) return;
@@ -145,7 +146,9 @@ export function useVaultImportHandlers({
                   ? "SecureCRT"
                   : format === "finalshell"
                     ? "FinalShell"
-                    : "ssh_config";
+                    : format === "xshell"
+                      ? "Xshell"
+                      : "ssh_config";
         const updateProgress = (next: Partial<VaultImportProgress>) => {
           setImportProgress((current) => ({
             status: "running",

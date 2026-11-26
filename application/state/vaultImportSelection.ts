@@ -5,6 +5,17 @@ import type {
 
 export type VaultImportDestinationMode = "preserve" | "existing" | "new";
 
+/** Formats that keep one file per session and support folder imports. */
+const BATCH_IMPORT_FORMATS: ReadonlySet<VaultImportFormat> = new Set([
+  "securecrt",
+  "finalshell",
+  "xshell",
+]);
+
+export function isBatchVaultImportFormat(format: VaultImportFormat): boolean {
+  return BATCH_IMPORT_FORMATS.has(format);
+}
+
 export function getVaultImportPickerMode(
   format: VaultImportFormat,
   source: "folder" | "file" = "folder",
@@ -12,8 +23,7 @@ export function getVaultImportPickerMode(
   directory: boolean;
   multiple: boolean;
 } {
-  const isBatchFolder = (format === "securecrt" || format === "finalshell")
-    && source === "folder";
+  const isBatchFolder = isBatchVaultImportFormat(format) && source === "folder";
   return {
     directory: isBatchFolder,
     multiple: isBatchFolder,
@@ -25,7 +35,7 @@ export function selectVaultImportFiles(
   files: ArrayLike<File>,
 ): File[] {
   const selected = Array.from(files);
-  return format === "securecrt" || format === "finalshell"
+  return isBatchVaultImportFormat(format)
     ? selected
     : selected.slice(0, 1);
 }

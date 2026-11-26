@@ -34,13 +34,24 @@ const SECURE_CRT_METADATA_FILES = new Set([
   "default.ini",
 ]);
 
+/** Formats whose folder imports keep one file per session profile. */
+const BATCH_IMPORT_FORMATS: ReadonlySet<VaultImportFormat> = new Set([
+  "securecrt",
+  "finalshell",
+  "xshell",
+]);
+
+const isBatchImportFormat = (format: VaultImportFormat): boolean => (
+  BATCH_IMPORT_FORMATS.has(format)
+);
+
 const normalizeRelativePath = (file: File, transferredRelativePath?: string): string[] => {
   const relativePath = transferredRelativePath?.trim() || file.webkitRelativePath?.trim();
   if (!relativePath) return [file.name];
   return relativePath.split(/[\\/]+/).filter(Boolean);
 };
 
-const secureCrtGroupFromFile = (
+const sessionsFolderGroupFromFile = (
   file: File,
   transferredRelativePath?: string,
 ): string | undefined => {
@@ -91,7 +102,9 @@ export async function importVaultHostFiles({
     ? sourceFiles.filter(({ file }) => !shouldIgnoreSecureCrtFile(file))
     : format === "finalshell"
       ? sourceFiles.filter(({ file }) => file.name.toLowerCase().endsWith(".json"))
-      : sourceFiles.slice(0, 1);
+      : format === "xshell"
+        ? sourceFiles.filter(({ file }) => file.name.toLowerCase().endsWith(".xsh"))
+        : sourceFiles.slice(0, 1);
   const hosts: Host[] = [];
   const issues: VaultImportIssue[] = [];
   const keyPassphrases: NonNullable<VaultImportResult["keyPassphrases"]> = [];
@@ -109,8 +122,8 @@ export async function importVaultHostFiles({
         masterPassword,
         existingHosts,
       });
-      const group = format === "securecrt"
-        ? secureCrtGroupFromFile(file, relativePath)
+      const group = format === "securecrt" || format === "xshell"
+        ? sessionsFolderGroupFromFile(file, relativePath)
         : format === "finalshell"
           ? finalShellGroupFromFile(file, relativePath)
           : undefined;
@@ -131,16 +144,21 @@ export async function importVaultHostFiles({
       if (fileHosts.length === 0) {
         if (result.stats.skipped === 0 && result.issues.length === 0) {
           skipped++;
+          const entryLabel = format === "securecrt"
+            ? "SecureCRT session"
+            : format === "xshell"
+              ? "Xshell session"
+              : "FinalShell connection";
           issues.push({
             level: "warning",
-            message: `${file.name}: no importable ${format === "securecrt" ? "SecureCRT session" : "FinalShell connection"} found.`,
+            message: `${file.name}: no importable ${entryLabel} found.`,
           });
         }
       } else {
         hosts.push(...fileHosts);
       }
     } catch (error) {
-      if ((format !== "securecrt" && format !== "finalshell") || selectedFiles.length <= 1) throw error;
+      if (!isBatchImportFormat(format) || selectedFiles.length <= 1) throw error;
       skipped++;
       issues.push({
         level: "error",
@@ -156,7 +174,7 @@ export async function importVaultHostFiles({
   }
 
   const seen = new Set<string>();
-  const uniqueHosts = format === "securecrt" || format === "finalshell"
+  const uniqueHosts = isBatchImportFormat(format)
     ? hosts
     : hosts.filter((host) => {
       const key = buildVaultHostMergeKey(host);

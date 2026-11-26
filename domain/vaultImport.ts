@@ -19,6 +19,7 @@ import { findExactHeaderIndex, findHeaderIndex, parseCsv } from "./vaultImport/c
 import { decodeCsvKeyPath, decodeCsvLocalShell, decodeCsvPassphrase, decodeCsvProxyJump } from "./vaultImport/csvCredentialFields";
 import { isCsvDirectProxyValue, parseCsvProxy } from "./vaultImport/csvProxy";
 import { attachMobaXtermPasswords } from "./vaultImport/mobaXtermPasswords";
+import { formatXshellProxySpec, parseXshellSession } from "./vaultImport/xshell";
 import { decodeFinalShellPassword } from "./finalShellPassword";
 export {
   exportHostsToCsvWithStats,
@@ -130,6 +131,7 @@ export type VaultImportFormat =
   | "csv"
   | "securecrt"
   | "finalshell"
+  | "xshell"
   | "ssh_config";
 
 export const VAULT_IMPORT_FORMATS: VaultImportFormat[] = [
@@ -138,6 +140,7 @@ export const VAULT_IMPORT_FORMATS: VaultImportFormat[] = [
   "mobaxterm",
   "securecrt",
   "finalshell",
+  "xshell",
   "ssh_config",
 ];
 
@@ -505,11 +508,12 @@ const pickCsvJumpCandidate = <T extends { group?: string }>(matches: readonly T[
   matches.find((candidate) => (candidate.group ?? "") === (group ?? "")) ?? matches[0]
 );
 
-const attachCsvProxyJumpChains = (
+const attachProxyJumpChains = (
   hosts: Host[],
-  proxyJumpByHost: ReadonlyMap<Host, { value: string; row: number }>,
+  proxyJumpByHost: ReadonlyMap<Host, { value: string; label: string }>,
   issues: VaultImportIssue[],
   existingHosts: readonly VaultImportExistingHostRef[],
+  sourceLabel: string,
 ): Host[] => {
   const inlineHosts: Host[] = [];
   const matchable: CsvJumpCandidate[] = [...hosts];
@@ -566,7 +570,7 @@ const attachCsvProxyJumpChains = (
       if (!jump) {
         issues.push({
           level: "warning",
-          message: `CSV row ${entry.row}: ProxyJump hop "${spec}" was ignored because it is not a valid jump host.`,
+          message: `${entry.label}: ProxyJump hop "${spec}" was ignored because it is not a valid jump host.`,
         });
         chainRejected = true;
         continue;
@@ -576,7 +580,7 @@ const attachCsvProxyJumpChains = (
       if (!resolvedId) {
         issues.push({
           level: "warning",
-          message: `CSV row ${entry.row}: ProxyJump hop "${spec}" was ignored because it is not a valid jump host.`,
+          message: `${entry.label}: ProxyJump hop "${spec}" was ignored because it is not a valid jump host.`,
         });
         chainRejected = true;
         continue;
@@ -595,7 +599,7 @@ const attachCsvProxyJumpChains = (
       if (resolvedIds.includes(host.id)) {
         issues.push({
           level: "warning",
-          message: `CSV: detected circular reference in ProxyJump for "${host.label}", skipping chain.`,
+          message: `${sourceLabel}: detected circular reference in ProxyJump for "${host.label}", skipping chain.`,
         });
       }
       continue;
@@ -604,7 +608,7 @@ const attachCsvProxyJumpChains = (
     if (unresolved.length > 0) {
       issues.push({
         level: "warning",
-        message: `CSV: created inline jump host(s) for "${host.label}": ${unresolved.join(", ")}`,
+        message: `${sourceLabel}: created inline jump host(s) for "${host.label}": ${unresolved.join(", ")}`,
       });
     }
   }
@@ -627,7 +631,7 @@ const attachCsvProxyJumpChains = (
   for (const host of cyclicHosts) {
     issues.push({
       level: "warning",
-      message: `CSV: detected circular dependency in jump chain for "${host.label}", removing chain.`,
+      message: `${sourceLabel}: detected circular dependency in jump chain for "${host.label}", removing chain.`,
     });
     delete host.hostChain;
   }
@@ -699,7 +703,7 @@ const importFromCsv = (
   }
 
   const parsedHosts: Host[] = [];
-  const proxyJumpByHost = new Map<Host, { value: string; row: number }>();
+  const proxyJumpByHost = new Map<Host, { value: string; label: string }>();
   const keyPassphraseCandidates: Array<{
     hostKey: string;
     keyPathKey: string;
@@ -811,7 +815,7 @@ const importFromCsv = (
       if (localShellSpec.os) host.os = localShellSpec.os;
     }
     if (proxyJump && proxyJump.toLowerCase() !== "none") {
-      proxyJumpByHost.set(host, { value: proxyJump, row: i + 2 });
+      proxyJumpByHost.set(host, { value: proxyJump, label: `CSV row ${i + 2}` });
     }
     parsedHosts.push(host);
     if (keyPath && passphrase) {
@@ -840,7 +844,7 @@ const importFromCsv = (
   // backup with CMD and PowerShell in the same group silently keeps only the
   // first shell and flags the rest as duplicates.
   const { hosts: dedupedHosts, duplicates } = dedupeHosts(parsedHosts);
-  const hosts = attachCsvProxyJumpChains(dedupedHosts, proxyJumpByHost, issues, existingHosts);
+  const hosts = attachProxyJumpChains(dedupedHosts, proxyJumpByHost, issues, existingHosts, "CSV");
   const keyPassphrases = hosts.flatMap((host) => {
     const selectedKeyPath = host.identityFilePaths?.find((path) => path.trim())?.trim();
     if (!selectedKeyPath) return [];
@@ -1437,6 +1441,67 @@ const importFromSecureCrt = (text: string, fileName?: string): VaultImportResult
   };
 };
 
+const importFromXshell = (
+  text: string,
+  fileName?: string,
+  existingHosts: readonly VaultImportExistingHostRef[] = [],
+): VaultImportResult => {
+  const issues: VaultImportIssue[] = [];
+  const session = parseXshellSession(text);
+  const fallbackLabel = fileName?.replace(/\.[^.]+$/, "") || "Xshell Session";
+
+  if (!session) {
+    return {
+      hosts: [],
+      groups: [],
+      issues: [{ level: "warning", message: "Xshell session: no connection settings found." }],
+      stats: { parsed: 0, imported: 0, skipped: 0, duplicates: 0 },
+    };
+  }
+
+  if (!session.hostname) {
+    return {
+      hosts: [],
+      groups: [],
+      issues: [{ level: "warning", message: "Xshell session: missing host." }],
+      stats: { parsed: 1, imported: 0, skipped: 1, duplicates: 0 },
+    };
+  }
+
+  if (session.protocol === "unsupported") {
+    return {
+      hosts: [],
+      groups: [],
+      issues: [{ level: "warning", message: "Xshell session: unsupported protocol." }],
+      stats: { parsed: 1, imported: 0, skipped: 1, duplicates: 0 },
+    };
+  }
+
+  const host = createHost({
+    label: session.name || fallbackLabel,
+    hostname: session.hostname,
+    port: session.port,
+    username: session.username,
+    notes: session.description,
+    protocol: session.protocol ?? "ssh",
+  });
+
+  const proxyJumpByHost = new Map<Host, { value: string; label: string }>();
+  if (session.proxy) {
+    proxyJumpByHost.set(host, {
+      value: formatXshellProxySpec(session.proxy),
+      label: fallbackLabel,
+    });
+  }
+  const hosts = attachProxyJumpChains([host], proxyJumpByHost, issues, existingHosts, fallbackLabel);
+  return {
+    hosts,
+    groups: [],
+    issues,
+    stats: { parsed: 1, imported: hosts.length, skipped: 0, duplicates: 0 },
+  };
+};
+
 const importFromMobaXterm = (
   text: string,
   options?: { masterPassword?: string },
@@ -1661,6 +1726,8 @@ export const importVaultHostsFromText = (
       return importFromSecureCrt(input, options?.fileName);
     case "finalshell":
       return importFromFinalShell(input);
+    case "xshell":
+      return importFromXshell(input, options?.fileName, options?.existingHosts);
     case "mobaxterm":
       return importFromMobaXterm(input, options);
     default: {
@@ -1692,6 +1759,14 @@ export function detectVaultImportFormat(text: string): VaultImportFormat | null 
     || (hasMobaFullConfig && hasMobaBookmarkSection)
   ) {
     return "mobaxterm";
+  }
+
+  if (
+    /^\[CONNECTION\]\s*$/im.test(input)
+    && /^\s*Host\s*=/im.test(input)
+    && /^\s*(?:Port|UserName|Protocol)\s*=/im.test(input)
+  ) {
+    return "xshell";
   }
 
   if (/^Host\s+/m.test(input) && (/^\s+HostName\s+/m.test(input) || /^\s+User\s+/m.test(input))) {
