@@ -228,11 +228,14 @@ export class OpsPlanStore {
     const nextSteps = [...steps.values()];
     const allRejected = nextSteps.every(step => step.status === 'rejected');
     const anyApproved = nextSteps.some(step => step.status === 'approved');
+    // An edited step returns to `pending` — the plan is executable only once
+    // every surviving step has been through approval (spec.md §3.1).
+    const anyPending = nextSteps.some(step => step.status === 'pending');
     const status: PlanStatus = allRejected
       ? 'rejected'
-      : anyApproved
-        ? 'approved'
-        : 'awaiting_approval';
+      : anyPending || !anyApproved
+        ? 'awaiting_approval'
+        : 'approved';
     return this.touch({ ...plan, steps: nextSteps, status });
   }
 

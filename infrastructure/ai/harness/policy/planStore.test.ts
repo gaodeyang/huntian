@@ -151,9 +151,9 @@ test('an edited decision returns the step to pending for re-approval', () => {
   const plan = store.applyDecisions('plan-1', { s1: 'approved', s2: 'edited' });
   const byId = new Map(plan!.steps.map(step => [step.id, step]));
   assert.equal(byId.get('s2')?.status, 'pending');
-  // One approved step is enough to move the plan forward; the edited step
-  // re-enters approval through applyEdits + a second decision round.
-  assert.equal(plan?.status, 'approved');
+  // The plan is executable only once every surviving step is approved — an
+  // edited step keeps the whole plan awaiting re-approval (spec.md §3.1).
+  assert.equal(plan?.status, 'awaiting_approval');
 });
 
 test('decisions without approvals keep the plan awaiting approval', () => {

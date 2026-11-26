@@ -5,13 +5,11 @@ import type {
   LanguageModelV4ToolResultOutput,
   LanguageModelV4Usage,
 } from '@ai-sdk/provider';
-import { asSchema } from '@ai-sdk/provider-utils';
-import type { FlexibleSchema, ProviderOptions, ValidationResult } from '@ai-sdk/provider-utils';
-import type { JSONValue } from '@ai-sdk/provider';
+import type { ProviderOptions } from '@ai-sdk/provider-utils';
 
 import type { AgentEvent } from '../../types';
 import type { AIPermissionMode, ChatMessage } from '../../../types';
-import type { CattyRuntimeContext, CattyToolContext } from '../../cattyRuntimeContext';
+import type { CattyRuntimeContext } from '../../cattyRuntimeContext';
 import type { TurnDriverContext, TurnUiCallbacks } from '../types';
 import { classifyError, isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../../errorClassifier';
 import {
@@ -26,21 +24,19 @@ import {
   type ProviderContinuation,
 } from '../../../providerContinuation';
 import {
-  formatToolErrorContent,
   generateId,
-  isToolResultError,
   type CattyProviderContinuationContext,
 } from '../../../aiChatStreamingSupport';
 import { requestApproval as defaultRequestApproval } from '../../../shared/approvalGate';
-import { resolveCapabilityId } from '../../permissionGrants';
 import { previewToolResult } from '../../toolResultDedup';
 import { MiddlewareChain } from '../../middleware/chain';
 import { createPermissionMiddleware } from '../../middleware/permissionMiddleware';
 import { createToolResultEvictionMiddleware } from '../../middleware/toolResultEvictionMiddleware';
 import { PermissionEngine } from '../../policy/permissionEngine';
-import type { ActingContext, ActingOutcome, MiddlewareBase } from '../../middleware/types';
+import type { MiddlewareBase } from '../../middleware/types';
 import { buildCallOptions, mapV4Usage, type FlatUsage } from './modelAdapter';
 import type { PolicyOpsToolsBundle } from './opsTools';
+import { createToolRunner } from './toolExecutor';
 
 export interface PolicyOpsLoopInput {
   model: LanguageModelV4;
@@ -152,10 +148,6 @@ function hasReasoningEncryptedContent(options: Record<string, Record<string, unk
   );
 }
 
-function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
-  return typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
-}
-
 /**
  * The self-written ReAct loop over `model.doStream()` (docs/huntian/spec.md §10).
  * Replaces the SDK's streamText for the policy-ops backend: explicit per-step
@@ -179,12 +171,8 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     ui,
   } = input;
 
-  const { tools, toolsContext, specByToolName, declarations } = toolsBundle;
+  const { declarations } = toolsBundle;
 
-  const resolveTarget = input.resolveTarget
-    ?? ((args: Record<string, unknown>) => ({
-      sessionId: typeof args.sessionId === 'string' ? args.sessionId : undefined,
-    }));
   const chain = new MiddlewareChain(input.middleware ?? [
     createPermissionMiddleware({
       engine: input.permissionEngine ?? new PermissionEngine(),
@@ -193,6 +181,17 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     }),
     createToolResultEvictionMiddleware(),
   ]);
+  // Tool execution lives in toolExecutor.ts so the wave scheduler replays
+  // approved plan steps through the identical path (spec.md §3.1).
+  const runner = createToolRunner({
+    chain,
+    toolsBundle,
+    signal,
+    chatSessionId,
+    turnId,
+    permissionMode,
+    ...(input.resolveTarget ? { resolveTarget: input.resolveTarget } : {}),
+  });
 
   let messages = input.messages;
   let runtimeContext = input.runtimeContext;
@@ -302,97 +301,6 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       executionStatus: 'completed',
     });
     lastAddedRole = 'tool';
-  };
-
-  // --- tool execution: the middleware chain gates (Phase 3 permission engine),
-  // --- the executor below only validates and runs the tool.
-  const lookupToolEntry = (toolName: string) => tools[toolName] as
-    | { inputSchema?: unknown; execute?: (input: never, options: never) => unknown }
-    | undefined;
-
-  const executeToolCall = async (
-    call: PendingToolCall,
-    stepMessages: ModelMessage[],
-  ): Promise<ActingOutcome> => {
-    const toolEntry = lookupToolEntry(call.toolName);
-    if (!toolEntry?.execute) {
-      const preview = `Unknown tool "${call.toolName}". List the available tools and choose one of them.`;
-      return { output: { type: 'error-text', value: preview }, isError: true, preview };
-    }
-
-    const schema = toolEntry.inputSchema != null
-      ? asSchema(toolEntry.inputSchema as FlexibleSchema<unknown>)
-      : undefined;
-    const validation: ValidationResult<unknown> = schema?.validate
-      ? await schema.validate(call.args)
-      : { success: true, value: call.args };
-    if (validation.success === false) {
-      const preview = formatToolErrorContent(validation.error, 'Tool input validation failed.');
-      return { output: { type: 'error-text', value: preview }, isError: true, preview };
-    }
-
-    try {
-      let result = await (toolEntry.execute as (
-        args: Record<string, unknown>,
-        options: { toolCallId: string; messages: ModelMessage[]; abortSignal?: AbortSignal; context: CattyToolContext },
-      ) => Promise<unknown>)(validation.value as Record<string, unknown>, {
-        toolCallId: call.toolCallId,
-        messages: stepMessages,
-        abortSignal: signal,
-        context: toolsContext[call.toolName],
-      });
-      if (isAsyncIterable(result)) {
-        let last: unknown;
-        for await (const chunk of result) last = chunk;
-        result = last;
-      }
-      const isError = isToolResultError(result);
-      const output: LanguageModelV4ToolResultOutput = typeof result === 'string'
-        ? { type: isError ? 'error-text' : 'text', value: result }
-        : { type: isError ? 'error-json' : 'json', value: result as JSONValue };
-      return { output, isError, preview: previewToolResult(result) };
-    } catch (err) {
-      if (signal.aborted) {
-        const preview = 'Tool call cancelled.';
-        return { output: { type: 'error-text', value: preview }, isError: true, preview };
-      }
-      const preview = formatToolErrorContent(err);
-      return { output: { type: 'error-text', value: preview }, isError: true, preview };
-    }
-  };
-
-  const runToolCall = async (
-    call: PendingToolCall,
-    stepMessages: ModelMessage[],
-    stepNumber: number,
-  ): Promise<ActingOutcome> => {
-    // Malformed calls never reach the permission gate — nothing would execute.
-    if (call.malformed) {
-      const preview = 'Tool call arguments were not valid JSON and the tool was not executed.';
-      return { output: { type: 'error-text', value: preview }, isError: true, preview };
-    }
-    if (!lookupToolEntry(call.toolName)?.execute) {
-      const preview = `Unknown tool "${call.toolName}". List the available tools and choose one of them.`;
-      return { output: { type: 'error-text', value: preview }, isError: true, preview };
-    }
-    const spec = specByToolName.get(call.toolName);
-    const actingContext: ActingContext = {
-      call: {
-        toolCallId: call.toolCallId,
-        toolName: call.toolName,
-        args: call.args,
-        capabilityId: spec?.capabilityId ?? resolveCapabilityId(call.toolName),
-        policy: spec?.policy,
-        target: resolveTarget(call.args),
-      },
-      stepNumber,
-      stepMessages,
-      chatSessionId,
-      turnId,
-      abortSignal: signal,
-      permissionMode,
-    };
-    return chain.runOnActing(actingContext, () => executeToolCall(call, stepMessages));
   };
 
   try {
@@ -813,7 +721,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       }
       // Sequential on purpose: same-host SSH writes must stay ordered.
       for (const call of pendingCalls) {
-        const { output, isError, preview } = await runToolCall(call, stepMessages, stepNumber);
+        const { output, isError, preview } = await runner.runToolCall(call, stepMessages, stepNumber);
         toolResultParts.push({
           type: 'tool-result',
           toolCallId: call.toolCallId,

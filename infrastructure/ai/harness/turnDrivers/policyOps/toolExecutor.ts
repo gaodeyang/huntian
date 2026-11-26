@@ -1,0 +1,183 @@
+/**
+ * The shared tool executor for the policy-ops backend.
+ *
+ * Extracted from the loop so the wave scheduler replays approved plan steps
+ * through the exact same path — capability dispatch, schema validation,
+ * middleware chain (permission evaluation, eviction, audit) — as a live model
+ * tool call (spec.md §3.1). The only difference is `call.plan`: scheduler
+ * replays carry the frozen-invocation grant key the engine spends at stage 4.
+ */
+
+import type { ModelMessage } from 'ai';
+import type { LanguageModelV4ToolResultOutput } from '@ai-sdk/provider';
+import { asSchema } from '@ai-sdk/provider-utils';
+import type { FlexibleSchema, ValidationResult } from '@ai-sdk/provider-utils';
+import type { JSONValue } from '@ai-sdk/provider';
+
+import type { AIPermissionMode } from '../../../types';
+import type { CattyToolContext } from '../../cattyRuntimeContext';
+import {
+  formatToolErrorContent,
+  isToolResultError,
+} from '../../../aiChatStreamingSupport';
+import { resolveCapabilityId } from '../../permissionGrants';
+import { previewToolResult } from '../../toolResultDedup';
+import type { MiddlewareChain } from '../../middleware/chain';
+import type { ActingContext, ActingOutcome } from '../../middleware/types';
+import type { PlanGrantKey } from '../../policy/permissionEngine';
+import type { PolicyOpsToolsBundle } from './opsTools';
+
+export interface RunnerToolCall {
+  toolCallId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  /** Set by the loop's stream parser when JSON.parse(input) failed. */
+  malformed?: boolean;
+  /** Present on scheduler replays of an approved plan step. */
+  plan?: PlanGrantKey;
+}
+
+export interface ToolRunnerDeps {
+  chain: MiddlewareChain;
+  toolsBundle: PolicyOpsToolsBundle;
+  signal: AbortSignal;
+  chatSessionId: string;
+  turnId: string;
+  permissionMode: AIPermissionMode;
+  /** Resolves host/session targets from tool args for permission rule matching. */
+  resolveTarget?: (args: Record<string, unknown>) => {
+    sessionId?: string;
+    hostId?: string;
+    hostname?: string;
+  };
+}
+
+export interface ToolEntry {
+  inputSchema?: unknown;
+  execute?: (input: never, options: never) => unknown;
+}
+
+export interface ToolRunner {
+  lookupToolEntry(toolName: string): ToolEntry | undefined;
+  /** Validate + execute, without the middleware chain. */
+  executeToolCall(call: RunnerToolCall, stepMessages: ModelMessage[]): Promise<ActingOutcome>;
+  /** The full acting path: chain.runOnActing around executeToolCall. */
+  runToolCall(
+    call: RunnerToolCall,
+    stepMessages: ModelMessage[],
+    stepNumber: number,
+  ): Promise<ActingOutcome>;
+  /** Reverse catalog lookup — plan invocations freeze capability ids, tools are keyed by name. */
+  toolNameForCapability(capabilityId: string): string | undefined;
+}
+
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+  return typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
+}
+
+export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
+  const { chain, toolsBundle, signal, chatSessionId, turnId, permissionMode } = deps;
+  const { tools, toolsContext, specByToolName } = toolsBundle;
+  const resolveTarget = deps.resolveTarget
+    ?? ((args: Record<string, unknown>) => ({
+      sessionId: typeof args.sessionId === 'string' ? args.sessionId : undefined,
+    }));
+
+  const lookupToolEntry = (toolName: string): ToolEntry | undefined =>
+    tools[toolName] as ToolEntry | undefined;
+
+  const executeToolCall = async (
+    call: RunnerToolCall,
+    stepMessages: ModelMessage[],
+  ): Promise<ActingOutcome> => {
+    const toolEntry = lookupToolEntry(call.toolName);
+    if (!toolEntry?.execute) {
+      const preview = `Unknown tool "${call.toolName}". List the available tools and choose one of them.`;
+      return { output: { type: 'error-text', value: preview }, isError: true, preview };
+    }
+
+    const schema = toolEntry.inputSchema != null
+      ? asSchema(toolEntry.inputSchema as FlexibleSchema<unknown>)
+      : undefined;
+    const validation: ValidationResult<unknown> = schema?.validate
+      ? await schema.validate(call.args)
+      : { success: true, value: call.args };
+    if (validation.success === false) {
+      const preview = formatToolErrorContent(validation.error, 'Tool input validation failed.');
+      return { output: { type: 'error-text', value: preview }, isError: true, preview };
+    }
+
+    try {
+      let result = await (toolEntry.execute as (
+        args: Record<string, unknown>,
+        options: { toolCallId: string; messages: ModelMessage[]; abortSignal?: AbortSignal; context: CattyToolContext },
+      ) => Promise<unknown>)(validation.value as Record<string, unknown>, {
+        toolCallId: call.toolCallId,
+        messages: stepMessages,
+        abortSignal: signal,
+        context: toolsContext[call.toolName],
+      });
+      if (isAsyncIterable(result)) {
+        let last: unknown;
+        for await (const chunk of result) last = chunk;
+        result = last;
+      }
+      const isError = isToolResultError(result);
+      const output: LanguageModelV4ToolResultOutput = typeof result === 'string'
+        ? { type: isError ? 'error-text' : 'text', value: result }
+        : { type: isError ? 'error-json' : 'json', value: result as JSONValue };
+      return { output, isError, preview: previewToolResult(result) };
+    } catch (err) {
+      if (signal.aborted) {
+        const preview = 'Tool call cancelled.';
+        return { output: { type: 'error-text', value: preview }, isError: true, preview };
+      }
+      const preview = formatToolErrorContent(err);
+      return { output: { type: 'error-text', value: preview }, isError: true, preview };
+    }
+  };
+
+  const runToolCall = async (
+    call: RunnerToolCall,
+    stepMessages: ModelMessage[],
+    stepNumber: number,
+  ): Promise<ActingOutcome> => {
+    // Malformed calls never reach the permission gate — nothing would execute.
+    if (call.malformed) {
+      const preview = 'Tool call arguments were not valid JSON and the tool was not executed.';
+      return { output: { type: 'error-text', value: preview }, isError: true, preview };
+    }
+    if (!lookupToolEntry(call.toolName)?.execute) {
+      const preview = `Unknown tool "${call.toolName}". List the available tools and choose one of them.`;
+      return { output: { type: 'error-text', value: preview }, isError: true, preview };
+    }
+    const spec = specByToolName.get(call.toolName);
+    const actingContext: ActingContext = {
+      call: {
+        toolCallId: call.toolCallId,
+        toolName: call.toolName,
+        args: call.args,
+        capabilityId: spec?.capabilityId ?? resolveCapabilityId(call.toolName),
+        policy: spec?.policy,
+        target: resolveTarget(call.args),
+        ...(call.plan ? { plan: call.plan } : {}),
+      },
+      stepNumber,
+      stepMessages,
+      chatSessionId,
+      turnId,
+      abortSignal: signal,
+      permissionMode,
+    };
+    return chain.runOnActing(actingContext, () => executeToolCall(call, stepMessages));
+  };
+
+  const toolNameForCapability = (capabilityId: string): string | undefined => {
+    for (const [toolName, spec] of specByToolName) {
+      if (spec.capabilityId === capabilityId) return toolName;
+    }
+    return undefined;
+  };
+
+  return { lookupToolEntry, executeToolCall, runToolCall, toolNameForCapability };
+}

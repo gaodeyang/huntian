@@ -101,7 +101,18 @@ export interface PlanUpdateEvent extends AgentEventBase {
   type: 'plan_update';
   itemId: string;
   status: 'running' | 'completed';
-  items: Array<{ text: string; completed: boolean }>;
+  /**
+   * Flat checklist view (Catty-compatible) plus optional plan-step identity
+   * so the policy-ops UI can render per-step status and dependencies
+   * (spec.md §1.3). Additive — the 19-variant union is untouched.
+   */
+  items: Array<{
+    text: string;
+    completed: boolean;
+    id?: string;
+    status?: 'pending' | 'approved' | 'rejected' | 'running' | 'done' | 'failed' | 'skipped';
+    dependsOn?: string[];
+  }>;
 }
 
 export interface ApprovalRequestedEvent extends AgentEventBase {
