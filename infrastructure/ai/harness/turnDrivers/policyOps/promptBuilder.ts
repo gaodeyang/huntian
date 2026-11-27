@@ -7,17 +7,20 @@ export interface HuntianSystemPromptContext {
   permissionMode: 'observer' | 'confirm' | 'auto';
   webSearchEnabled?: boolean;
   userSkillsContext?: string;
+  /** The equipped tool groups (spec.md §6); the model narrows them itself. */
+  equippedGroups?: Array<{ id: string; label: string; capabilityCount: number }>;
 }
 
 /** Boundary the prompt-cache splitter looks for; keep in sync with createCattyPromptCache. */
 const SCOPE_BOUNDARY = '\n\n## Current Scope';
 
 export function buildHuntianSystemPrompt(context: HuntianSystemPromptContext): string {
-  const { scopeType, scopeLabel, hosts, permissionMode, webSearchEnabled, userSkillsContext } = context;
+  const { scopeType, scopeLabel, hosts, permissionMode, webSearchEnabled, userSkillsContext, equippedGroups } = context;
 
   const scopeDescription = buildScopeDescription(scopeType, scopeLabel);
   const hostList = buildHostList(hosts);
   const permissionRules = buildPermissionRules(permissionMode);
+  const equippedSection = buildEquippedGroupsSection(equippedGroups);
 
   // The long static Guidelines block stays right after the static opening so the
   // cacheable system-prompt prefix is stable across turns; dynamic sections
@@ -78,7 +81,7 @@ ${permissionRules}${webSearchEnabled ? `
 
 ## Web Search
 
-**Search proactively.** You have access to \`web_search\`. Use it whenever you encounter something you are unsure about, don't fully understand, or need to verify — including unfamiliar commands, tools, error messages, configuration syntax, or any factual claims. Don't guess; search first. Also use it when the user asks about current events or recent information. Cite sources when presenting search results.` : ''}
+**Search proactively.** You have access to \`web_search\`. Use it whenever you encounter something you are unsure about, don't fully understand, or need to verify — including unfamiliar commands, tools, error messages, configuration syntax, or any factual claims. Don't guess; search first. Also use it when the user asks about current events or recent information. Cite sources when presenting search results.` : ''}${equippedSection}
 ${userSkillsContext ? `\n\n## User Skills\n\n${userSkillsContext}` : ''}
 
 ## Safety Reminder
@@ -98,6 +101,23 @@ function buildScopeDescription(
     case 'global':
       return 'You have global scope across workspaces, restricted to the explicitly provided sessions and authorized tools. Use only listed session IDs; never infer a target from the active tab.';
   }
+}
+
+/** The equipped tool groups (spec.md §6) so the model knows what it carries. */
+function buildEquippedGroupsSection(
+  groups: HuntianSystemPromptContext['equippedGroups'],
+): string {
+  if (!groups || groups.length === 0) return '';
+  const lines = groups.map(group => `- \`${group.id}\` (${group.label}) — ${group.capabilityCount} capability/capabilities`);
+  return `
+
+## Equipped Tool Groups
+
+Your tools are organized into groups. Right now these groups are equipped:
+
+${lines.join('\n')}
+
+Call \`list_equipped_tools\` for the full list with their state, and \`reset_equipped_tools\` to swap in a different set — it REPLACES the current selection, so name every group you want to keep. Groups you drop lose their tools immediately.`;
 }
 
 function formatHostChain(

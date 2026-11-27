@@ -77,14 +77,24 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
 
 export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
   const { chain, toolsBundle, signal, chatSessionId, turnId, permissionMode } = deps;
-  const { tools, toolsContext, specByToolName } = toolsBundle;
+  const { toolsContext, specByToolName } = toolsBundle;
   const resolveTarget = deps.resolveTarget
     ?? ((args: Record<string, unknown>) => ({
       sessionId: typeof args.sessionId === 'string' ? args.sessionId : undefined,
     }));
 
+  // The equipped set is mutable mid-turn (spec.md §6), so the callable tool
+  // map is read from the bundle on every lookup — a tool whose group was
+  // deactivated stops executing immediately.
   const lookupToolEntry = (toolName: string): ToolEntry | undefined =>
-    tools[toolName] as ToolEntry | undefined;
+    toolsBundle.buildTools()[toolName] as ToolEntry | undefined;
+
+  const unavailableMessage = (toolName: string): string => {
+    if (toolsBundle.isKnownTool(toolName)) {
+      return `Tool "${toolName}" is not equipped. Call list_equipped_tools to see the active groups, or reset_equipped_tools to equip the group that provides it.`;
+    }
+    return `Unknown tool "${toolName}". List the available tools and choose one of them.`;
+  };
 
   const executeToolCall = async (
     call: RunnerToolCall,
@@ -92,7 +102,7 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
   ): Promise<ActingOutcome> => {
     const toolEntry = lookupToolEntry(call.toolName);
     if (!toolEntry?.execute) {
-      const preview = `Unknown tool "${call.toolName}". List the available tools and choose one of them.`;
+      const preview = unavailableMessage(call.toolName);
       return { output: { type: 'error-text', value: preview }, isError: true, preview };
     }
 
@@ -148,7 +158,7 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
       return { output: { type: 'error-text', value: preview }, isError: true, preview };
     }
     if (!lookupToolEntry(call.toolName)?.execute) {
-      const preview = `Unknown tool "${call.toolName}". List the available tools and choose one of them.`;
+      const preview = unavailableMessage(call.toolName);
       return { output: { type: 'error-text', value: preview }, isError: true, preview };
     }
     const spec = specByToolName.get(call.toolName);

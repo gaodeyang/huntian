@@ -1,6 +1,7 @@
 import type { ModelMessage, SystemModelMessage } from 'ai';
 import type {
   LanguageModelV4,
+  LanguageModelV4FunctionTool,
   LanguageModelV4StreamPart,
   LanguageModelV4ToolResultOutput,
   LanguageModelV4Usage,
@@ -177,7 +178,12 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     ui,
   } = input;
 
-  const { declarations } = toolsBundle;
+  // The provider-layer tool declaration is rebuilt before every step: the
+  // equipped set is mutable mid-turn (`reset_equipped_tools`, spec.md §6), so
+  // a deactivated group's tools must vanish from the model's tool list
+  // immediately rather than at the next turn.
+  const buildStepDeclarations = (): LanguageModelV4FunctionTool[] =>
+    toolsBundle.buildDeclarations();
 
   const chain = new MiddlewareChain(input.middleware ?? [
     createPermissionMiddleware({
@@ -371,7 +377,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       const { stream } = await model.doStream(buildCallOptions({
         systemInstructions: input.systemInstructions,
         messages: callMessages,
-        tools: declarations,
+        tools: buildStepDeclarations(),
         abortSignal: signal,
         ...input.callOptions,
       }));

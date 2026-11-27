@@ -17,6 +17,10 @@ function bundleWith(execute: (args: Record<string, unknown>, options: unknown) =
       ['terminal_execute', { toolName: 'terminal_execute', capabilityId: 'terminal.execute', policy: { write: true }, inputShape: {} }],
     ]),
     declarations: [],
+    buildTools: () => ({ terminal_execute: { execute } as never }),
+    buildDeclarations: () => [],
+    isKnownTool: (toolName: string) => toolName === 'terminal_execute',
+    isToolEquipped: (toolName: string) => toolName === 'terminal_execute',
   } as unknown as PolicyOpsToolsBundle;
 }
 

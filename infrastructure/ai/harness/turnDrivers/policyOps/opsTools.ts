@@ -26,6 +26,27 @@ import {
   createPlanResumeTool,
   type PlanExecutionDeps,
 } from './opsTools/planTools';
+import {
+  LIST_EQUIPPED_TOOLS_NAME,
+  RESET_EQUIPPED_TOOLS_NAME,
+  createListEquippedToolsTool,
+  createResetEquippedToolsTool,
+  listEquippedToolsDeclaration,
+  resetEquippedToolsDeclaration,
+} from './opsTools/metaTools';
+import {
+  TODO_READ_TOOL_NAME,
+  TODO_WRITE_TOOL_NAME,
+  createTodoReadTool,
+  createTodoWriteTool,
+  todoReadDeclaration,
+  todoWriteDeclaration,
+} from './opsTools/todoTools';
+import {
+  getEquippedToolsController,
+  isCapabilityAvailable,
+  type EquippedToolsController,
+} from './opsTools/toolGroups';
 
 export type PolicyOpsToolSpec = CattyToolSpec;
 
@@ -34,6 +55,20 @@ export interface PolicyOpsToolsBundle extends CattyToolsBundle {
   specByToolName: Map<string, PolicyOpsToolSpec>;
   /** Provider-layer tool declarations for LanguageModelV4CallOptions.tools. */
   declarations: LanguageModelV4FunctionTool[];
+  /** The mutable equipped set behind the declarations (spec.md §6). */
+  equipped: EquippedToolsController;
+  /**
+   * Rebuilds the provider-layer declarations from the CURRENT equipped set.
+   * The set is mutable mid-turn (`reset_equipped_tools`), so the loop calls
+   * this before every step instead of reusing a static list.
+   */
+  buildDeclarations(): LanguageModelV4FunctionTool[];
+  /** The callable tool map for the CURRENT equipped set. */
+  buildTools(): Record<string, CattyToolsBundle['tools'][string]>;
+  /** The tool exists (catalog capability or harness meta tool). */
+  isKnownTool(toolName: string): boolean;
+  /** The tool is callable right now. */
+  isToolEquipped(toolName: string): boolean;
 }
 
 /**
@@ -88,6 +123,14 @@ export interface CreatePolicyOpsToolsInput {
    * resolved lazily (getRunner) because it is built from this very bundle.
    */
   planExecution?: PlanExecutionDeps;
+  /**
+   * The equipped-tool set (spec.md §6). Defaults to the per-session
+   * controller, so a `reset_equipped_tools` call survives the turn it
+   * happened in.
+   */
+  equipped?: EquippedToolsController;
+  /** todo_write / todo_read persistence seam; defaults to the session store. */
+  todoPersistence?: Parameters<typeof createTodoWriteTool>[0]['persistence'];
 }
 
 export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): PolicyOpsToolsBundle {
@@ -103,11 +146,12 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     { agentKind: input.agentKind, allowedCapabilityIds: input.allowedCapabilityIds },
   );
   const specs = bundle.specs ?? [];
+  const chatSessionId = input.chatSessionId ?? 'global';
   // ask_user is a harness-local meta tool: it joins tools + declarations but
   // never specs/specByToolName, so codegen and the permission engine keep
   // treating it as a non-catalog, side-effect-free tool.
   const askUser = createAskUserTool({
-    chatSessionId: input.chatSessionId ?? 'global',
+    chatSessionId,
     ...(input.turnId ? { turnId: input.turnId } : {}),
     ...(input.interactionScope ? { scope: input.interactionScope } : {}),
     ...(input.requestInteraction ? { requestInteraction: input.requestInteraction } : {}),
@@ -118,7 +162,7 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   const planToolDeps = input.planExecution
     ? {
       ...input.planExecution,
-      chatSessionId: input.chatSessionId ?? 'global',
+      chatSessionId,
       ...(input.turnId ? { turnId: input.turnId } : {}),
       ...(input.interactionScope ? { scope: input.interactionScope } : {}),
       ...(input.requestInteraction ? { requestInteraction: input.requestInteraction } : {}),
@@ -126,20 +170,82 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     : undefined;
   const planPropose = planToolDeps ? createPlanProposeTool(planToolDeps) : undefined;
   const planResume = planToolDeps ? createPlanResumeTool(planToolDeps) : undefined;
+  // The equipped set drives both the provider declarations and the callable
+  // tool map (spec.md §6). The harness protocol tools (ask_user, the plan
+  // gate, the equipped/todo bookkeeping) are not capabilities, so no group
+  // governs them and they stay callable.
+  const equipped = input.equipped ?? getEquippedToolsController(chatSessionId);
+  const resetEquipped = createResetEquippedToolsTool({ equipped });
+  const listEquipped = createListEquippedToolsTool({ equipped });
+  const todoDeps = {
+    chatSessionId,
+    ...(input.todoPersistence ? { persistence: input.todoPersistence } : {}),
+  };
+  const todoWrite = createTodoWriteTool(todoDeps);
+  const todoRead = createTodoReadTool(todoDeps);
+
+  const metaTools: Record<string, CattyToolsBundle['tools'][string]> = {
+    [ASK_USER_TOOL_NAME]: askUser,
+    [RESET_EQUIPPED_TOOLS_NAME]: resetEquipped,
+    [LIST_EQUIPPED_TOOLS_NAME]: listEquipped,
+    [TODO_WRITE_TOOL_NAME]: todoWrite,
+    [TODO_READ_TOOL_NAME]: todoRead,
+    ...(planPropose ? { [PLAN_PROPOSE_TOOL_NAME]: planPropose } : {}),
+    ...(planResume ? { [PLAN_RESUME_TOOL_NAME]: planResume } : {}),
+  };
+
+  const capabilityByToolName = new Map(specs.map(spec => [spec.toolName, spec.capabilityId]));
+  const catalogTools = bundle.tools;
+
+  const buildTools = (): Record<string, CattyToolsBundle['tools'][string]> => {
+    const current = equipped.get();
+    const active: Record<string, CattyToolsBundle['tools'][string]> = { ...metaTools };
+    for (const [toolName, toolEntry] of Object.entries(catalogTools)) {
+      const capabilityId = capabilityByToolName.get(toolName);
+      if (capabilityId === undefined) continue;
+      if (!isCapabilityAvailable(current, capabilityId)) continue;
+      active[toolName] = toolEntry;
+    }
+    return active;
+  };
+
+  const buildDeclarations = (): LanguageModelV4FunctionTool[] => {
+    const current = equipped.get();
+    const activeSpecs = specs.filter(spec => isCapabilityAvailable(current, spec.capabilityId));
+    return [
+      ...buildToolDeclarations(activeSpecs),
+      askUserDeclaration(),
+      resetEquippedToolsDeclaration(),
+      listEquippedToolsDeclaration(),
+      todoWriteDeclaration(),
+      todoReadDeclaration(),
+      ...(planPropose ? [planProposeDeclaration(), planResumeDeclaration()] : []),
+    ];
+  };
+
+  const knownToolNames = new Set<string>([
+    ...Object.keys(catalogTools),
+    ...Object.keys(metaTools),
+  ]);
+
   return {
     ...bundle,
     tools: {
-      ...bundle.tools,
-      [ASK_USER_TOOL_NAME]: askUser,
-      ...(planPropose ? { [PLAN_PROPOSE_TOOL_NAME]: planPropose } : {}),
-      ...(planResume ? { [PLAN_RESUME_TOOL_NAME]: planResume } : {}),
+      ...catalogTools,
+      ...metaTools,
     },
     specs,
     specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
-    declarations: [
-      ...buildToolDeclarations(specs),
-      askUserDeclaration(),
-      ...(planPropose ? [planProposeDeclaration(), planResumeDeclaration()] : []),
-    ],
+    declarations: buildDeclarations(),
+    equipped,
+    buildDeclarations,
+    buildTools,
+    isKnownTool: (toolName) => knownToolNames.has(toolName),
+    isToolEquipped: (toolName) => {
+      if (metaTools[toolName]) return true;
+      const capabilityId = capabilityByToolName.get(toolName);
+      if (capabilityId === undefined) return false;
+      return isCapabilityAvailable(equipped.get(), capabilityId);
+    },
   };
 }

@@ -283,7 +283,10 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       },
     },
   });
-  const { tools } = toolsBundle;
+  // The equipped set can change mid-turn, so the request-size estimate must
+  // track the CURRENT tool declarations, not a static list.
+  const currentToolNames = (): string[] =>
+    toolsBundle.buildDeclarations().map(declaration => declaration.name);
 
   // Phase 3: the middleware chain gates every tool call through the permission
   // engine (5-stage evaluation, bypass-immune self-checks, builtin DENY set)
@@ -374,6 +377,13 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     permissionMode: context.globalPermissionMode,
     webSearchEnabled: isWebSearchReady(context.webSearchConfig),
     userSkillsContext,
+    equippedGroups: toolsBundle.equipped.get().groups
+      .filter(group => group.enabled)
+      .map(group => ({
+        id: group.id,
+        label: group.label,
+        capabilityCount: group.capabilityIds.length,
+      })),
   }));
 
   if (!context.activeProvider) {
@@ -389,7 +399,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     permissionMode: context.permissionMode ?? context.globalPermissionMode,
     scopeType: context.scopeType,
     scopeLabel: context.scopeLabel,
-    toolNames: Object.keys(tools),
+    toolNames: currentToolNames(),
     selectedSkillSlugs: context.selectedUserSkillSlugs,
     systemPrompt,
     webSearchEnabled: isWebSearchReady(context.webSearchConfig),
@@ -494,7 +504,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     const outputReserveTokens = Math.min(maxOutputTokens, Math.ceil(contextWindow * 0.05));
     const getRequestReserveTokens = () => outputReserveTokens + estimateUnknownTokens({
       systemPrompt,
-      toolNames: Object.keys(tools),
+      toolNames: currentToolNames(),
       openAIChatAssistantFields: Array.from(openAIChatAssistantFieldsByMessage.values()),
     }, providerId);
 
@@ -578,7 +588,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
             messages,
             providerId,
             systemPrompt,
-            toolNames: Object.keys(tools),
+            toolNames: currentToolNames(),
           }),
         },
       } as AgentEvent);

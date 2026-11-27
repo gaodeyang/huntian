@@ -10,6 +10,7 @@ import type { AgentEvent } from '../../types';
 import type { AIPermissionMode, ChatMessage } from '../../../types';
 import type { CattyToolContext } from '../../cattyRuntimeContext';
 import type { ModelMessage } from 'ai';
+import { createEquippedToolsController } from './opsTools/toolGroups';
 
 // --- helpers ---------------------------------------------------------------
 
@@ -97,6 +98,11 @@ function makeBundle(
     specs,
     specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
     declarations: [],
+    equipped: createEquippedToolsController('chat-loop-test'),
+    buildTools: () => tools as unknown as PolicyOpsToolsBundle['tools'],
+    buildDeclarations: () => [],
+    isKnownTool: (toolName: string) => toolName in tools,
+    isToolEquipped: (toolName: string) => toolName in tools,
   };
 }
 

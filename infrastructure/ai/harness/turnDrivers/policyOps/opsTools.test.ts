@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildToolDeclarations, inputShapeToJsonSchema } from './opsTools';
+import { buildToolDeclarations, createPolicyOpsToolsBundle, inputShapeToJsonSchema } from './opsTools';
 import { buildHuntianSystemPrompt } from './promptBuilder';
 import type { PolicyOpsToolSpec } from './opsTools';
 import type { TerminalSessionInfo } from '../types';
+import type { HuntianBridge } from '../../../cattyAgent/executor';
+import type { ExecutorContext } from '../../../cattyAgent/executor';
+import { applyResetEquippedTools, createEquippedToolsController } from './opsTools/toolGroups';
+import { LIST_EQUIPPED_TOOLS_NAME, RESET_EQUIPPED_TOOLS_NAME } from './opsTools/metaTools';
+import { TODO_READ_TOOL_NAME, TODO_WRITE_TOOL_NAME } from './opsTools/todoTools';
 
 test('inputShapeToJsonSchema maps the closed catalog shape domain', () => {
   const schema = inputShapeToJsonSchema({
@@ -111,4 +116,60 @@ test('system prompt renders permission-mode rules and empty-session guidance', (
   const confirm = buildHuntianSystemPrompt({ scopeType: 'global', hosts, permissionMode: 'confirm' });
   assert.ok(confirm.includes('**confirm** mode'));
   assert.ok(confirm.includes('approval system handles it'));
+});
+
+// --- the equipped set drives the provider declarations (spec.md §6) -------------
+
+function buildBundle() {
+  const equipped = createEquippedToolsController('chat-equipped');
+  const bundle = createPolicyOpsToolsBundle({
+    bridge: {} as HuntianBridge,
+    getExecutorContext: (() => ({ sessions: [] })) as unknown as () => ExecutorContext,
+    permissionMode: 'confirm',
+    chatSessionId: 'chat-equipped',
+    equipped,
+    todoPersistence: {
+      read: async () => undefined,
+      write: async () => undefined,
+    },
+  });
+  return { bundle, equipped };
+}
+
+test('the provider-level declaration tracks the equipped set', () => {
+  const { bundle, equipped } = buildBundle();
+  const names = () => bundle.buildDeclarations().map(declaration => declaration.name);
+
+  assert.ok(names().includes('terminal_execute'));
+  assert.ok(names().includes('sftp_list'));
+  // The harness protocol tools are never governed by a group.
+  assert.ok(names().includes('ask_user'));
+  assert.ok(names().includes(RESET_EQUIPPED_TOOLS_NAME));
+  assert.ok(names().includes(LIST_EQUIPPED_TOOLS_NAME));
+  assert.ok(names().includes(TODO_WRITE_TOOL_NAME));
+  assert.ok(names().includes(TODO_READ_TOOL_NAME));
+
+  equipped.set(applyResetEquippedTools(equipped.get(), ['terminal']).equipped);
+
+  assert.ok(names().includes('terminal_execute'));
+  assert.ok(!names().includes('sftp_list'));
+  assert.ok(!names().includes('url_fetch'));
+  // The protocol tools survive a reset.
+  assert.ok(names().includes('ask_user'));
+  assert.ok(names().includes(RESET_EQUIPPED_TOOLS_NAME));
+});
+
+test('the executable tool map follows the equipped set', () => {
+  const { bundle, equipped } = buildBundle();
+  assert.ok(bundle.buildTools().terminal_execute);
+  assert.ok(bundle.buildTools().sftp_list);
+
+  equipped.set(applyResetEquippedTools(equipped.get(), ['terminal']).equipped);
+
+  assert.ok(bundle.buildTools().terminal_execute);
+  assert.equal(bundle.buildTools().sftp_list, undefined);
+  assert.equal(bundle.isToolEquipped('sftp_list'), false);
+  assert.equal(bundle.isKnownTool('sftp_list'), true);
+  assert.equal(bundle.isKnownTool('not_a_tool'), false);
+  assert.equal(bundle.isToolEquipped('ask_user'), true);
 });
