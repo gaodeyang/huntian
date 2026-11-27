@@ -331,6 +331,14 @@ export const zhCNAiMessages: Messages = {
   'ai.plan.submit': '提交决定',
   'ai.plan.summaryCounts': '已批准 {approved}，已拒绝 {rejected}，已编辑 {edited}，待定 {pending}',
 
+  // AI plan resume banner (spec.md §3.1 — nothing auto-runs at boot)
+  'ai.plan.resumeTitle': '计划已中断',
+  'ai.plan.resumeBody': '“{goal}”在完成前停止了。恢复会重新准备未完成的步骤——每一步都需要你再次批准，已完成的步骤不会重复执行。',
+  'ai.plan.resumeButton': '恢复',
+  'ai.plan.resumePrompt': '恢复被中断的计划。',
+  'ai.plan.readOnlyTitle': '计划正在另一个窗口中执行',
+  'ai.plan.readOnlyBody': '该计划正由其他窗口驱动，在此处为只读。',
+
   // AI OpenCode
   'ai.opencode.title': 'OpenCode',
   'ai.opencode.description': '通过官方 SDK 接入 OpenCode。先在 OpenCode 里配置 provider 和密钥，检测到后即可作为外部编程 Agent 使用。',

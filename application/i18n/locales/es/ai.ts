@@ -331,6 +331,14 @@ export const esAiMessages: Messages = {
   'ai.plan.submit': 'Enviar decisiones',
   'ai.plan.summaryCounts': '{approved} aprobados, {rejected} rechazados, {edited} editados, {pending} sin decidir',
 
+  // AI plan resume banner (spec.md §3.1 — nothing auto-runs at boot)
+  'ai.plan.resumeTitle': 'Plan interrumpido',
+  'ai.plan.resumeBody': '"{goal}" se detuvo antes de terminar. Reanudar reactiva los pasos pendientes: cada uno necesita tu aprobación de nuevo y los pasos completados nunca se repiten.',
+  'ai.plan.resumeButton': 'Reanudar',
+  'ai.plan.resumePrompt': 'Reanuda el plan interrumpido.',
+  'ai.plan.readOnlyTitle': 'Plan en ejecución en otra ventana',
+  'ai.plan.readOnlyBody': 'Este plan se controla desde otra ventana y aquí es de solo lectura.',
+
   // AI OpenCode
   'ai.opencode.title': 'OpenCode',
   'ai.opencode.description': 'Usa OpenCode mediante el SDK oficial. Configura proveedores y claves en OpenCode y luego selecciónalo como agente de codificación externo.',

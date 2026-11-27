@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { derivePlanBannerState } from './usePlanResumeBanner';
+import { INTERRUPTED_REASON } from '../../infrastructure/ai/harness/orchestration/planReconcile';
+import type { OpsPlan, PlanStep } from '../../infrastructure/ai/harness/policy/planStore';
+import type { PlanReconcileReport } from '../../infrastructure/ai/harness/orchestration/planReconcile';
+
+function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
+  return {
+    id,
+    title: `Step ${id}`,
+    hosts: ['10.0.0.1'],
+    status: 'approved',
+    dependsOn: [],
+    ...overrides,
+  };
+}
+
+function plan(steps: PlanStep[], overrides: Partial<OpsPlan> = {}): OpsPlan {
+  return {
+    id: 'plan-1',
+    chatSessionId: 'chat-1',
+    goal: 'Rolling restart',
+    steps,
+    status: 'executing',
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  };
+}
+
+function report(overrides: Partial<PlanReconcileReport> = {}): PlanReconcileReport {
+  return {
+    chatSessionId: 'chat-1',
+    planId: 'plan-1',
+    goal: 'Rolling restart',
+    liveOwner: false,
+    interrupted: [],
+    resumable: true,
+    ...overrides,
+  };
+}
+
+test('no plan, no ownership, no report renders nothing', () => {
+  assert.equal(derivePlanBannerState({}), null);
+});
+
+test('a non-executing plan renders nothing', () => {
+  const awaiting = plan([step('s1')], { status: 'awaiting_approval' });
+  assert.equal(derivePlanBannerState({ plan: awaiting }), null);
+});
+
+test('a plan with a step in flight renders nothing', () => {
+  const running = plan([step('s1', { status: 'running' })]);
+  assert.equal(derivePlanBannerState({ plan: running }), null);
+});
+
+test('a fully finished plan renders nothing', () => {
+  const done = plan([step('s1', { status: 'done' }), step('s2', { status: 'rejected' })]);
+  assert.equal(derivePlanBannerState({ plan: done }), null);
+});
+
+test('an interrupted plan offers resume and lists the interrupted steps', () => {
+  const interrupted = plan([
+    step('s1', { status: 'done' }),
+    step('s2', { status: 'failed', statusReason: `nginx crashed ${INTERRUPTED_REASON}` }),
+    step('s3', { status: 'approved', dependsOn: ['s2'] }),
+  ]);
+  const banner = derivePlanBannerState({ plan: interrupted });
+  assert.equal(banner?.kind, 'resume');
+  assert.equal(banner?.planId, 'plan-1');
+  assert.equal(banner?.goal, 'Rolling restart');
+  // Only the reconcile-marked step counts as interrupted; s3 is merely unfinished.
+  assert.deepEqual(banner?.interrupted, ['s2']);
+});
+
+test('a paused plan without interrupted steps still offers resume (empty interrupted list)', () => {
+  const paused = plan([
+    step('s1', { status: 'done' }),
+    step('s2', { status: 'failed', statusReason: 'command not found' }),
+  ]);
+  const banner = derivePlanBannerState({ plan: paused });
+  assert.equal(banner?.kind, 'resume');
+  assert.deepEqual(banner?.interrupted, []);
+});
+
+test('a read-only ownership claim renders the read-only banner', () => {
+  const executing = plan([step('s1', { status: 'running' })]);
+  const banner = derivePlanBannerState({
+    plan: executing,
+    ownership: { state: 'read-only', ownerWindowId: 42 },
+  });
+  assert.equal(banner?.kind, 'read-only');
+  assert.equal(banner?.ownerWindowId, 42);
+  assert.deepEqual(banner?.interrupted, []);
+});
+
+test('a live-owner boot report wins over everything, even a resumable plan', () => {
+  const resumable = plan([step('s1', { status: 'failed', statusReason: INTERRUPTED_REASON })]);
+  const banner = derivePlanBannerState({
+    plan: resumable,
+    ownership: { state: 'read-only', ownerWindowId: 7 },
+    reconcileReport: report({ liveOwner: true, ownerWindowId: 99 }),
+  });
+  assert.equal(banner?.kind, 'read-only');
+  // The boot report's owner id, not the ownership map's.
+  assert.equal(banner?.ownerWindowId, 99);
+});
+
+test('a live-owner report renders read-only even when the plan was never loaded', () => {
+  const banner = derivePlanBannerState({
+    reconcileReport: report({ liveOwner: true, ownerWindowId: 5 }),
+  });
+  assert.equal(banner?.kind, 'read-only');
+  assert.equal(banner?.ownerWindowId, 5);
+  assert.equal(banner?.goal, 'Rolling restart');
+});
+
+test('a non-live boot report does not by itself render a banner', () => {
+  // The resumable plan drives the resume banner; the report is informational.
+  const banner = derivePlanBannerState({ reconcileReport: report({ liveOwner: false }) });
+  assert.equal(banner, null);
+});
+
+test('owner-side execution (this window driving) renders nothing', () => {
+  const executing = plan([step('s1', { status: 'running' })]);
+  const banner = derivePlanBannerState({
+    plan: executing,
+    ownership: { state: 'owner' },
+  });
+  assert.equal(banner, null);
+});

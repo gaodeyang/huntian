@@ -303,6 +303,14 @@ export const ruAiMessages: Messages = {
   'ai.plan.submit': 'Отправить решения',
   'ai.plan.summaryCounts': 'утверждено: {approved}, отклонено: {rejected}, изменено: {edited}, в ожидании: {pending}',
 
+  // AI plan resume banner (spec.md §3.1 — nothing auto-runs at boot)
+  'ai.plan.resumeTitle': 'План прерван',
+  'ai.plan.resumeBody': '«{goal}» остановился до завершения. Возобновление перезапускает незавершённые шаги — каждый снова требует вашего утверждения, а выполненные шаги никогда не повторяются.',
+  'ai.plan.resumeButton': 'Возобновить',
+  'ai.plan.resumePrompt': 'Возобнови прерванный план.',
+  'ai.plan.readOnlyTitle': 'План выполняется в другом окне',
+  'ai.plan.readOnlyBody': 'Этот план управляется из другого окна и доступен здесь только для чтения.',
+
   // AI Grok Build (in-app managed agent — distinct from External MCP client install)
   'ai.grok.title': 'Grok Build',
   'ai.grok.description': 'Агент программирования Grok Build от xAI (CLI). Установите Grok CLI, выполните `grok login` или задайте XAI_API_KEY, затем выберите его как внешнего агента.',

@@ -11,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import AgentSelector from './ai/AgentSelector';
 import ChatInput from './ai/ChatInput';
 import ChatMessageList from './ai/ChatMessageList';
+import { PlanResumeBanner } from './ai/PlanResumeBanner';
 import ConversationExport from './ai/ConversationExport';
 import { SessionHistoryDrawer, formatRelativeTime } from './AIChatSessionHistoryDrawer';
 import { cn } from '../lib/utils';
@@ -124,6 +125,9 @@ interface AIChatPanelContentProps {
   onOpenVaultNote?: (noteId: string) => void;
   onOpenVaultHost?: (hostId: string) => void;
   onOpenVaultSection?: (section: 'notes' | 'hosts') => void;
+  /** Resume / read-only banner for interrupted huntian plans (spec.md §3.1). */
+  planBanner?: import('../application/state/usePlanResumeBanner').PlanBannerState | null;
+  onResumePlan?: () => void;
   /** Hidden retained panels keep the composer warm without the message tree. */
   parked?: boolean;
   /** Disable header transitions while send preflight is in flight. */
@@ -210,6 +214,8 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   onOpenVaultNote,
   onOpenVaultHost,
   onOpenVaultSection,
+  planBanner = null,
+  onResumePlan,
   parked = false,
   sending = false,
 }) => {
@@ -396,6 +402,13 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
           {!hideInput && (
             <React.Profiler {...getAIPanelProfilerProps('AIChatPanel.Input')}>
               <div>
+                {planBanner ? (
+                  <PlanResumeBanner
+                    state={planBanner}
+                    onResume={onResumePlan}
+                    disabled={sending || isStreaming}
+                  />
+                ) : null}
                 {panelCommandNote ? (
                   <div role="status" className="mx-3 mb-1.5 rounded-md border border-border/50 bg-muted/30 px-2.5 py-1.5 text-[11px] leading-4 text-muted-foreground">
                     <span className="block max-h-48 overflow-y-auto whitespace-pre-wrap break-words">{panelCommandNote}</span>

@@ -75,6 +75,7 @@ import { registerGrantPersister } from '../infrastructure/ai/shared/approvalGate
 import { stopAgentTurn } from '../infrastructure/ai/harness/agentStop';
 import { getAgentRuntime } from '../infrastructure/ai/harness/globalAgentRuntime';
 import { useAIPermissionGrantsState } from '../application/state/useAIPermissionGrantsState';
+import { usePlanResumeBanner } from '../application/state/usePlanResumeBanner';
 import { useConversationExport } from './ai/hooks/useConversationExport';
 import { useAgentContextUsage } from '../application/state/useAgentCompactionUi';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types';
@@ -496,6 +497,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   }
   const activeSessionRef = useRef(activeSession);
   activeSessionRef.current = activeSession;
+
+  // Resume / read-only banner for the active huntian plan (spec.md §3.1).
+  const planBanner = usePlanResumeBanner(activeSessionId, currentAgentId === 'huntian');
 
   /** Rename a chat (slash command + history drawer affordance). Panel action: nothing is sent to the agent. */
   const handleRenameSession = useCallback((sessionId: string, rawTitle: string) => {
@@ -1936,6 +1940,103 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     webSearchConfig,
   ]);
 
+  // Resume affordance for an interrupted plan (spec.md §3.1). Nothing runs
+  // here: a canned user message asks the model to call `plan_resume`, which
+  // re-arms every unfinished step through a fresh approval cycle.
+  const handleResumePlan = useCallback(async () => {
+    const session = activeSessionRef.current;
+    if (
+      currentAgentId !== 'huntian'
+      || !session
+      || isStreaming
+      || isAIChatSessionStreaming(session.id)
+      || !effectiveActiveProvider
+      || !effectiveActiveModelId.trim()
+    ) {
+      return;
+    }
+
+    if (!tryBeginSendForKey(session.id)) return;
+
+    const prompt = t('ai.plan.resumePrompt');
+    const controller = new AbortController();
+    abortControllersRef.current.set(session.id, controller);
+    setStreamingForScope(session.id, true);
+
+    const assistantMsgId = generateId();
+    addMessageToSession(session.id, {
+      id: generateId(), role: 'user', content: prompt, timestamp: Date.now(),
+    });
+    addMessageToSession(session.id, {
+      id: assistantMsgId, role: 'assistant', content: '', timestamp: Date.now(),
+      model: effectiveActiveModelId || effectiveActiveProvider.defaultModel || '',
+      providerId: effectiveActiveProvider.providerId,
+    });
+
+    try {
+      await sendToHuntianAgent(
+        session.id,
+        scopeKey,
+        prompt,
+        controller,
+        session,
+        assistantMsgId,
+        {
+          activeProvider: effectiveActiveProvider,
+          activeModelId: effectiveActiveModelId,
+          reasoningEffort: selectedCattyThinking,
+          scopeType,
+          scopeTargetId,
+          scopeLabel,
+          globalPermissionMode,
+          commandBlocklist,
+          commandTimeout,
+          responseIdleTimeout,
+          terminalSessions,
+          webSearchConfig,
+          getExecutorContext: () => buildExecutorContextForScope({
+            type: scopeType,
+            targetId: scopeTargetId,
+            label: scopeLabel,
+          }),
+          autoTitleSession: () => {},
+          selectedUserSkillSlugs: [],
+        },
+      );
+    } catch (err) {
+      reportStreamError(session.id, controller.signal, err);
+    } finally {
+      setStreamingForScope(session.id, false);
+      if (abortControllersRef.current.get(session.id) === controller) {
+        abortControllersRef.current.delete(session.id);
+      }
+      endSendForKey(session.id);
+    }
+  }, [
+    abortControllersRef,
+    addMessageToSession,
+    buildExecutorContextForScope,
+    commandBlocklist,
+    commandTimeout,
+    currentAgentId,
+    effectiveActiveModelId,
+    effectiveActiveProvider,
+    globalPermissionMode,
+    isStreaming,
+    reportStreamError,
+    responseIdleTimeout,
+    scopeKey,
+    scopeLabel,
+    scopeTargetId,
+    scopeType,
+    selectedCattyThinking,
+    sendToHuntianAgent,
+    setStreamingForScope,
+    t,
+    terminalSessions,
+    webSearchConfig,
+  ]);
+
   const handleSteer = useCallback(async () => {
     const sessionId = activeSessionRef.current?.id;
     const draft = currentDraftRef.current;
@@ -2194,6 +2295,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         setInputValue={setInputValue}
         handleSend={handleSend}
         handleCompact={handleCompact}
+        planBanner={planBanner}
+        onResumePlan={handleResumePlan}
         onRenameSession={handleRenameSession}
         onRenameActiveChat={handleRenameSlashCommand}
         onListChats={handleListChats}

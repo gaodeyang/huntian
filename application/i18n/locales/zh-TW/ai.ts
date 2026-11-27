@@ -322,6 +322,14 @@ export const zhTWAiMessages: Messages = {
   'ai.plan.submit': '提交決定',
   'ai.plan.summaryCounts': '已批准 {approved}，已拒絕 {rejected}，已編輯 {edited}，待定 {pending}',
 
+  // AI plan resume banner (spec.md §3.1 — nothing auto-runs at boot)
+  'ai.plan.resumeTitle': '計畫已中斷',
+  'ai.plan.resumeBody': '「{goal}」在完成前停止了。恢復會重新準備未完成的步驟——每一步都需要你再次核准，已完成的步驟不會重複執行。',
+  'ai.plan.resumeButton': '恢復',
+  'ai.plan.resumePrompt': '恢復被中斷的計畫。',
+  'ai.plan.readOnlyTitle': '計畫正在另一個視窗中執行',
+  'ai.plan.readOnlyBody': '該計畫正由其他視窗驅動，在此處為唯讀。',
+
   // AI OpenCode
   'ai.opencode.title': 'OpenCode',
   'ai.opencode.description': '透過官方 SDK 介接 OpenCode。先在 OpenCode 裡設定 provider 和金鑰，偵測到後即可作為外部程式設計 Agent 使用。',

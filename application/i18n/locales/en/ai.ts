@@ -331,6 +331,14 @@ export const enAiMessages: Messages = {
   'ai.plan.submit': 'Submit decisions',
   'ai.plan.summaryCounts': '{approved} approved, {rejected} rejected, {edited} edited, {pending} undecided',
 
+  // AI plan resume banner (spec.md §3.1 — nothing auto-runs at boot)
+  'ai.plan.resumeTitle': 'Interrupted plan',
+  'ai.plan.resumeBody': '"{goal}" stopped before finishing. Resume re-arms the unfinished steps — each one needs your approval again, and completed steps are never repeated.',
+  'ai.plan.resumeButton': 'Resume',
+  'ai.plan.resumePrompt': 'Resume the interrupted plan.',
+  'ai.plan.readOnlyTitle': 'Plan running in another window',
+  'ai.plan.readOnlyBody': 'This plan is being driven elsewhere and is read-only here.',
+
   // AI OpenCode
   'ai.opencode.title': 'OpenCode',
   'ai.opencode.description': 'Uses OpenCode via the official SDK. Configure providers and keys in OpenCode, then select it as an external coding agent.',
