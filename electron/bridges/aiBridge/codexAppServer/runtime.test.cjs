@@ -361,7 +361,7 @@ test("failed user answer transformation sends no raw reply and leaves interactio
   runtime.close();
 });
 
-test("cancelInteractionTimeout re-arms the absolute approval deadline (Catty/MCP style)", async () => {
+test("cancelInteractionTimeout re-arms the absolute approval deadline (agent/MCP style)", async () => {
   let connection;
   let interaction;
   const realNow = Date.now;

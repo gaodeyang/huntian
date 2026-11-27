@@ -1,5 +1,5 @@
 /* eslint-disable no-undef */
-// Module-level require on purpose: code inside registerCattyExecHandlers
+// Module-level require on purpose: code inside registerAgentExecHandlers
 // runs under `with (ctx)` where bare `require` resolves to ctx.require
 // (based in electron/bridges/). Requiring here keeps the path unambiguous.
 const { emitTerminalSessionData } = require("../emitTerminalSessionData.cjs");
@@ -8,7 +8,7 @@ const { clearSessionFlowState } = require("../terminalFlowAck.cjs");
 const { remoteDisallowsExecChannelProbe, sessionDisallowsExtraSshChannel, ensureSessionShellKindForExec } = require("../ai/sessionShellKind.cjs");
 const defaultAiPrivacyService = require("../../shared/aiPrivacyService.cjs");
 
-function assertCattyPrivacySession(privacyService, chatSessionId) {
+function assertAgentPrivacySession(privacyService, chatSessionId) {
   if (chatSessionId) {
     // Unlike checkSession/redact, restore cannot create an unpinned session.
     privacyService.restore(chatSessionId, []);
@@ -27,7 +27,7 @@ function isNetworkDeviceLike(meta) {
   return (meta?.deviceType === "network" && isSshOrSerial) || protocol === "serial";
 }
 
-async function proxyCattyExecToWorker({
+async function proxyAgentExecToWorker({
   event,
   terminalWorkerManager,
   mcpServerBridge,
@@ -84,7 +84,7 @@ async function proxyCattyExecToWorker({
   }
 }
 
-function registerCattyExecHandlers(ctx) {
+function registerAgentExecHandlers(ctx) {
   const privacyService = ctx.aiPrivacyService || defaultAiPrivacyService;
   with (ctx) {
   ipcMain.handle("huntian:ai:exec", async (event, { sessionId, command, chatSessionId, delegationTag }) => {
@@ -97,7 +97,7 @@ function registerCattyExecHandlers(ctx) {
         return await mcpServerBridge.dispatchBuiltinRpc("huntian/exec", { sessionId, command, chatSessionId }, {
           trustedAgentSenderId: event.sender.id,
           trustedAgentTurnTag: delegationTag,
-          beforeExecute: () => assertCattyPrivacySession(privacyService, chatSessionId),
+          beforeExecute: () => assertAgentPrivacySession(privacyService, chatSessionId),
         });
       } catch { return { ok: false, error: "Delegated Agent execution unavailable" }; }
     }
@@ -105,7 +105,7 @@ function registerCattyExecHandlers(ctx) {
     if (mcpServerBridge.getPermissionMode() === "observer") {
       return { ok: false, error: "Execution blocked: permission mode is 'observer'" };
     }
-    const beforeExecute = () => assertCattyPrivacySession(privacyService, chatSessionId);
+    const beforeExecute = () => assertAgentPrivacySession(privacyService, chatSessionId);
     try {
       beforeExecute();
     } catch (err) {
@@ -113,7 +113,7 @@ function registerCattyExecHandlers(ctx) {
     }
     const session = sessions?.get(sessionId);
     if (!session) {
-      return proxyCattyExecToWorker({
+      return proxyAgentExecToWorker({
         event,
         terminalWorkerManager,
         mcpServerBridge,
@@ -236,7 +236,7 @@ function registerCattyExecHandlers(ctx) {
                 syntheticEcho: true,
               });
             },
-            // Catty Agent has no terminal_start fallback for long-running
+            // The huntian agent has no terminal_start fallback for long-running
             // commands, so do NOT enforce a hard wall-clock timeout here.
             // The inactivity timeout still applies, so genuinely hung
             // processes are still terminated.
@@ -301,8 +301,8 @@ function registerCattyExecHandlers(ctx) {
     }
   });
 
-  // Cancel in-flight Catty Agent command executions for a chat session
-  ipcMain.handle("huntian:ai:catty:cancel", async (event, { chatSessionId, delegationTag }) => {
+  // Cancel in-flight huntian agent command executions for a chat session
+  ipcMain.handle("huntian:ai:agent:cancel", async (event, { chatSessionId, delegationTag }) => {
     if (!validateSender(event)) {
       return { ok: false, error: "Unauthorized IPC sender" };
     }
@@ -316,7 +316,7 @@ function registerCattyExecHandlers(ctx) {
       mcpServerBridge.cancelWorkerBackgroundJobsForSession(chatSessionId);
     } else {
       try {
-        terminalWorkerManager?.send?.("huntian:ai:catty:cancel", { chatSessionId }, {
+        terminalWorkerManager?.send?.("huntian:ai:agent:cancel", { chatSessionId }, {
           webContentsId: event?.sender?.id,
         });
       } catch {
@@ -348,7 +348,7 @@ function registerCattyExecHandlers(ctx) {
     if (!rpcMethod || typeof rpcMethod !== "string") {
       return { ok: false, error: "rpcMethod is required" };
     }
-    const beforeExecute = () => assertCattyPrivacySession(privacyService, chatSessionId);
+    const beforeExecute = () => assertAgentPrivacySession(privacyService, chatSessionId);
     try {
       beforeExecute();
       return await mcpServerBridge.dispatchBuiltinRpc(rpcMethod, {
@@ -362,4 +362,4 @@ function registerCattyExecHandlers(ctx) {
   }
 }
 
-module.exports = { registerCattyExecHandlers };
+module.exports = { registerAgentExecHandlers };

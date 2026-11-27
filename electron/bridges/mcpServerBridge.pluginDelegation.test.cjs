@@ -104,7 +104,7 @@ for (const sessions of [null, new Map()]) test(`delegated empty environment omit
   assert.equal(Object.hasOwn(value, "tools"), false); assert.deepEqual(value.hosts, []);
 });
 
-test("MCP bridge retains existing CJS namespace exports for actual Catty harness consumers", async () => {
+test("MCP bridge retains existing CJS namespace exports for actual agent harness consumers", async () => {
   const namespace = await import("./mcpServerBridge.cjs");
   for (const name of ["init", "cleanup", "dispatchBuiltinRpc", "registerPluginAgentDelegation"]) assert.equal(typeof namespace[name], "function", name);
 });

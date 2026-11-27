@@ -15,7 +15,7 @@ describe('stopAgentTurn', () => {
       chatSessionId: sessionId,
       abortController: controller,
       bridge: {
-        aiCattyCancelExec: async (id) => { calls.push(`catty:${id}`); },
+        aiAgentCancelExec: async (id) => { calls.push(`agent:${id}`); },
         aiSdkAgentCancel: async (_req, id) => { calls.push(`sdk:${id}`); return { ok: true }; },
         aiSetChatSessionCancelled: async (id, cancelled) => {
           calls.push(`cancelled:${id}:${cancelled}`);
@@ -28,7 +28,7 @@ describe('stopAgentTurn', () => {
 
     assert.equal(controller.signal.aborted, true);
     assert.deepEqual(calls, [
-      `catty:${sessionId}`,
+      `agent:${sessionId}`,
       `sdk:${sessionId}`,
       `cancelled:${sessionId}:true`,
     ]);

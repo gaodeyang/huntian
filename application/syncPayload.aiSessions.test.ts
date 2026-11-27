@@ -194,7 +194,7 @@ test('replacement stops active turns and waits for finalizers before persisting 
       hook!.abortControllersRef.current.set('chat', controller);
       await act(async () => { hook!.setStreamingForScope('chat', true); });
       Object.assign(window, { huntian: {
-        aiCattyCancelExec: async () => { order.push('cancel'); },
+        aiAgentCancelExec: async () => { order.push('cancel'); },
         aiSdkAgentCancel: async () => ({ ok: true }),
         aiSdkAgentCleanup: async () => { order.push('cleanup'); return { ok: true }; },
       } });
@@ -247,7 +247,7 @@ test('cloud sync preserves an active trimmed conversation and its native thread'
   hook!.abortControllersRef.current.set('chat', controller);
   await act(async () => { hook!.setStreamingForScope('chat', true); });
   Object.assign(window, { huntian: {
-    aiCattyCancelExec: async () => { calls.push('cancel'); },
+    aiAgentCancelExec: async () => { calls.push('cancel'); },
     aiSdkAgentCancel: async () => { calls.push('sdk-cancel'); return { ok: true }; },
     aiSdkAgentCleanup: async () => { calls.push('cleanup'); return { ok: true }; },
   } });

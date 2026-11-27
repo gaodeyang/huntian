@@ -749,7 +749,7 @@ class CodexAppServerRuntime {
       ? Number(params.autoResolutionMs)
       : INTERACTION_TIMEOUT_MS;
     // Hard ceiling from creation — review can cancel the idle timer but must
-    // re-arm the absolute remainder (Catty/MCP pattern; never unbounded).
+    // re-arm the absolute remainder (agent/MCP pattern; never unbounded).
     const absoluteExpiresAt = Date.now() + timeoutMs;
     const armTimer = (ms) => {
       const pending = this.pendingInteractions.get(interactionId);
@@ -881,7 +881,7 @@ class CodexAppServerRuntime {
   /**
    * Drop the idle auto-reject timer after the user starts reviewing an approval card.
    * Re-arms the absolute creation deadline so a late approve cannot outlive the
-   * original timeout window (matches Catty/MCP approval cancel semantics).
+   * original timeout window (matches agent/MCP approval cancel semantics).
    */
   cancelInteractionTimeout(interactionId, sender) {
     const pending = this.pendingInteractions.get(interactionId);

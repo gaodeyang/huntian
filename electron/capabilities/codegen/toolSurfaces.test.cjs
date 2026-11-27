@@ -7,9 +7,10 @@ const { ALL_CAPABILITIES } = require("../catalog/index.cjs");
 const { TOOL_INPUT_FIELDS } = require("../schemas/toolInputs.cjs");
 const {
   listMcpTools,
-  listCattyToolSpecs,
-  CATTY_CAPABILITY_DENYLIST,
-  isCattyEligible,
+  listAgentToolSpecs,
+  listSidebarToolSpecs,
+  SIDEBAR_CAPABILITY_DENYLIST,
+  isSidebarEligible,
 } = require("./toolSurfaces.cjs");
 const { registerMcpTools, buildZodShapeObject, isEmptyMcpInputShape } = require("./mcpToolRegistry.cjs");
 
@@ -17,8 +18,8 @@ function mcpToolHandler(schemaOrHandler, maybeHandler) {
   return typeof schemaOrHandler === "function" ? schemaOrHandler : maybeHandler;
 }
 
-test("listCattyToolSpecs includes terminal long-running tools", () => {
-  const specs = listCattyToolSpecs();
+test("listSidebarToolSpecs includes terminal long-running tools", () => {
+  const specs = listSidebarToolSpecs();
   const names = specs.map((spec) => spec.toolName);
   assert.ok(names.includes("terminal_execute"));
   assert.ok(names.includes("terminal_start"));
@@ -26,8 +27,8 @@ test("listCattyToolSpecs includes terminal long-running tools", () => {
   assert.ok(names.includes("terminal_stop"));
 });
 
-test("listCattyToolSpecs includes SFTP write tools and attachments", () => {
-  const capabilityIds = listCattyToolSpecs().map((spec) => spec.capabilityId);
+test("listSidebarToolSpecs includes SFTP write tools and attachments", () => {
+  const capabilityIds = listSidebarToolSpecs().map((spec) => spec.capabilityId);
   assert.ok(capabilityIds.includes("attachment.list"));
   assert.ok(capabilityIds.includes("attachment.read"));
   assert.ok(capabilityIds.includes("sftp.write"));
@@ -39,11 +40,11 @@ test("listCattyToolSpecs includes SFTP write tools and attachments", () => {
   assert.ok(!capabilityIds.includes("session.cancel"));
 });
 
-test("listCattyToolSpecs includes vault host tools and SFTP transfer", () => {
-  const capabilityIds = listCattyToolSpecs().map((spec) => spec.capabilityId);
+test("listSidebarToolSpecs includes vault host tools and SFTP transfer", () => {
+  const capabilityIds = listSidebarToolSpecs().map((spec) => spec.capabilityId);
   assert.ok(capabilityIds.includes("vault.host.get"));
   assert.ok(capabilityIds.includes("vault.host.list"));
-  // Sidebar Catty must not open hosts; that expands scope mid-turn.
+  // The sidebar agent must not open hosts; that expands scope mid-turn.
   assert.ok(!capabilityIds.includes("vault.host.open"));
   assert.ok(capabilityIds.includes("vault.hosts.create"));
   assert.ok(capabilityIds.includes("vault.host.update"));
@@ -55,7 +56,7 @@ test("listCattyToolSpecs includes vault host tools and SFTP transfer", () => {
   assert.ok(capabilityIds.includes("sftp.upload"));
 });
 
-test("host_open stays on MCP and global agent, not sidebar Catty", () => {
+test("host_open stays on MCP and global agent, not the sidebar agent", () => {
   const { AGENT_KINDS, listAgentToolSpecs } = require("./toolSurfaces.cjs");
   const sidebarIds = listAgentToolSpecs(AGENT_KINDS.SIDEBAR).map((spec) => spec.capabilityId);
   const globalIds = listAgentToolSpecs(AGENT_KINDS.GLOBAL).map((spec) => spec.capabilityId);
@@ -112,20 +113,20 @@ test("session_close is exposed to agents and external MCP clients", () => {
   assert.equal(mcpTool.capabilityId, "session.close");
   assert.equal(mcpTool.publicRpcMethod, "public/session/close");
 
-  const cattyTool = listCattyToolSpecs().find((tool) => tool.toolName === "session_close");
-  assert.ok(cattyTool);
-  assert.equal(cattyTool.rpcMethod, "session/close");
+  const sidebarTool = listSidebarToolSpecs().find((tool) => tool.toolName === "session_close");
+  assert.ok(sidebarTool);
+  assert.equal(sidebarTool.rpcMethod, "session/close");
 });
 
 test('session reconnect is exposed to both agents without cleanup permission bypasses', () => {
-  const spec = listCattyToolSpecs().find(tool => tool.toolName === 'session_reconnect');
+  const spec = listSidebarToolSpecs().find(tool => tool.toolName === 'session_reconnect');
   assert.equal(spec?.rpcMethod, 'session/reconnect');
   const mcp = listMcpTools().find(tool => tool.mcpTool === 'session_reconnect');
   assert.equal(mcp?.publicRpcMethod, 'public/session/reconnect');
   assert.equal(mcp?.policy.bypassesApproval, false);
   assert.equal(mcp?.policy.bypassesObserverBlock, false);
   assert.equal(mcp?.policy.bypassesChatCancel, false);
-  const recover = listCattyToolSpecs().find(tool => tool.toolName === 'session_recover');
+  const recover = listSidebarToolSpecs().find(tool => tool.toolName === 'session_recover');
   assert.equal(recover?.rpcMethod, 'session/recover');
   const recoverMcp = listMcpTools().find(tool => tool.mcpTool === 'session_recover');
   assert.equal(recoverMcp?.policy.bypassesApproval, false);
@@ -137,7 +138,7 @@ test("host_open tells agents to close sessions after use", () => {
 });
 
 test("vault host import tool description routes unknown attached host text to host creation", () => {
-  const importSpec = listCattyToolSpecs().find((spec) => spec.capabilityId === "vault.host.import");
+  const importSpec = listSidebarToolSpecs().find((spec) => spec.capabilityId === "vault.host.import");
   assert.ok(importSpec);
   assert.match(importSpec.description, /known export formats/i);
   assert.match(importSpec.description, /FinalShell/);
@@ -146,16 +147,16 @@ test("vault host import tool description routes unknown attached host text to ho
   assert.match(importSpec.description, /vault_hosts_create/i);
 });
 
-test("listCattyToolSpecs binds vault note tools to global RPC methods", () => {
-  const specs = listCattyToolSpecs();
+test("listSidebarToolSpecs binds vault note tools to global RPC methods", () => {
+  const specs = listSidebarToolSpecs();
   const noteCreate = specs.find((spec) => spec.capabilityId === "vault.note.create");
   assert.equal(noteCreate?.rpcMethod, "vault/notes/create");
   const noteList = specs.find((spec) => spec.capabilityId === "vault.note.list");
   assert.equal(noteList?.rpcMethod, "vault/notes/list");
 });
 
-test("listCattyToolSpecs binds vault and portforward tools to global RPC methods", () => {
-  const specs = listCattyToolSpecs();
+test("listSidebarToolSpecs binds vault and portforward tools to global RPC methods", () => {
+  const specs = listSidebarToolSpecs();
   const hostNotesSet = specs.find((spec) => spec.capabilityId === "vault.host.notes.set");
   assert.equal(hostNotesSet?.rpcMethod, "vault/host/notes/set");
   const portforwardStart = specs.find((spec) => spec.capabilityId === "portforward.start");
@@ -174,7 +175,7 @@ test("generic snippet agent tools expose dynamic group targets", () => {
   }
 });
 
-test("listAgentToolSpecs splits sidebar harness tools from shared RPC tools", () => {
+test("listSidebarToolSpecs splits sidebar harness tools from shared RPC tools", () => {
   const { AGENT_KINDS, listAgentToolSpecs } = require("./toolSurfaces.cjs");
   const sidebarIds = listAgentToolSpecs(AGENT_KINDS.SIDEBAR).map((spec) => spec.capabilityId);
   const globalIds = listAgentToolSpecs(AGENT_KINDS.GLOBAL).map((spec) => spec.capabilityId);
@@ -189,8 +190,8 @@ test("listAgentToolSpecs splits sidebar harness tools from shared RPC tools", ()
   assert.ok(globalIds.every((id) => sidebarIds.includes(id) || id.startsWith("harness.") === false));
 });
 
-test("listCattyToolSpecs includes renderer harness tools and the shared terminal read entry", () => {
-  const specs = listCattyToolSpecs();
+test("listSidebarToolSpecs includes renderer harness tools and the shared terminal read entry", () => {
+  const specs = listSidebarToolSpecs();
   assert.ok(specs.length >= 40);
   const harness = specs.filter((spec) => spec.capabilityId.startsWith("harness."));
   assert.equal(harness.length, 6);
@@ -224,25 +225,25 @@ test("listMcpTools descriptions stay aligned with catalog capability ids", () =>
   }
 });
 
-test("catty and mcp terminal tools share capability ids", () => {
-  const catty = listCattyToolSpecs().find((spec) => spec.toolName === "terminal_execute");
+test("sidebar and mcp terminal tools share capability ids", () => {
+  const sidebar = listSidebarToolSpecs().find((spec) => spec.toolName === "terminal_execute");
   const mcp = listMcpTools().find((tool) => tool.mcpTool === "terminal_execute");
-  assert.equal(catty?.capabilityId, "terminal.execute");
+  assert.equal(sidebar?.capabilityId, "terminal.execute");
   assert.equal(mcp?.capabilityId, "terminal.execute");
 });
 
-test("implemented catalog tools with inputs are catty-eligible unless denylisted or agentKinds-restricted", () => {
+test("implemented catalog tools with inputs are sidebar-eligible unless denylisted or agentKinds-restricted", () => {
   const implemented = ALL_CAPABILITIES.filter((cap) => cap.status === CAPABILITY_STATUS.IMPLEMENTED);
   for (const capability of implemented) {
     const hasInputs = Object.prototype.hasOwnProperty.call(TOOL_INPUT_FIELDS, capability.id);
     if (!hasInputs) continue;
-    if (CATTY_CAPABILITY_DENYLIST.has(capability.id)) {
-      assert.equal(isCattyEligible(capability), false);
+    if (SIDEBAR_CAPABILITY_DENYLIST.has(capability.id)) {
+      assert.equal(isSidebarEligible(capability), false);
       continue;
     }
     if (Array.isArray(capability.agentKinds) && capability.agentKinds.length > 0
       && !capability.agentKinds.includes("sidebar")) {
-      assert.equal(isCattyEligible(capability), false);
+      assert.equal(isSidebarEligible(capability), false);
       continue;
     }
     const hasRpc = Boolean(
@@ -250,7 +251,7 @@ test("implemented catalog tools with inputs are catty-eligible unless denylisted
       || capability.surfaces?.public?.mcpTool,
     );
     if (hasRpc) {
-      assert.equal(isCattyEligible(capability), true);
+      assert.equal(isSidebarEligible(capability), true);
     }
   }
 });

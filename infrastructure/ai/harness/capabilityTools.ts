@@ -32,7 +32,7 @@ import {
   previewToolResult,
   type ToolResultDedup,
 } from './toolResultDedup';
-import cattyToolSpecs from './generated/cattyToolSpecs.json';
+import sidebarToolSpecs from './generated/sidebarToolSpecs.json';
 import globalAgentToolSpecs from './generated/globalAgentToolSpecs.json';
 import {
   agentToolContextSchema,
@@ -207,7 +207,7 @@ interface LocalExecutionContext {
   chatSessionId?: string;
 }
 
-async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<unknown> {
+async function executeLocalAgentCapability(ctx: LocalExecutionContext): Promise<unknown> {
   const { deps, spec, args, toolOutputStore, toolResultDedup, chatSessionId } = ctx;
   const resolveContext = () => (typeof deps.context === 'function' ? deps.context() : deps.context);
 
@@ -439,7 +439,7 @@ function createCatalogTool(spec: AgentToolSpec) {
           }
           const cancelOnAbort = () => {
             if (deps.chatSessionId) {
-              void deps.bridge.aiCattyCancelExec?.(deps.chatSessionId);
+              void deps.bridge.aiAgentCancelExec?.(deps.chatSessionId);
             }
           };
           abortSignal?.addEventListener('abort', cancelOnAbort, { once: true });
@@ -484,7 +484,7 @@ function createCatalogTool(spec: AgentToolSpec) {
         }
 
         if (spec.localExecution || spec.capabilityId.startsWith('harness.')) {
-          const result = await executeLocalCattyCapability({
+          const result = await executeLocalAgentCapability({
             deps,
             spec,
             args: args as Record<string, unknown>,
@@ -760,7 +760,7 @@ export function createAgentToolsFromCatalog(
   const toolsContext: Record<string, AgentToolContext> = {};
   const specs: AgentToolSpec[] = [];
 
-  const selectedSpecs = selection?.agentKind === 'global' ? globalAgentToolSpecs : cattyToolSpecs;
+  const selectedSpecs = selection?.agentKind === 'global' ? globalAgentToolSpecs : sidebarToolSpecs;
   const allowed = selection?.allowedCapabilityIds ? new Set(selection.allowedCapabilityIds) : null;
   for (const rawSpec of selectedSpecs as AgentToolSpec[]) {
     if (allowed && !allowed.has(rawSpec.capabilityId)) continue;

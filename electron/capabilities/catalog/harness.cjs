@@ -20,7 +20,7 @@ const HARNESS_CAPABILITIES = [
       bypassesChatCancel: true,
     },
     surfaces: {
-      catty: { toolName: "tool_output_read" },
+      sidebar: { toolName: "tool_output_read" },
     },
   },
   {
@@ -38,7 +38,7 @@ const HARNESS_CAPABILITIES = [
       bypassesChatCancel: true,
     },
     surfaces: {
-      catty: { toolName: "workspace_get_info" },
+      sidebar: { toolName: "workspace_get_info" },
     },
   },
   {
@@ -56,7 +56,7 @@ const HARNESS_CAPABILITIES = [
       bypassesChatCancel: true,
     },
     surfaces: {
-      catty: { toolName: "workspace_get_session_info" },
+      sidebar: { toolName: "workspace_get_session_info" },
     },
   },
   {
@@ -75,7 +75,7 @@ const HARNESS_CAPABILITIES = [
       bypassesChatCancel: true,
     },
     surfaces: {
-      catty: { toolName: "terminal_read_context" },
+      sidebar: { toolName: "terminal_read_context" },
       builtin: { rpcMethod: "huntian/readContext", mcpTool: "terminal_read_context" },
     },
   },
@@ -94,7 +94,7 @@ const HARNESS_CAPABILITIES = [
       bypassesChatCancel: true,
     },
     surfaces: {
-      catty: { toolName: "web_search" },
+      sidebar: { toolName: "web_search" },
     },
   },
   {
@@ -112,7 +112,7 @@ const HARNESS_CAPABILITIES = [
       bypassesChatCancel: true,
     },
     surfaces: {
-      catty: { toolName: "url_fetch" },
+      sidebar: { toolName: "url_fetch" },
     },
   },
 ];

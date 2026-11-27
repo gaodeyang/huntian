@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { registerCattyExecHandlers } = require("./cattyExecHandlers.cjs");
+const { registerAgentExecHandlers } = require("./agentExecHandlers.cjs");
 const { createAiPrivacyService } = require("../../shared/aiPrivacyService.cjs");
 
 function deferred() {
@@ -32,7 +32,7 @@ function harness(privacyService, overrides = {}) {
     },
     ...overrides.mcpServerBridge,
   };
-  registerCattyExecHandlers({
+  registerAgentExecHandlers({
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     validateSender: () => true,
     aiPrivacyService: privacyService,
@@ -66,7 +66,7 @@ function harness(privacyService, overrides = {}) {
   };
 }
 
-test("Catty main execution requires a live pinned chat when privacy is enabled", async () => {
+test("Agent main execution requires a live pinned chat when privacy is enabled", async () => {
   const service = createAiPrivacyService();
   service.configure({ enabled: true });
   const ctx = harness(service);
@@ -84,7 +84,7 @@ test("Catty main execution requires a live pinned chat when privacy is enabled",
   assert.equal(ctx.effects.length, 2);
 });
 
-test("Catty legacy no-chat execution is allowed only for initialized disabled privacy", async () => {
+test("Agent legacy no-chat execution is allowed only for initialized disabled privacy", async () => {
   const loading = harness(createAiPrivacyService({ initialized: false }));
   assert.equal((await loading.exec()).ok, false);
   assert.equal((await loading.capability()).ok, false);
@@ -100,7 +100,7 @@ test("Catty legacy no-chat execution is allowed only for initialized disabled pr
 });
 
 for (const chatSessionId of ["pinned", undefined]) {
-  test(`Catty capability rechecks policy after dispatcher approval (${chatSessionId || "legacy"})`, async () => {
+  test(`Agent capability rechecks policy after dispatcher approval (${chatSessionId || "legacy"})`, async () => {
     const service = createAiPrivacyService();
     if (chatSessionId) {
       service.configure({ enabled: true });
@@ -129,7 +129,7 @@ for (const chatSessionId of ["pinned", undefined]) {
   });
 }
 
-test("Catty terminal rechecks a deleted chat after shell probing and releases its lock", async () => {
+test("Agent terminal rechecks a deleted chat after shell probing and releases its lock", async () => {
   const service = createAiPrivacyService();
   service.configure({ enabled: true });
   service.checkSession("pinned");
@@ -153,7 +153,7 @@ test("Catty terminal rechecks a deleted chat after shell probing and releases it
   assert.deepEqual(ctx.locks, ["released"]);
 });
 
-test('Catty main PTY fallback revalidates privacy after prompt readiness', async (t) => {
+test('Agent main PTY fallback revalidates privacy after prompt readiness', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const service = createAiPrivacyService();
   service.checkSession('pinned');

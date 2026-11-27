@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const { registerCattyExecHandlers } = require("./cattyExecHandlers.cjs");
+const { registerAgentExecHandlers } = require("./agentExecHandlers.cjs");
 const { createAiPrivacyService } = require("../../shared/aiPrivacyService.cjs");
 
 function createFakeIpcMain() {
@@ -13,7 +13,7 @@ function createFakeIpcMain() {
   };
 }
 
-test("catty AI exec proxies to the terminal worker when the real session lives in the worker", async () => {
+test("agent AI exec proxies to the terminal worker when the real session lives in the worker", async () => {
   const ipcMain = createFakeIpcMain();
   const aiPrivacyService = createAiPrivacyService();
   aiPrivacyService.checkSession("chat-1");
@@ -56,7 +56,7 @@ test("catty AI exec proxies to the terminal worker when the real session lives i
     activePtyExecs: new Map(),
   };
 
-  registerCattyExecHandlers({
+  registerAgentExecHandlers({
     ipcMain,
     aiPrivacyService,
     validateSender: () => true,

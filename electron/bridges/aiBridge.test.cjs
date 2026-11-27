@@ -1832,7 +1832,7 @@ test("Content-Length for AI request bodies counts bytes, not UTF-16 code units",
     // shorter than the UTF-8 byte length, so `body.length` would truncate.
     const body = JSON.stringify({
       stream: true,
-      system: "你是 Catty Agent，一个内置于 huntian 的终端自动化助手。请检查磁盘使用率。",
+      system: "你是 混天 huntian-AI，一个内置于 huntian 的终端自动化助手。请检查磁盘使用率。",
       messages: [{ role: "user", content: "检查系统状态" }],
     });
     assert.notEqual(body.length, Buffer.byteLength(body));

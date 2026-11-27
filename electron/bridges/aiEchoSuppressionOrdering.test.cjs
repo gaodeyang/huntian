@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
 const { configureTerminalSessionDataEmitter, emitTerminalSessionData } = require('./emitTerminalSessionData.cjs');
-const { registerCattyExecHandlers } = require('./aiBridge/cattyExecHandlers.cjs');
+const { registerAgentExecHandlers } = require('./aiBridge/agentExecHandlers.cjs');
 const { execViaPty } = require('./ai/ptyExec.cjs');
 const { createAiPrivacyService } = require('../shared/aiPrivacyService.cjs');
 // Keep bridge discovery writes/deletes off the installed app's live file.
@@ -11,7 +11,7 @@ isolateCliDiscoveryFile();
 
 const bridge = require('./mcpServerBridge.cjs');
 
-for (const surface of ['catty', 'mcp-exec', 'mcp-job']) {
+for (const surface of ['agent', 'mcp-exec', 'mcp-job']) {
   for (const hasPort of [true, false]) {
     test(`${surface} primes and resets on the PTY output transport (port=${hasPort})`, async (t) => {
       const deliveries = [];
@@ -45,11 +45,11 @@ for (const surface of ['catty', 'mcp-exec', 'mcp-job']) {
       bridge.setPermissionMode('auto');
       bridge.updateSessionMetadata([{ sessionId: 'session', protocol: 'local', connected: true }], 'chat');
       let pending;
-      if (surface === 'catty') {
+      if (surface === 'agent') {
         const handlers = new Map();
         const aiPrivacyService = createAiPrivacyService();
         aiPrivacyService.checkSession('chat');
-        registerCattyExecHandlers({ ipcMain: { handle: (key, fn) => handlers.set(key, fn) },
+        registerAgentExecHandlers({ ipcMain: { handle: (key, fn) => handlers.set(key, fn) },
           aiPrivacyService,
           validateSender: () => true, sessions, mcpServerBridge: bridge, electronModule,
           safeSend: (target, ...args) => target.send(...args), execViaPty, getFreshIdlePrompt: () => '' });

@@ -311,7 +311,7 @@ test("native session emitted before a stopped turn remains eligible for private 
   assert.equal(h.turns[1].resumeSessionId, "native-stopped");
 });
 
-test("SDK privacy refuses cold native resumes even if Catty already established a chat mapping", async () => {
+test("SDK privacy refuses cold native resumes even if the agent already established a chat mapping", async () => {
   const privacy = createTestPrivacy();
   privacy.redact("chat-1", "secret-user");
   const h = createPrivacyStreamHarness(privacy);

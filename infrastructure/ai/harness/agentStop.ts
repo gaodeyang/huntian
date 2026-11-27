@@ -5,7 +5,7 @@ import type { AgentBackend } from './types';
 export type StopAgentTurnReason = 'user' | 'slash';
 
 export interface AgentStopBridge {
-  aiCattyCancelExec?(chatSessionId: string): Promise<unknown>;
+  aiAgentCancelExec?(chatSessionId: string): Promise<unknown>;
   aiSdkAgentCancel?(requestId: string, chatSessionId?: string): Promise<{ ok: boolean; error?: string }>;
   aiSetChatSessionCancelled?(chatSessionId: string, cancelled?: boolean): Promise<{ ok: boolean; error?: string }>;
 }
@@ -39,8 +39,8 @@ export async function stopAgentTurn({
   clearAllPendingApprovals(chatSessionId);
 
   const tasks: Array<Promise<unknown>> = [];
-  if (bridge?.aiCattyCancelExec) {
-    tasks.push(bridge.aiCattyCancelExec(chatSessionId).catch(() => {}));
+  if (bridge?.aiAgentCancelExec) {
+    tasks.push(bridge.aiAgentCancelExec(chatSessionId).catch(() => {}));
   }
   if (bridge?.aiSdkAgentCancel) {
     tasks.push(bridge.aiSdkAgentCancel('', chatSessionId).catch(() => {}));

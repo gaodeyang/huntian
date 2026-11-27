@@ -1,5 +1,5 @@
 import type { ApprovalRequest } from '../../infrastructure/ai/shared/approvalGate';
-import cattyToolSpecs from '../../infrastructure/ai/harness/generated/cattyToolSpecs.json';
+import sidebarToolSpecs from '../../infrastructure/ai/harness/generated/sidebarToolSpecs.json';
 import { huntianBridge } from '../../infrastructure/services/huntianBridge';
 import {
   readExternalMcpApprovalAlertMode,
@@ -12,7 +12,7 @@ type CatalogToolSpec = {
 };
 
 const mcpToolNameByRpcMethod = new Map<string, string>();
-for (const spec of cattyToolSpecs as CatalogToolSpec[]) {
+for (const spec of sidebarToolSpecs as CatalogToolSpec[]) {
   if (!spec.rpcMethod || !spec.toolName || mcpToolNameByRpcMethod.has(spec.rpcMethod)) continue;
   mcpToolNameByRpcMethod.set(spec.rpcMethod, spec.toolName);
 }

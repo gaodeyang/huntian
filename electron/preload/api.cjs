@@ -2023,8 +2023,8 @@ function createPreloadApi(ctx) {
   aiExec: async (sessionId, command, chatSessionId, delegationTag) => {
     return ipcRenderer.invoke("huntian:ai:exec", { sessionId, command, chatSessionId, ...(delegationTag ? { delegationTag } : {}) });
   },
-  aiCattyCancelExec: async (chatSessionId, delegationTag) => {
-    return ipcRenderer.invoke("huntian:ai:catty:cancel", { chatSessionId, ...(delegationTag ? { delegationTag } : {}) });
+  aiAgentCancelExec: async (chatSessionId, delegationTag) => {
+    return ipcRenderer.invoke("huntian:ai:agent:cancel", { chatSessionId, ...(delegationTag ? { delegationTag } : {}) });
   },
   aiSetChatSessionCancelled: async (chatSessionId, cancelled = true, delegationTag) => {
     return ipcRenderer.invoke("huntian:ai:chat-session:set-cancelled", { chatSessionId, cancelled, ...(delegationTag ? { delegationTag } : {}) });

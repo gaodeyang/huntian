@@ -16,7 +16,7 @@ test("AI privacy IPC validates sender and shares semantic transforms", async () 
   });
   const transform = handlers.get("huntian:ai:privacy:transform");
   assert.equal(transform({}, {}).ok, false);
-  const request = { chatSessionId: "catty-chat", operation: "redact", value: ["password=synthetic-secret", "192.0.2.1"] };
+  const request = { chatSessionId: "agent-chat", operation: "redact", value: ["password=synthetic-secret", "192.0.2.1"] };
   const masked = transform({ trusted: true }, request);
   assert.equal(masked.ok, true);
   assert.doesNotMatch(JSON.stringify(masked.value), /synthetic-secret|192\.0\.2\.1/);

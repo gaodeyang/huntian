@@ -9,7 +9,7 @@ function loadFreshBridge() {
   return require("./mcpServerBridge.cjs");
 }
 
-test("MCP/Catty capability context uses scoped metadata when terminal sessions live in worker", async () => {
+test("MCP/agent capability context uses scoped metadata when terminal sessions live in worker", async () => {
   const requests = [];
   const bridge = loadFreshBridge();
   bridge.init({
@@ -70,7 +70,7 @@ test("MCP/Catty capability context uses scoped metadata when terminal sessions l
   });
 });
 
-test("MCP/Catty terminal_execute proxies to worker when terminal sessions live in worker", async () => {
+test("MCP/agent terminal_execute proxies to worker when terminal sessions live in worker", async () => {
   const requests = [];
   const bridge = loadFreshBridge();
   bridge.init({
@@ -178,7 +178,7 @@ test("approved worker command is rejected when its session scope disappeared whi
   assert.equal(workerRequestCount, 0);
 });
 
-test("MCP/Catty SFTP tools proxy to worker when terminal sessions live in worker", async () => {
+test("MCP/agent SFTP tools proxy to worker when terminal sessions live in worker", async () => {
   const requests = [];
   const bridge = loadFreshBridge();
   bridge.init({
@@ -331,7 +331,7 @@ test("worker SFTP cancellation stays bounded when open never responds", async ()
   assert.ok(Date.now() - startedAt < 2000, "cancellation should honor the bounded open timeout");
 });
 
-test("MCP/Catty terminal_start, poll, and stop proxy worker background jobs", async () => {
+test("MCP/agent terminal_start, poll, and stop proxy worker background jobs", async () => {
   const requests = [];
   const bridge = loadFreshBridge();
   bridge.init({
@@ -497,7 +497,7 @@ test("idle cleanup drops completed worker jobs even when the agent never polled 
   assert.match(stalePoll.error, /not found/i);
 });
 
-test("MCP/Catty chat cancellation forwards to worker background jobs", async () => {
+test("MCP/agent chat cancellation forwards to worker background jobs", async () => {
   const requests = [];
   const sends = [];
   const bridge = loadFreshBridge();
@@ -549,7 +549,7 @@ test("MCP/Catty chat cancellation forwards to worker background jobs", async () 
   });
   assert.deepEqual(sends, [
     {
-      channel: "huntian:ai:catty:cancel",
+      channel: "huntian:ai:agent:cancel",
       payload: { chatSessionId: "chat-1" },
       options: {},
     },

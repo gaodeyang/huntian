@@ -25,7 +25,7 @@ export interface HuntianBridge {
    * after we've already dispatched `aiExec` but before the main process has
    * registered it.
    */
-  aiCattyCancelExec?(chatSessionId: string, delegationTag?: string): Promise<unknown>;
+  aiAgentCancelExec?(chatSessionId: string, delegationTag?: string): Promise<unknown>;
   aiSetChatSessionCancelled?(chatSessionId: string, cancelled?: boolean, delegationTag?: string): Promise<{ ok: boolean; error?: string }>;
   aiCapability?(
     rpcMethod: string,

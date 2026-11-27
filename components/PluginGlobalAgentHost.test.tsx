@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-test('installed global Chat UI reuses actual Catty runtime, configured HTTP transport and selected worker dispatch', { timeout: 30_000 }, async () => {
+test('installed global Chat UI reuses actual agent runtime, configured HTTP transport and selected worker dispatch', { timeout: 30_000 }, async () => {
   // This Node/JSDOM harness proves installed app wiring, not a native sandbox or
   // real model/Claude acceptance. No real shell, remote host or credentials.
   const rootPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,7 +31,7 @@ test('installed global Chat UI reuses actual Catty runtime, configured HTTP tran
   const { inProcessBrowserRuntime } = require('../electron/plugins/fixtures/inProcessBrowserRuntime.cjs');
   const { createPreloadApi } = require('../electron/preload/api.cjs');
   const { registerProviderHandlers } = require('../electron/bridges/aiBridge/providerHandlers.cjs');
-  const { registerCattyExecHandlers } = require('../electron/bridges/aiBridge/cattyExecHandlers.cjs');
+  const { registerAgentExecHandlers } = require('../electron/bridges/aiBridge/agentExecHandlers.cjs');
   const { registerAgentProcessHandlers } = require('../electron/bridges/aiBridge/agentProcessHandlers.cjs');
   const { registerPrivacyHandlers } = require('../electron/bridges/aiBridge/privacyHandlers.cjs');
   const aiBridge = require('../electron/bridges/aiBridge.cjs'); const mcp = require('../electron/bridges/mcpServerBridge.cjs');
@@ -70,7 +70,7 @@ test('installed global Chat UI reuses actual Catty runtime, configured HTTP tran
       // The production stream function owns this map. Turn release below uses
       // its actual main lease; direct SDK abort still calls the ordinary route.
       activeStreams: new Map() };
-    registerProviderHandlers(providerContext); registerCattyExecHandlers(common); registerAgentProcessHandlers(common); registerPrivacyHandlers(common);
+    registerProviderHandlers(providerContext); registerAgentExecHandlers(common); registerAgentProcessHandlers(common); registerPrivacyHandlers(common);
     ipcRenderer.invoke = async (channel, payload) => {
       if (channel === 'huntian:ai:chat:stream') {
         const request = payload as { requestId: string; url: string }; assert.equal(new URL(request.url).origin, new URL(endpoint).origin);

@@ -1042,7 +1042,7 @@ function updateSessionMetadata(sessionList, chatSessionId) {
 /**
  * Merge session metadata into an existing chat scope without dropping
  * previously known sessions. Used for the app-wide External MCP scope so a
- * single Catty sidebar push cannot shrink the exposed host set.
+ * single agent sidebar push cannot shrink the exposed host set.
  */
 function mergeSessionMetadata(sessionList, chatSessionId) {
   if (!chatSessionId || !Array.isArray(sessionList)) return { ok: false, count: 0 };
@@ -1548,12 +1548,12 @@ async function handleMessage(socket, line) {
   // All other methods are rejected until the socket is authenticated.
   if (!authenticatedSockets.has(socket)) {
     const presentedToken = typeof params?.token === "string" ? params.token : "";
-    const isCattyToken = Boolean(presentedToken && authToken && presentedToken === authToken);
+    const isAgentToken = Boolean(presentedToken && authToken && presentedToken === authToken);
     const isExternalToken = Boolean(
       presentedToken && externalAuthToken && presentedToken === externalAuthToken,
     );
     const isDelegatedToken = method === "auth/verify" && pluginAgentDelegations.authenticate(presentedToken, socket);
-    if (method === "auth/verify" && (isCattyToken || isExternalToken || isDelegatedToken)) {
+    if (method === "auth/verify" && (isAgentToken || isExternalToken || isDelegatedToken)) {
       if (isExternalToken && !externalMcpActivityHook?.isEnabled?.()) {
         const response = JSON.stringify({
           jsonrpc: "2.0",
@@ -2237,7 +2237,7 @@ function cancelWorkerBackgroundJobsForSession(chatSessionId) {
     }
   }
   try {
-    terminalWorkerManager?.send?.("huntian:ai:catty:cancel", { chatSessionId }, {});
+    terminalWorkerManager?.send?.("huntian:ai:agent:cancel", { chatSessionId }, {});
   } catch {
     // Worker may already be gone while cancelling a torn-down chat/session.
   }

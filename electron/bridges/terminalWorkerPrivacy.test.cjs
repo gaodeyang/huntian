@@ -6,7 +6,7 @@ const test = require("node:test");
 const { createTerminalWorkerManager } = require("./terminalWorkerManager.cjs");
 const { createTerminalWorkerRuntime } = require("../terminalWorker/runtime.cjs");
 const { registerWorkerAiExecHandlers } = require("../terminalWorker/aiExec.cjs");
-const { registerCattyExecHandlers } = require("./aiBridge/cattyExecHandlers.cjs");
+const { registerAgentExecHandlers } = require("./aiBridge/agentExecHandlers.cjs");
 const { createAiPrivacyService } = require("../shared/aiPrivacyService.cjs");
 const { createManagedPrivacyBoundary } = require("../shared/managedPrivacyBoundary.cjs");
 const { PROBE_OUTPUT_MARKER } = require("./ai/sessionShellKind.cjs");
@@ -39,8 +39,8 @@ class LinkedWorker extends EventEmitter {
 }
 
 for (const [source, transport] of [
-  ["catty", "pty"],
-  ["catty", "channel"],
+  ["agent", "pty"],
+  ["agent", "channel"],
   ["managed-exec", "pty"],
   ["managed-exec", "channel"],
   ["managed-job", "pty"],
@@ -81,9 +81,9 @@ for (const [source, transport] of [
     }], chatSessionId);
 
     let pending;
-    if (source === "catty") {
+    if (source === "agent") {
       const handlers = new Map();
-      registerCattyExecHandlers({
+      registerAgentExecHandlers({
         ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
         validateSender: () => true,
         aiPrivacyService: service,

@@ -399,7 +399,7 @@ function createStartSessionApi(ctx) {
         username: options.username || '',
         label: options.label || '',
         // Host file-transfer preference for session-backed SFTP/SCP opens
-        // (Catty/MCP/clipboard paste call openSftpForSession without protocol).
+        // (agent/MCP/clipboard paste call openSftpForSession without protocol).
         sftpFileProtocol: options.sftpFileProtocol || options.fileProtocol || 'auto',
         systemManagerSudoPassword: typeof options.sudoAutofillPassword === 'string' && options.sudoAutofillPassword.length > 0
           ? options.sudoAutofillPassword

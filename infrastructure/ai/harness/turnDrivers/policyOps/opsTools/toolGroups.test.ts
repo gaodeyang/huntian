@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import cattyToolSpecs from '../../../generated/cattyToolSpecs.json';
+import sidebarToolSpecs from '../../../generated/sidebarToolSpecs.json';
 import globalAgentToolSpecs from '../../../generated/globalAgentToolSpecs.json';
 import {
   BUILTIN_TOOL_GROUPS,
@@ -19,7 +19,7 @@ import {
 } from './toolGroups';
 
 const catalogCapabilityIds = new Set<string>([
-  ...cattyToolSpecs.map(spec => spec.capabilityId),
+  ...sidebarToolSpecs.map(spec => spec.capabilityId),
   ...globalAgentToolSpecs.map(spec => spec.capabilityId),
 ]);
 

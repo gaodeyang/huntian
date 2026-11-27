@@ -78,12 +78,12 @@ function formatTerminalExecuteResult(result) {
   return parts.join("\n");
 }
 
-// Align with Catty executor wording when a command ran but produced no text.
+// Align with the agent executor wording when a command ran but produced no text.
 const TERMINAL_EXECUTE_NO_OUTPUT_TEXT = "Command completed (no output)";
 
 /**
  * Format terminal_execute for MCP clients.
- * Match Catty semantics: when the command actually ran, always surface
+ * Match the agent semantics: when the command actually ran, always surface
  * stdout/stderr/exitCode so the model can judge the failure. Only pure
  * operational failures (session missing, blocked, etc.) become a bare
  * "Error: …" payload. See issue #2718.
@@ -108,7 +108,7 @@ function formatTerminalExecuteMcpResponse(result) {
   const text = formatTerminalExecuteResult(result) || TERMINAL_EXECUTE_NO_OUTPUT_TEXT;
   // Mark isError only for operational/runtime failures that include an error
   // string (timeout, cancel, stream lost). Non-zero exit alone is success of
-  // the tool call with a failed command — same as Catty ok:true + exitCode.
+  // the tool call with a failed command — same as the agent ok:true + exitCode.
   if (result.ok === false && result.error) {
     return { content: [{ type: "text", text }], isError: true };
   }
