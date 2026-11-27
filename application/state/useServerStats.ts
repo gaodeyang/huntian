@@ -36,6 +36,8 @@ export interface GpuDeviceStats {
 
 export interface ServerStats {
   hostname?: string;            // Remote hostname
+  remoteIp?: string | null;     // Server's own IP from SSH_CONNECTION (memory scope key)
+  remoteIpSource?: string | null; // 'ssh-connection' when probed, else null
   osName?: string;              // Remote operating system name
   kernelRelease?: string;       // Remote kernel release
   uptimeSeconds?: number | null;// Remote uptime in seconds
@@ -115,9 +117,20 @@ const CONSECUTIVE_FAILURE_LIMIT = 3;
 const serverStatsSessions = new Map<string, SharedServerStatsSession>();
 let nextClientId = 1;
 
+/** Last probed server IP for a session, for HuntianAgent memory scoping. */
+export function getSessionRemoteIp(sessionId: string): { remoteIp: string | null; remoteIpSource: string | null } {
+  const stats = serverStatsSessions.get(sessionId)?.state?.stats;
+  return {
+    remoteIp: typeof stats?.remoteIp === 'string' && stats.remoteIp ? stats.remoteIp : null,
+    remoteIpSource: typeof stats?.remoteIpSource === 'string' && stats.remoteIpSource ? stats.remoteIpSource : null,
+  };
+}
+
 function createEmptyServerStats(): ServerStats {
   return {
     hostname: undefined,
+    remoteIp: null,
+    remoteIpSource: null,
     osName: undefined,
     kernelRelease: undefined,
     uptimeSeconds: null,
@@ -221,6 +234,8 @@ function getActiveServerStatsClients(session: SharedServerStatsSession): ServerS
 function normalizeServerStats(stats: Partial<ServerStats>): ServerStats {
   return {
     hostname: stats.hostname,
+    remoteIp: typeof stats.remoteIp === "string" && stats.remoteIp ? stats.remoteIp : null,
+    remoteIpSource: typeof stats.remoteIpSource === "string" && stats.remoteIpSource ? stats.remoteIpSource : null,
     osName: stats.osName,
     kernelRelease: stats.kernelRelease,
     uptimeSeconds: Number.isFinite(stats.uptimeSeconds) ? Number(stats.uptimeSeconds) : null,

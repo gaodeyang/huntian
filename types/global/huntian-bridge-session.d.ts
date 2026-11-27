@@ -348,6 +348,8 @@ declare global {
           txSpeed: number;            // Transmit speed (bytes/sec)
         }>;
         hostname?: string;             // Hostname reported by the server
+        remoteIp?: string | null;      // Server's own IP from SSH_CONNECTION (memory scope key)
+        remoteIpSource?: string | null; // 'ssh-connection' when probed, else null
         osName?: string;               // Friendly OS name when available
         kernelRelease?: string;        // Kernel release from uname
         uptimeSeconds?: number | null; // Server uptime in seconds

@@ -8,6 +8,9 @@ export type AITerminalSessionInfo = {
   hostId: string;
   savedHostId?: string;
   hostname: string;
+  /** Server's own IP probed from SSH_CONNECTION — the HuntianAgent memory scope key. */
+  remoteIp?: string | null;
+  remoteIpSource?: string | null;
   label: string;
   os?: string;
   username?: string;
@@ -47,6 +50,8 @@ export const buildAITerminalSessionInfo = (
   options?: {
     allHosts?: Host[];
     portForwardingRules?: PortForwardingRule[];
+    remoteIp?: string | null;
+    remoteIpSource?: string | null;
   },
 ): AITerminalSessionInfo => {
   const protocol = session?.protocol || host?.protocol;
@@ -88,6 +93,8 @@ export const buildAITerminalSessionInfo = (
     hostId: session?.hostId || '',
     ...(savedHostId ? { savedHostId } : {}),
     hostname: host?.hostname || session?.hostname || '',
+    remoteIp: options?.remoteIp ?? null,
+    remoteIpSource: options?.remoteIp ? (options?.remoteIpSource ?? null) : null,
     // A session rename is scoped to the individual terminal tab. Prefer it
     // over the saved Host label so duplicate connections to the same host can
     // still be distinguished by AI/MCP callers.

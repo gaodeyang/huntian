@@ -67,6 +67,81 @@ declare global {
     instruction: string;
   }
 
+  /** A resolved memory scope (huntianAgent.md §acquiring-the-server-ip). */
+  interface HuntianMemoryScope {
+    scopeKey: string;
+    kind: 'ip4' | 'ip6' | 'host';
+    canonical: string;
+    serverIp?: string;
+    hostname?: string;
+    source: 'ssh-connection' | 'socket-direct' | 'host-fallback';
+    resolvedAt: number;
+  }
+
+  /** One `memory/**\/memories/mem_*.md` entry. */
+  interface HuntianMemoryEntry {
+    id: string;
+    kind: 'fact' | 'procedure' | 'preference' | 'feedback';
+    description: string;
+    confidence: number;
+    pinned: boolean;
+    rev: number;
+    supersedes: string | null;
+    tags: { hostIds: string[]; hostnames: string[]; capabilityIds: string[] };
+    source: { agentId: string; chatSessionId?: string; turnId?: string; at: number };
+    hits: number;
+    lastHitAt: number | null;
+    expiresAt: number | null;
+    body: string;
+    filename?: string;
+  }
+
+  type HuntianMemoryWriteResult =
+    | { accepted: true; id: string; target: string; deduped?: boolean }
+    | { accepted: false; reason: 'invalid_fields' | 'secret_detected' | 'index_full' | 'invalid_scope'; message: string };
+
+  interface HuntianMemoryRecallHit extends HuntianMemoryEntry {
+    target: string;
+    match: 'ip' | 'hostname' | 'host-id' | 'previous' | 'user';
+    score: number | null;
+    superseded: boolean;
+  }
+
+  interface HuntianMemoryInjection {
+    user: { heading: string; text: string };
+    host: { scopeKey: string; match: string; heading: string; text: string } | null;
+  }
+
+  interface HuntianMemoryPartition {
+    target: string;
+    heading: string;
+    meta: Record<string, unknown> | null;
+    entries: Array<HuntianMemoryEntry & { superseded: boolean; expired: boolean }>;
+  }
+
+  /** One proposal in `skills/_proposed/`. */
+  interface HuntianProposedSkill {
+    slug: string;
+    name: string;
+    description: string;
+    proposedAt: number;
+    expired: boolean;
+  }
+
+  /** One `policy/rules.json` entry (mirror of the renderer PermissionRule). */
+  interface HuntianPermissionRule {
+    id: string;
+    behavior: 'allow' | 'deny' | 'ask';
+    capabilityId?: string;
+    target?: string;
+    commandPattern?: string;
+    chatSessionId?: string;
+    reason?: string;
+    priority?: number;
+    builtin?: boolean;
+    args?: Record<string, string | number | boolean>;
+  }
+
   interface HuntianBridge {
     // HuntianAgent session + audit stores (<userData>/HuntianAgent/)
     huntianSessionGetPlan?(chatSessionId: string): Promise<{ ok: boolean; record?: HuntianAgentPlanRecord | null; callerWindowId?: number; error?: string }>;
@@ -92,6 +167,75 @@ declare global {
     // Subagent role definitions (<userData>/HuntianAgent/agents/<name>.md).
     huntianAgentListAgentDefs?(): Promise<{ ok: boolean; definitions?: HuntianAgentDefinition[]; error?: string }>;
     huntianAgentGetAgentDef?(name: string): Promise<{ ok: boolean; definition?: HuntianAgentDefinition | null; error?: string }>;
+
+    // Long-term memory (<userData>/HuntianAgent/memory/).
+    huntianMemoryPropose?(input: {
+      target?: 'user' | string;
+      scope?: HuntianMemoryScope;
+      kind?: HuntianMemoryEntry['kind'];
+      description?: string;
+      body?: string;
+      confidence?: number;
+      pinned?: boolean;
+      supersedes?: string;
+      expiresAt?: number | null;
+      tags?: Partial<HuntianMemoryEntry['tags']>;
+      source?: { agentId?: string; chatSessionId?: string; turnId?: string };
+    }): Promise<{ ok: boolean; result?: HuntianMemoryWriteResult; error?: string }>;
+    huntianMemoryUpdate?(input: {
+      id: string;
+      target?: string;
+      description?: string;
+      body?: string;
+      kind?: HuntianMemoryEntry['kind'];
+      confidence?: number;
+      pinned?: boolean;
+      supersedes?: string | null;
+      expiresAt?: number | null;
+      tags?: Partial<HuntianMemoryEntry['tags']>;
+      actor?: 'agent' | 'user' | 'runtime';
+    }): Promise<{ ok: boolean; result?: HuntianMemoryWriteResult; error?: string }>;
+    huntianMemoryRecall?(query: {
+      query?: string;
+      id?: string;
+      serverIp?: string;
+      hostname?: string;
+      hostId?: string;
+      topN?: number;
+    }): Promise<{ ok: boolean; entries?: HuntianMemoryRecallHit[]; reason?: string; error?: string }>;
+    huntianMemoryInjection?(query: { serverIp?: string; hostname?: string; hostId?: string }): Promise<{ ok: boolean; injection?: HuntianMemoryInjection; error?: string }>;
+    huntianMemoryList?(target?: string): Promise<{ ok: boolean; partitions?: HuntianMemoryPartition[]; error?: string }>;
+    huntianMemoryRemove?(id: string, target?: string): Promise<{ ok: boolean; result?: { ok: boolean; id?: string; target?: string; reason?: string; message?: string }; error?: string }>;
+    huntianMemoryClear?(target: string): Promise<{ ok: boolean; result?: { ok: boolean; removed?: number; reason?: string; message?: string }; error?: string }>;
+    huntianMemoryBindHost?(binding: { hostId: string; hostLabel?: string; scope: HuntianMemoryScope; hostname?: string }): Promise<{ ok: boolean; result?: { ok: boolean; reason?: string; message?: string }; error?: string }>;
+    /** Derives the scopeKey grammar in one place (main process scopeKey.cjs). */
+    huntianMemoryResolveScope?(hint: { serverIp?: string | null; hostId?: string; hostname?: string; source?: string }): Promise<{ ok: boolean; scope?: HuntianMemoryScope; error?: string }>;
+    huntianMemoryPrune?(): Promise<{ ok: boolean; result?: unknown; error?: string }>;
+
+    // INSTRUCTIONS.md — human-owned standing prompt.
+    huntianInstructionsGet?(): Promise<{ ok: boolean; text?: string | null; error?: string }>;
+    huntianInstructionsSet?(text: string): Promise<{ ok: boolean; text?: string | null; error?: string }>;
+    huntianInstructionsInjection?(budget?: number): Promise<{ ok: boolean; text?: string | null; error?: string }>;
+
+    // skills/_proposed — agent proposes, human publishes.
+    huntianSkillsListProposed?(): Promise<{ ok: boolean; proposals?: HuntianProposedSkill[]; error?: string }>;
+    huntianSkillsPropose?(proposal: { slug: string; content: string; name?: string; description?: string }): Promise<{ ok: boolean; result?: { accepted: boolean; slug?: string; proposedAt?: number; reason?: string; message?: string }; error?: string }>;
+    huntianSkillsPublishProposed?(slug: string): Promise<{ ok: boolean; result?: { published: boolean; slug?: string; reason?: string; message?: string }; error?: string }>;
+    huntianSkillsDismissProposed?(slug: string): Promise<{ ok: boolean; result?: { dismissed: boolean; slug?: string; reason?: string; message?: string }; error?: string }>;
+    huntianSkillsPruneProposed?(): Promise<{ ok: boolean; pruned?: string[]; error?: string }>;
+
+    // policy/rules.json — operator-owned permission rules.
+    huntianPolicyLoad?(): Promise<{ ok: boolean; rules?: HuntianPermissionRule[]; removedBuiltins?: string[]; error?: string }>;
+    huntianPolicySave?(rules: HuntianPermissionRule[], removedBuiltins?: string[]): Promise<{ ok: boolean; rules?: HuntianPermissionRule[]; removedBuiltins?: string[]; error?: string }>;
+    huntianPolicyDeleteBuiltin?(ruleId: string, confirmed: boolean, reason?: string): Promise<{ ok: boolean; result?: {
+      rules?: HuntianPermissionRule[];
+      removedBuiltinIds?: string[];
+      auditRecord?: { ruleId: string; action: 'builtin-deny-removed'; removedRule: HuntianPermissionRule; reason?: string; at: number };
+      error?: 'not-confirmed' | 'not-found';
+    }; error?: string }>;
+
+    // exports/ — redacted, audited memory bundles.
+    huntianExportMemory?(chatSessionId?: string, target?: string): Promise<{ ok: boolean; filePath?: string; fileName?: string; partitionCount?: number; entryCount?: number; error?: string }>;
 
     // MCP servers (spec.md §8.1) — registrations, tool cache, stdio + http transports.
     huntianMcpListServers?(): Promise<{ ok: boolean; servers?: HuntianMcpServerConfig[]; error?: string }>;

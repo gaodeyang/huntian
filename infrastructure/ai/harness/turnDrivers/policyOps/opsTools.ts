@@ -43,6 +43,21 @@ import {
   todoWriteDeclaration,
 } from './opsTools/todoTools';
 import {
+  MEMORY_PROPOSE_TOOL_NAME,
+  MEMORY_RECALL_TOOL_NAME,
+  MEMORY_UPDATE_TOOL_NAME,
+  SKILL_PROPOSE_TOOL_NAME,
+  createMemoryProposeTool,
+  createMemoryRecallTool,
+  createMemoryUpdateTool,
+  createSkillProposeTool,
+  memoryProposeDeclaration,
+  memoryRecallDeclaration,
+  memoryUpdateDeclaration,
+  skillProposeDeclaration,
+  type CreateMemoryToolsDeps,
+} from '../../memory/memoryTools';
+import {
   getEquippedToolsController,
   isCapabilityAvailable,
   type EquippedToolsController,
@@ -172,6 +187,12 @@ export interface CreatePolicyOpsToolsInput {
   externalTools?: () => ExternalToolSnapshot;
   /** todo_write / todo_read persistence seam; defaults to the session store. */
   todoPersistence?: Parameters<typeof createTodoWriteTool>[0]['persistence'];
+  /**
+   * Long-term memory wiring (huntianAgent.md §memory). Present equips
+   * memory_propose/memory_update/memory_recall/skill_propose; getTurnHosts
+   * feeds step-1 scope resolution (the tool layer sees the turn's hosts).
+   */
+  memory?: Pick<CreateMemoryToolsDeps, 'getTurnHosts' | 'persistence'>;
 }
 
 export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): PolicyOpsToolsBundle {
@@ -224,6 +245,20 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   };
   const todoWrite = createTodoWriteTool(todoDeps);
   const todoRead = createTodoReadTool(todoDeps);
+  // The memory tools join only when the driver supplies turn-host resolution;
+  // like todo they stay out of specs/specByToolName (harness-local meta tools).
+  const memoryDeps = input.memory
+    ? {
+      chatSessionId,
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+      getTurnHosts: input.memory.getTurnHosts,
+      ...(input.memory.persistence ? { persistence: input.memory.persistence } : {}),
+    }
+    : undefined;
+  const memoryPropose = memoryDeps ? createMemoryProposeTool(memoryDeps) : undefined;
+  const memoryUpdate = memoryDeps ? createMemoryUpdateTool(memoryDeps) : undefined;
+  const memoryRecall = memoryDeps ? createMemoryRecallTool(memoryDeps) : undefined;
+  const skillPropose = memoryDeps ? createSkillProposeTool(memoryDeps) : undefined;
 
   const metaTools: Record<string, CattyToolsBundle['tools'][string]> = {
     [ASK_USER_TOOL_NAME]: askUser,
@@ -233,6 +268,10 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     [TODO_READ_TOOL_NAME]: todoRead,
     ...(planPropose ? { [PLAN_PROPOSE_TOOL_NAME]: planPropose } : {}),
     ...(planResume ? { [PLAN_RESUME_TOOL_NAME]: planResume } : {}),
+    ...(memoryPropose ? { [MEMORY_PROPOSE_TOOL_NAME]: memoryPropose } : {}),
+    ...(memoryUpdate ? { [MEMORY_UPDATE_TOOL_NAME]: memoryUpdate } : {}),
+    ...(memoryRecall ? { [MEMORY_RECALL_TOOL_NAME]: memoryRecall } : {}),
+    ...(skillPropose ? { [SKILL_PROPOSE_TOOL_NAME]: skillPropose } : {}),
   };
 
   const capabilityByToolName = new Map(specs.map(spec => [spec.toolName, spec.capabilityId]));
@@ -300,6 +339,9 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
       todoWriteDeclaration(),
       todoReadDeclaration(),
       ...(planPropose ? [planProposeDeclaration(), planResumeDeclaration()] : []),
+      ...(memoryPropose
+        ? [memoryProposeDeclaration(), memoryUpdateDeclaration(), memoryRecallDeclaration(), skillProposeDeclaration()]
+        : []),
       ...[...registeredTools.values()].map(registration => registration.declaration),
       ...external,
     ];

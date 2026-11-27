@@ -9,7 +9,7 @@ const { buildUserSkillsContext, scanUserSkills } = require("./userSkills.cjs");
 async function withUserSkills(skillDefinitions, run) {
   const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "huntian-user-skills-"));
   const userDataDir = path.join(rootDir, "userData");
-  const skillsDir = path.join(userDataDir, "Skills");
+  const skillsDir = path.join(userDataDir, "HuntianAgent", "skills");
   await fs.mkdir(skillsDir, { recursive: true });
 
   for (const skill of skillDefinitions) {
@@ -199,10 +199,41 @@ test("initializing an empty skills directory creates only an instructions file",
   });
 });
 
+test("the _proposed staging directory never scans, injects, or warns", async () => {
+  await withUserSkills(
+    [
+      {
+        directoryName: "_proposed",
+        name: "Staged Skill",
+        description: "Agent-proposed skill awaiting human review.",
+        body: "STAGED-SECRET-BODY",
+      },
+      {
+        directoryName: "Live Skill",
+        name: "Live Skill",
+        description: "A published skill.",
+        body: "Live body",
+      },
+    ],
+    async (electronApp) => {
+      const status = await scanUserSkills(electronApp);
+      const result = await buildUserSkillsContext(electronApp, "staged skill prompt", []);
+
+      assert.equal(status.skills.some((skill) => skill.directoryName === "_proposed"), false);
+      assert.deepEqual(status.warnings, []);
+      assert.equal(status.readyCount, 1);
+      assert.equal(result.context.includes("STAGED-SECRET-BODY"), false);
+      assert.equal(result.context.includes("Staged Skill"), false);
+    },
+  );
+});
+
 test("unreadable SKILL.md becomes a warning instead of aborting the entire scan", {
-  skip: typeof process.getuid === "function" && process.getuid() === 0
-    ? "chmod-based unreadable file checks are not enforceable when running as root"
-    : false,
+  skip: process.platform === "win32"
+    ? "chmod 0o000 does not block reads on Windows"
+    : typeof process.getuid === "function" && process.getuid() === 0
+      ? "chmod-based unreadable file checks are not enforceable when running as root"
+      : false,
 }, async () => {
   await withUserSkills(
     [
@@ -222,7 +253,8 @@ test("unreadable SKILL.md becomes a warning instead of aborting the entire scan"
     async (electronApp) => {
       const unreadablePath = path.join(
         electronApp.getPath("userData"),
-        "Skills",
+        "HuntianAgent",
+        "skills",
         "Broken Skill",
         "SKILL.md",
       );
@@ -246,7 +278,11 @@ test("unreadable SKILL.md becomes a warning instead of aborting the entire scan"
   );
 });
 
-test("symlinked SKILL.md is downgraded to a warning and never injected", async () => {
+test("symlinked SKILL.md is downgraded to a warning and never injected", {
+  skip: process.platform === "win32"
+    ? "symlink creation requires elevated privileges on Windows"
+    : false,
+}, async () => {
   await withUserSkills(
     [
       {
@@ -257,7 +293,7 @@ test("symlinked SKILL.md is downgraded to a warning and never injected", async (
       },
     ],
     async (electronApp) => {
-      const skillsDir = path.join(electronApp.getPath("userData"), "Skills");
+      const skillsDir = path.join(electronApp.getPath("userData"), "HuntianAgent", "skills");
       const linkedDir = path.join(skillsDir, "Linked Skill");
       const externalTarget = path.join(skillsDir, "..", "outside-secret.md");
       await fs.mkdir(linkedDir, { recursive: true });

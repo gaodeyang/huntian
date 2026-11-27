@@ -24,6 +24,8 @@ export type AIPanelTerminalSessionLike = {
   sessionId: string;
   hostId: string;
   hostname: string;
+  remoteIp?: string | null;
+  remoteIpSource?: string | null;
   label: string;
   os?: string;
   username?: string;
@@ -90,6 +92,8 @@ function aiTerminalSessionInfoEqual(
   return a.sessionId === b.sessionId
     && a.hostId === b.hostId
     && a.hostname === b.hostname
+    && (a.remoteIp ?? null) === (b.remoteIp ?? null)
+    && (a.remoteIpSource ?? null) === (b.remoteIpSource ?? null)
     && a.label === b.label
     && a.os === b.os
     && a.username === b.username

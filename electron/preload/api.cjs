@@ -2111,6 +2111,34 @@ function createPreloadApi(ctx) {
   huntianAgentSetSettings: async (patch) => ipcRenderer.invoke("huntian:agent:settings:set", { patch }),
   huntianAgentListAgentDefs: async () => ipcRenderer.invoke("huntian:agent:agent-defs:list"),
   huntianAgentGetAgentDef: async (name) => ipcRenderer.invoke("huntian:agent:agent-defs:get", { name }),
+  // Long-term memory (<userData>/HuntianAgent/memory/) — the renderer never
+  // touches these files directly; every write goes through the main-process
+  // redaction + dedup + budget gates.
+  huntianMemoryPropose: async (input) => ipcRenderer.invoke("huntian:agent:memory:propose", { input }),
+  huntianMemoryUpdate: async (input) => ipcRenderer.invoke("huntian:agent:memory:update", { input }),
+  huntianMemoryRecall: async (query) => ipcRenderer.invoke("huntian:agent:memory:recall", { query }),
+  huntianMemoryInjection: async (query) => ipcRenderer.invoke("huntian:agent:memory:injection", { query }),
+  huntianMemoryList: async (target) => ipcRenderer.invoke("huntian:agent:memory:list", { target }),
+  huntianMemoryRemove: async (id, target) => ipcRenderer.invoke("huntian:agent:memory:remove", { id, target }),
+  huntianMemoryClear: async (target) => ipcRenderer.invoke("huntian:agent:memory:clear", { target }),
+  huntianMemoryBindHost: async (binding) => ipcRenderer.invoke("huntian:agent:memory:bind-host", { binding }),
+  huntianMemoryResolveScope: async (hint) => ipcRenderer.invoke("huntian:agent:memory:resolve-scope", hint ?? {}),
+  huntianMemoryPrune: async () => ipcRenderer.invoke("huntian:agent:memory:prune"),
+  // INSTRUCTIONS.md — human-owned; the agent never writes it.
+  huntianInstructionsGet: async () => ipcRenderer.invoke("huntian:agent:instructions:get"),
+  huntianInstructionsSet: async (text) => ipcRenderer.invoke("huntian:agent:instructions:set", { text }),
+  huntianInstructionsInjection: async (budget) => ipcRenderer.invoke("huntian:agent:instructions:injection", { budget }),
+  // skills/_proposed — agent proposes, human publishes.
+  huntianSkillsListProposed: async () => ipcRenderer.invoke("huntian:agent:skills:proposed:list"),
+  huntianSkillsPropose: async (proposal) => ipcRenderer.invoke("huntian:agent:skills:proposed:propose", proposal),
+  huntianSkillsPublishProposed: async (slug) => ipcRenderer.invoke("huntian:agent:skills:proposed:publish", { slug }),
+  huntianSkillsDismissProposed: async (slug) => ipcRenderer.invoke("huntian:agent:skills:proposed:dismiss", { slug }),
+  huntianSkillsPruneProposed: async () => ipcRenderer.invoke("huntian:agent:skills:proposed:prune"),
+  // policy/rules.json — operator-owned; the agent never writes it.
+  huntianPolicyLoad: async () => ipcRenderer.invoke("huntian:agent:policy:load"),
+  huntianPolicySave: async (rules, removedBuiltins) => ipcRenderer.invoke("huntian:agent:policy:save", { rules, removedBuiltins }),
+  huntianPolicyDeleteBuiltin: async (ruleId, confirmed, reason) => ipcRenderer.invoke("huntian:agent:policy:delete-builtin", { ruleId, confirmed, reason }),
+  huntianExportMemory: async (chatSessionId, target) => ipcRenderer.invoke("huntian:agent:export:memory", { chatSessionId, target }),
   // MCP servers (spec.md §8.1). The credential handles never carry plaintext:
   // the main process resolves them at spawn/request time.
   huntianMcpListServers: async () => ipcRenderer.invoke("huntian:agent:mcp:servers:list"),

@@ -71,6 +71,18 @@ async function writeJsonAtomic(filePath, data) {
   }
 }
 
+async function writeTextAtomic(filePath, text) {
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  try {
+    await fs.writeFile(tmpPath, text, "utf8");
+    await fs.rename(tmpPath, filePath);
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 async function readJsonFile(filePath) {
   try {
     return JSON.parse(await fs.readFile(filePath, "utf8"));
@@ -92,6 +104,7 @@ async function appendNdjson(filePath, records) {
 module.exports = {
   enqueueForDirectory,
   writeJsonAtomic,
+  writeTextAtomic,
   readJsonFile,
   appendNdjson,
   flushPendingFsyncs,

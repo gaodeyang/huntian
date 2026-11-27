@@ -10,6 +10,12 @@ import type { ExecutorContext } from '../../../cattyAgent/executor';
 import { applyResetEquippedTools, createEquippedToolsController } from './opsTools/toolGroups';
 import { LIST_EQUIPPED_TOOLS_NAME, RESET_EQUIPPED_TOOLS_NAME } from './opsTools/metaTools';
 import { TODO_READ_TOOL_NAME, TODO_WRITE_TOOL_NAME } from './opsTools/todoTools';
+import {
+  MEMORY_PROPOSE_TOOL_NAME,
+  MEMORY_RECALL_TOOL_NAME,
+  MEMORY_UPDATE_TOOL_NAME,
+  SKILL_PROPOSE_TOOL_NAME,
+} from '../../memory/memoryTools';
 
 test('inputShapeToJsonSchema maps the closed catalog shape domain', () => {
   const schema = inputShapeToJsonSchema({
@@ -172,4 +178,58 @@ test('the executable tool map follows the equipped set', () => {
   assert.equal(bundle.isKnownTool('sftp_list'), true);
   assert.equal(bundle.isKnownTool('not_a_tool'), false);
   assert.equal(bundle.isToolEquipped('ask_user'), true);
+});
+
+// --- the memory tools equip only when the driver wires them (huntianAgent.md §memory) ---
+
+const MEMORY_TOOL_NAMES = [
+  MEMORY_PROPOSE_TOOL_NAME,
+  MEMORY_UPDATE_TOOL_NAME,
+  MEMORY_RECALL_TOOL_NAME,
+  SKILL_PROPOSE_TOOL_NAME,
+];
+
+test('memory tools are absent without memory deps and never catalog capabilities', () => {
+  const equipped = createEquippedToolsController('chat-mem-plain');
+  const bundle = createPolicyOpsToolsBundle({
+    bridge: {} as HuntianBridge,
+    getExecutorContext: (() => ({ sessions: [] })) as unknown as () => ExecutorContext,
+    permissionMode: 'confirm',
+    chatSessionId: 'chat-mem-plain',
+    equipped,
+  });
+  const names = bundle.buildDeclarations().map(declaration => declaration.name);
+  for (const toolName of MEMORY_TOOL_NAMES) {
+    assert.equal(names.includes(toolName), false, toolName);
+    assert.equal(bundle.buildTools()[toolName], undefined, toolName);
+    assert.equal(bundle.isKnownTool(toolName), false, toolName);
+  }
+});
+
+test('memory deps equip all four memory tools and they survive a group reset', () => {
+  const equipped = createEquippedToolsController('chat-mem-wired');
+  const bundle = createPolicyOpsToolsBundle({
+    bridge: {} as HuntianBridge,
+    getExecutorContext: (() => ({ sessions: [] })) as unknown as () => ExecutorContext,
+    permissionMode: 'confirm',
+    chatSessionId: 'chat-mem-wired',
+    equipped,
+    memory: { getTurnHosts: () => [] },
+  });
+
+  const names = bundle.buildDeclarations().map(declaration => declaration.name);
+  for (const toolName of MEMORY_TOOL_NAMES) {
+    assert.ok(names.includes(toolName), toolName);
+    assert.ok(bundle.buildTools()[toolName], toolName);
+    assert.equal(bundle.isToolEquipped(toolName), true, toolName);
+    // Harness-local meta tools never join specs/specByToolName (no codegen, no catalog).
+    assert.equal(bundle.specByToolName.has(toolName), false, toolName);
+  }
+
+  // Like ask_user and todo, the memory tools are protocol tools: no group governs them.
+  equipped.set(applyResetEquippedTools(equipped.get(), ['terminal']).equipped);
+  const afterReset = bundle.buildDeclarations().map(declaration => declaration.name);
+  for (const toolName of MEMORY_TOOL_NAMES) {
+    assert.ok(afterReset.includes(toolName), toolName);
+  }
 });

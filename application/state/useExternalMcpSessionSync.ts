@@ -6,6 +6,7 @@ import type { Host, PortForwardingRule, TerminalSession } from '../../types';
 import { STORAGE_KEY_AI_EXTERNAL_MCP_ENABLED } from '../../infrastructure/config/storageKeys';
 import { huntianBridge } from '../../infrastructure/services/huntianBridge';
 import { AI_STATE_CHANGED_EVENT } from './aiStateEvents';
+import { getSessionRemoteIp } from './useServerStats';
 import { readExternalMcpStoredEnabled } from './useExternalMcpToggleState';
 
 const EXTERNAL_MCP_CHAT_SESSION_ID = '__external_mcp__';
@@ -115,6 +116,7 @@ export function useExternalMcpSessionSync({
       return buildAITerminalSessionInfo(session, host, localOs, {
         allHosts: hosts,
         portForwardingRules,
+        ...getSessionRemoteIp(session.id),
       });
     });
   }, [sessions, sessionHostsMap, hosts, portForwardingRules]);

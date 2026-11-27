@@ -16,6 +16,14 @@ const { createMcpRegistry } = require("./mcpRegistry.cjs");
 const { createMcpSecretStore } = require("./mcpSecrets.cjs");
 const { createMcpStdioHost } = require("./mcpStdio.cjs");
 const { performMcpHttpRequest } = require("./mcpHttp.cjs");
+const { createMemoryStore } = require("./memoryStore.cjs");
+const { createManifestStore } = require("./manifest.cjs");
+const { skillsImportMigration } = require("./migrations/skillsImport.cjs");
+const { createInstructionsStore } = require("./instructions.cjs");
+const { createSkillsProposedStore } = require("./skillsProposed.cjs");
+const { createExportBundle } = require("./exportBundle.cjs");
+const { createDiagnosticsLog } = require("./logs.cjs");
+const { createPolicyRulesStore } = require("./policyRules.cjs");
 
 let defaultStores = null;
 
@@ -34,6 +42,76 @@ function knownCapabilityIds() {
   }
 }
 
+/**
+ * Builds the whole HuntianAgent store graph for one data-home root. Shared
+ * by the lazily-created default stores and the handler tests, so the wiring
+ * (settings feed, audit feed, migration kick-off) exists exactly once.
+ */
+function createHuntianAgentStores({
+  root,
+  safeStorage = null,
+  MessageChannelMain = undefined,
+  clock = Date.now,
+  knownCapabilities = undefined,
+} = {}) {
+  const sessionStore = createSessionStore({ root });
+  const auditLog = createAuditLog({ root });
+  const settingsStore = createSettingsStore({ root });
+  const diagnosticsLog = createDiagnosticsLog({ root, clock });
+  const memoryStore = createMemoryStore({ root, getSettings: () => settingsStore.read(), clock });
+  const instructionsStore = createInstructionsStore({ root, getSettings: () => settingsStore.read() });
+  const skillsProposed = createSkillsProposedStore({ root, clock });
+  const exportBundle = createExportBundle({ root, memoryStore, auditLog, clock });
+  const policyRules = createPolicyRulesStore({ root, auditLog, clock });
+  const mcpSecrets = createMcpSecretStore({ root, safeStorage });
+  const mcpRegistry = createMcpRegistry({
+    root,
+    resolveSecret: (secretRef) => mcpSecrets.get(secretRef),
+  });
+  const mcpStdioHost = createMcpStdioHost({ MessageChannelMain });
+
+  // Migrations run once per launch, manifest-keyed. Fire-and-forget with a
+  // tracked promise: skills channels await it, everything else is unaffected
+  // (the skills-import migration only touches skills/).
+  const manifestStore = createManifestStore({
+    root,
+    clock,
+    migrations: [skillsImportMigration],
+  });
+  const migrationsReady = manifestStore.runMigrations().then((result) => {
+    const failed = result.results.filter((entry) => entry.status === "failed");
+    if (failed.length > 0) {
+      void diagnosticsLog.warn("migrations", "migration sequence stopped", { failed });
+    }
+    return result;
+  }, (error) => {
+    void diagnosticsLog.error("migrations", "migration runner threw", { error: String(error?.message ?? error) });
+    return null;
+  });
+
+  return {
+    root,
+    sessionStore,
+    auditLog,
+    settingsStore,
+    diagnosticsLog,
+    memoryStore,
+    instructionsStore,
+    skillsProposed,
+    exportBundle,
+    policyRules,
+    manifestStore,
+    migrationsReady,
+    agentDefs: createAgentDefinitionStore({
+      root,
+      knownCapabilityIds: knownCapabilities ?? knownCapabilityIds(),
+    }),
+    mcpRegistry,
+    mcpSecrets,
+    mcpStdioHost,
+  };
+}
+
 function getDefaultStores() {
   if (!defaultStores) {
     const root = resolveHuntianAgentRoot();
@@ -43,27 +121,11 @@ function getDefaultStores() {
     } catch {
       electron = null;
     }
-    const mcpSecrets = createMcpSecretStore({
+    defaultStores = createHuntianAgentStores({
       root,
       safeStorage: electron?.safeStorage ?? null,
-    });
-    const mcpRegistry = createMcpRegistry({
-      root,
-      resolveSecret: (secretRef) => mcpSecrets.get(secretRef),
-    });
-    const mcpStdioHost = createMcpStdioHost({
       MessageChannelMain: electron?.MessageChannelMain,
     });
-    defaultStores = {
-      root,
-      sessionStore: createSessionStore({ root }),
-      auditLog: createAuditLog({ root }),
-      settingsStore: createSettingsStore({ root }),
-      agentDefs: createAgentDefinitionStore({ root, knownCapabilityIds: knownCapabilityIds() }),
-      mcpRegistry,
-      mcpSecrets,
-      mcpStdioHost,
-    };
   }
   return defaultStores;
 }
@@ -156,6 +218,111 @@ function registerHuntianAgentHandlers({ ipcMain, validateSender, stores }) {
     return get().auditLog.pruneOldAudits();
   });
 
+  // --- long-term memory (huntianAgent.md §memory) --------------------------------
+  handle("huntian:agent:memory:propose", async (_event, { input }) => {
+    return { ok: true, result: await get().memoryStore.propose(input ?? {}) };
+  });
+  handle("huntian:agent:memory:update", async (_event, { input }) => {
+    return { ok: true, result: await get().memoryStore.update(input ?? {}) };
+  });
+  handle("huntian:agent:memory:recall", async (_event, { query }) => {
+    return { ok: true, ...(await get().memoryStore.recall(query ?? {})) };
+  });
+  handle("huntian:agent:memory:injection", async (_event, { query }) => {
+    return { ok: true, injection: await get().memoryStore.readInjection(query ?? {}) };
+  });
+  handle("huntian:agent:memory:list", async (_event, { target }) => {
+    return { ok: true, partitions: await get().memoryStore.list(target) };
+  });
+  handle("huntian:agent:memory:remove", async (_event, { id, target }) => {
+    return { ok: true, result: await get().memoryStore.remove({ id, target, actor: "user" }) };
+  });
+  handle("huntian:agent:memory:clear", async (_event, { target }) => {
+    return { ok: true, result: await get().memoryStore.clearPartition(target) };
+  });
+  handle("huntian:agent:memory:bind-host", async (_event, { binding }) => {
+    return { ok: true, result: await get().memoryStore.bindHost(binding ?? {}) };
+  });
+  // Scope derivation lives in the main process so the scopeKey grammar
+  // (scopeKey.cjs) has exactly one implementation. The renderer supplies the
+  // trusted IP it probed (P10d) plus host identity; trust decisions were
+  // already made upstream by ipProbe/sessionOps.
+  handle("huntian:agent:memory:resolve-scope", async (_event, { serverIp, hostId, hostname, source }) => {
+    const { deriveScope } = require("./scopeKey.cjs");
+    const derived = deriveScope({ serverIp, hostId });
+    const fromIp = derived.kind === "ip4" || derived.kind === "ip6";
+    const scope = {
+      ...derived,
+      ...(fromIp ? { serverIp: derived.canonical } : {}),
+      ...(hostname ? { hostname } : {}),
+      source: fromIp ? (source === "socket-direct" ? "socket-direct" : "ssh-connection") : "host-fallback",
+      resolvedAt: Date.now(),
+    };
+    return { ok: true, scope };
+  });
+  handle("huntian:agent:memory:prune", async () => {
+    return { ok: true, result: await get().memoryStore.prune() };
+  });
+
+  // --- INSTRUCTIONS.md (human-owned; the agent never writes it) -------------------
+  handle("huntian:agent:instructions:get", async () => {
+    return { ok: true, text: await get().instructionsStore.read() };
+  });
+  handle("huntian:agent:instructions:set", async (_event, { text }) => {
+    await get().instructionsStore.write(text ?? "");
+    return { ok: true, text: await get().instructionsStore.read() };
+  });
+  handle("huntian:agent:instructions:injection", async (_event, { budget }) => {
+    return { ok: true, text: await get().instructionsStore.buildInjection(budget === undefined ? {} : { budget }) };
+  });
+
+  // --- skills/_proposed (agent proposes, human publishes) --------------------------
+  // Publishing depends on the skills-import migration having run (an imported
+  // slug must not be clobbered by a proposal published mid-migration).
+  const afterMigrations = async () => {
+    const stores = get();
+    if (stores.migrationsReady) await stores.migrationsReady;
+    return stores;
+  };
+  handle("huntian:agent:skills:proposed:list", async () => {
+    const stores = await afterMigrations();
+    return { ok: true, proposals: await stores.skillsProposed.list() };
+  });
+  handle("huntian:agent:skills:proposed:propose", async (_event, { slug, content, name, description }) => {
+    const stores = await afterMigrations();
+    return { ok: true, result: await stores.skillsProposed.propose({ slug, content, name, description }) };
+  });
+  handle("huntian:agent:skills:proposed:publish", async (_event, { slug }) => {
+    const stores = await afterMigrations();
+    return { ok: true, result: await stores.skillsProposed.publish(slug) };
+  });
+  handle("huntian:agent:skills:proposed:dismiss", async (_event, { slug }) => {
+    const stores = await afterMigrations();
+    return { ok: true, result: await stores.skillsProposed.dismiss(slug) };
+  });
+  handle("huntian:agent:skills:proposed:prune", async () => {
+    const stores = await afterMigrations();
+    return { ok: true, pruned: await stores.skillsProposed.pruneExpired() };
+  });
+
+  // --- policy/rules.json (operator-owned; the agent never writes it) -----------------
+  handle("huntian:agent:policy:load", async () => {
+    const { rules, removedBuiltins } = await get().policyRules.load();
+    return { ok: true, rules, removedBuiltins };
+  });
+  handle("huntian:agent:policy:save", async (_event, { rules, removedBuiltins }) => {
+    const saved = await get().policyRules.save(rules ?? [], { removedBuiltins });
+    return { ok: true, ...saved };
+  });
+  handle("huntian:agent:policy:delete-builtin", async (_event, { ruleId, confirmed, reason }) => {
+    return { ok: true, result: await get().policyRules.deleteBuiltin({ ruleId, confirmed, reason }) };
+  });
+
+  // --- exports -----------------------------------------------------------------------
+  handle("huntian:agent:export:memory", async (_event, { chatSessionId, target }) => {
+    return await get().exportBundle.exportMemory({ chatSessionId, target });
+  });
+
   // --- MCP servers (spec.md §8.1) -----------------------------------------------
   handle("huntian:agent:mcp:servers:list", async () => {
     return { ok: true, servers: await get().mcpRegistry.readServers() };
@@ -233,6 +400,7 @@ function registerHuntianAgentHandlers({ ipcMain, validateSender, stores }) {
 
 module.exports = {
   registerHuntianAgentHandlers,
+  createHuntianAgentStores,
   resolveHuntianAgentRoot,
   _resetDefaultStoresForTests: () => { defaultStores = null; },
 };

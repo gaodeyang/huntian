@@ -5,6 +5,7 @@ const { GPU_ASSIGNMENT, parseGpuStats, withCachedMonitorGpu, cacheFullGpuStats, 
 const { executeBoundedSshCommand } = require("../boundedSshExec.cjs");
 const { readLocalSessionCwd } = require("../localSessionCwd.cjs");
 const { listInteractiveShellPids } = require("../sshInteractiveShells.cjs");
+const { parseSshConnection } = require("../ai/huntianAgent/ipProbe.cjs");
 function extraExecUnsupportedError(session) {
   if (!session?.singleChannelSsh) return null;
   console.log("[SSH] skipped extra exec on single-channel session", session.hostname || "");
@@ -1224,7 +1225,9 @@ function createSessionOpsApi(ctx) {
         `nowsec=$(date +%s 2>/dev/null || echo "0")`,
         `uptime=$(awk -v n="$nowsec" -v b="$bootsec" 'BEGIN{if(n>0&&b>0)printf "%.0f",n-b}')`,
         `loadavg=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1" "$2" "$3"}')`,
-        `echo "CPU:$cpupct|CORES:$cores|MEMINFO:$memtotal $memfree 0 $memcached $swaptotal $swapfree|PROCS:$procs|DISKS:$disks|NET:$net|HOST:$hostname_value|OS:$osname|KERNEL:$kernel|UPTIME:$uptime|LOAD:$loadavg"`,
+        // HOSTIP carries the whole SSH_CONNECTION variable; field selection
+        // happens in JS (ipProbe.cjs) — it is the memory-scope server IP.
+        `echo "CPU:$cpupct|CORES:$cores|MEMINFO:$memtotal $memfree 0 $memcached $swaptotal $swapfree|PROCS:$procs|DISKS:$disks|NET:$net|HOST:$hostname_value|HOSTIP:$SSH_CONNECTION|OS:$osname|KERNEL:$kernel|UPTIME:$uptime|LOAD:$loadavg"`,
       ].filter(command => !session._monitorStats || !command.startsWith('procs=')).join('; ');
 
       // Prefer df's filesystem type column so FUSE mounts can be identified
@@ -1331,7 +1334,9 @@ function createSessionOpsApi(ctx) {
         DISK_IO_ASSIGNMENT,
         PARTITION_IO_ASSIGNMENT,
         // Output all stats (using CPURAW and PERCORERAW instead of CPU and PERCORE)
-        `echo "CPURAW:$cpuraw|CORES:$cores|PERCORERAW:$percoreraw|MEMINFO:$meminfo|PROCS:$procs|NET:$net|GPU:$gpustat|DISKIO:$diskio|PARTITIONIO:$partitionio|DISKMOUNTS:$diskmounts|HOST:$hostname_value|OS:$osname|KERNEL:$kernel|UPTIME:$uptime|LOAD:$loadavg"`
+        // HOSTIP carries the whole SSH_CONNECTION variable; field selection
+        // happens in JS (ipProbe.cjs) — it is the memory-scope server IP.
+        `echo "CPURAW:$cpuraw|CORES:$cores|PERCORERAW:$percoreraw|MEMINFO:$meminfo|PROCS:$procs|NET:$net|GPU:$gpustat|DISKIO:$diskio|PARTITIONIO:$partitionio|DISKMOUNTS:$diskmounts|HOST:$hostname_value|HOSTIP:$SSH_CONNECTION|OS:$osname|KERNEL:$kernel|UPTIME:$uptime|LOAD:$loadavg"`
       ].filter(command => !session._monitorStats || (!command.startsWith('procs=') && !command.startsWith('gpustat='))).join('; ');
 
       // Client-side run bound shared by the stats and disk probes; the remote
@@ -1465,6 +1470,8 @@ function createSessionOpsApi(ctx) {
             let diskMounts = "";
             let networkInterfaces = [];  // Array of { name, rxBytes, txBytes }
             let hostname = "";
+            let remoteIp = null;
+            let remoteIpSource = null;
             let osName = "";
             let kernelRelease = "";
             let uptimeSeconds = null;
@@ -1610,6 +1617,12 @@ function createSessionOpsApi(ctx) {
                 ({gpu,gpuName,gpuMemUsed,gpuMemTotal,gpus}=parseGpuStats(part));
               } else if (part.startsWith('HOST:')) {
                 hostname = part.substring(5).trim();
+              } else if (part.startsWith('HOSTIP:')) {
+                const probedIp = parseSshConnection(part.substring(7));
+                if (probedIp) {
+                  remoteIp = probedIp;
+                  remoteIpSource = 'ssh-connection';
+                }
               } else if (part.startsWith('OS:')) {
                 osName = part.substring(3).trim();
               } else if (part.startsWith('KERNEL:')) {
@@ -1786,6 +1799,8 @@ function createSessionOpsApi(ctx) {
                 responseLatencyMs, // Existing stats exec acknowledgement (ms), including remote channel setup
                 netInterfaces, // Per-interface network stats
                 hostname,
+                remoteIp,        // Memory-scope server IP from SSH_CONNECTION field 3
+                remoteIpSource,  // 'ssh-connection' when probed, else null
                 osName,
                 kernelRelease,
                 uptimeSeconds,

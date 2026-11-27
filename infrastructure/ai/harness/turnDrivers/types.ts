@@ -21,6 +21,9 @@ export interface TerminalSessionInfo {
   sessionId: string;
   hostId?: string;
   hostname: string;
+  /** Server's own IP probed from SSH_CONNECTION — the memory scope key. */
+  remoteIp?: string | null;
+  remoteIpSource?: string | null;
   label: string;
   os?: string;
   username?: string;

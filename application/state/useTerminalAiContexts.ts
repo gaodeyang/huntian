@@ -7,6 +7,7 @@ import {
   type AIPanelContext,
 } from '../../domain/buildAITerminalSessionInfo';
 import { collectSessionIds } from '../../domain/workspace';
+import { getSessionRemoteIp } from './useServerStats';
 import type { TerminalContextReader } from '../../domain/terminalContextRead';
 import { detectLocalOs } from '../../lib/localShell';
 import type { Host, PortForwardingRule, TerminalSession, Workspace } from '../../types';
@@ -65,7 +66,7 @@ export function useTerminalAiContexts({
               sessionById.get(sessionId),
               sessionHostsMap.get(sessionId),
               localOs,
-              { allHosts, portForwardingRules },
+              { allHosts, portForwardingRules, ...getSessionRemoteIp(sessionId) },
             ),
           ),
         });
@@ -85,7 +86,7 @@ export function useTerminalAiContexts({
             session,
             sessionHostsMap.get(session.id),
             localOs,
-            { allHosts, portForwardingRules },
+            { allHosts, portForwardingRules, ...getSessionRemoteIp(session.id) },
           ),
         ],
       });
@@ -123,6 +124,7 @@ export function useTerminalAiContexts({
         return buildAITerminalSessionInfo(session, host, localOs, {
           allHosts: latestHosts,
           portForwardingRules: portForwardingRulesRef.current,
+          ...getSessionRemoteIp(sid),
         });
       }),
       workspaceId: scope.type === 'workspace' ? scope.targetId : undefined,

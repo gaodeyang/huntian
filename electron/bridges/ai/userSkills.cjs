@@ -1,7 +1,9 @@
 const fsPromises = require("node:fs/promises");
 const path = require("node:path");
 
-const USER_SKILLS_DIR_NAME = "Skills";
+// Lowercase to match the HuntianAgent data-home layout (skills/), which the
+// skills-import migration and skillsProposed both write to.
+const USER_SKILLS_DIR_NAME = "skills";
 const USER_SKILLS_README_NAME = "README.txt";
 const MAX_SKILL_BYTES = 24 * 1024;
 const MAX_DESCRIPTION_LENGTH = 500;
@@ -19,7 +21,7 @@ const USER_SKILLS_README_CONTENT = [
   "Each skill folder must contain a SKILL.md file.",
   "",
   "Example layout:",
-  "  Skills/",
+  "  skills/",
   "    My Skill/",
   "      SKILL.md",
   "",
@@ -134,7 +136,10 @@ function getUserSkillsDir(electronApp) {
   if (!userDataDir) {
     throw new Error("Electron app userData path is unavailable.");
   }
-  return path.join(userDataDir, USER_SKILLS_DIR_NAME);
+  // HuntianAgent data home (huntianAgent.md §skills): the legacy
+  // <userData>/Skills/ directory is migrated here once by migration #1
+  // (manifest-keyed); the old directory is left untouched as a backup.
+  return path.join(userDataDir, "HuntianAgent", USER_SKILLS_DIR_NAME);
 }
 
 async function ensureUserSkillsDir(electronApp) {
@@ -167,6 +172,9 @@ async function scanUserSkills(electronApp) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
 
     const dirName = entry.name;
+    // skills/_proposed is the agent's staging area: proposals never execute
+    // and never inject until a human publishes them (huntianAgent.md §skills).
+    if (dirName === "_proposed") continue;
     // Basic path traversal protection: skip any directory name containing path separators
     if (dirName.includes("/") || dirName.includes("\\") || dirName === ".." || dirName === ".") {
       continue;

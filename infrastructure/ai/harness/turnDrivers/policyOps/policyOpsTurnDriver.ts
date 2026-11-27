@@ -73,6 +73,13 @@ import type { PluginBridgeSurface } from '../../externalTools/pluginToolPool';
 import { mergeExternalToolSnapshots } from '../../externalTools/merge';
 import { EMPTY_EXTERNAL_TOOL_SNAPSHOT } from '../../externalTools/types';
 import type { ExternalToolSnapshot } from '../../externalTools/types';
+import { createInstructionsMiddleware } from '../../memory/instructionsMiddleware';
+import {
+  createMemoryMiddleware,
+  type MemoryInjectionQuery,
+} from '../../memory/memoryMiddleware';
+import type { MemoryTurnHost } from '../../memory/memoryTools';
+import { buildMemoryInjectionQuery, resolveTurnMemoryHosts } from '../../memory/turnHosts';
 import { globalOpsPlanStore, sharedPlanGrantStore } from '../../policy/planStore';
 import { initGlobalPlanPersistence } from '../../policy/planPersistence';
 import { initGlobalAuditLog } from '../../policy/auditLog';
@@ -256,6 +263,15 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // ask_user scope: a single-session scope names the machine the question is
   // about; multi-session scopes stay unscoped so the card does not mislead.
   const [singleSession] = context.terminalSessions;
+  // Memory scope resolution (huntianAgent.md §write-protocol step 1). The
+  // turn's bound target session wins; a multi-host turn narrows to the single
+  // host the session state has actually touched, else stays ambiguous — the
+  // tool layer refuses to guess.
+  const resolveMemoryHosts = (): MemoryTurnHost[] => resolveTurnMemoryHosts(
+    context.terminalSessions,
+    Object.keys(ctx.sessionStateStore.get(sessionId).activeHosts),
+  );
+  const resolveMemoryQuery = (): MemoryInjectionQuery => buildMemoryInjectionQuery(resolveMemoryHosts());
   const effectivePermissionMode = context.permissionMode ?? context.globalPermissionMode;
   // plan_propose (built with the bundle) needs the ToolRunner, which needs the
   // bundle — the ref breaks the cycle; it is assigned right after the chain
@@ -329,6 +345,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     allowedCapabilityIds: context.allowedCapabilityIds,
     turnId: ctx.turnId,
     externalTools: () => externalTools(),
+    memory: { getTurnHosts: resolveMemoryHosts },
     ...(singleSession
       ? {
         interactionScope: {
@@ -454,6 +471,11 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
         }
         : {}),
     }),
+    // Phase 10 — long-term memory (huntianAgent.md §memory): index-only
+    // injection under one staleness banner, plus the human-owned
+    // INSTRUCTIONS.md appended to the system prompt on every turn.
+    createMemoryMiddleware({ getQuery: resolveMemoryQuery }),
+    createInstructionsMiddleware(),
     // Registered last = outermost: the audit middleware observes every call,
     // including the ones the middlewares above deny inside it (spec.md §3.1).
     ...(auditLog ? [createAuditMiddleware({ audit: auditLog })] : []),
