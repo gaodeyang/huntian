@@ -94,6 +94,8 @@ export interface InteractionRequest {
   toolName?: string;
   title: string;
   description?: string;
+  /** Names the subagent that asked (spec.md §7) — children have no own surface. */
+  badge?: string;
   /** Why the agent is asking — shown to the user verbatim. */
   why?: string;
   options?: InteractionOption[];

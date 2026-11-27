@@ -44,6 +44,8 @@ export interface ToolRunnerDeps {
   chatSessionId: string;
   turnId: string;
   permissionMode: AIPermissionMode;
+  /** Set when the runner executes a subagent's calls (spec.md §7). */
+  subagentId?: string;
   /** Resolves host/session targets from tool args for permission rule matching. */
   resolveTarget?: (args: Record<string, unknown>) => {
     sessionId?: string;
@@ -178,6 +180,7 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
       turnId,
       abortSignal: signal,
       permissionMode,
+      ...(deps.subagentId ? { subagentId: deps.subagentId } : {}),
     };
     return chain.runOnActing(actingContext, () => executeToolCall(call, stepMessages));
   };

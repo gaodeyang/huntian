@@ -1,14 +1,7 @@
-import type { AgentActivity, AgentUsage } from '../../types';
+import type { AgentUsage } from '../../types';
+import { upsertAgentActivity } from '../../../../domain/agentActivity';
 
-export function upsertAgentActivity(
-  activities: AgentActivity[] | undefined,
-  nextActivity: AgentActivity,
-): AgentActivity[] {
-  const current = activities ?? [];
-  const existingIndex = current.findIndex((activity) => activity.id === nextActivity.id);
-  if (existingIndex < 0) return [...current, nextActivity];
-  return current.map((activity, index) => index === existingIndex ? nextActivity : activity);
-}
+export { upsertAgentActivity };
 
 export function resolveEstimatedUsageFallback(
   prompt: string,

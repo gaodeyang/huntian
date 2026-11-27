@@ -14,6 +14,29 @@ declare global {
   /** One NDJSON line of `memory/audit/<chatSessionId>.ndjson`. */
   type HuntianAgentAuditRecord = Record<string, unknown>;
 
+  /** The agent-domain settings file — one authority for agent config. */
+  interface HuntianAgentSettings {
+    v: number;
+    permissionMode: string;
+    memory: {
+      enabled: boolean;
+      userIndexBudget: number;
+      hostIndexBudget: number;
+      recallTopN: number;
+    };
+    instructionsBudget: number;
+    subagents: { maxDepth: number; maxConcurrent: number };
+  }
+
+  /** A parsed `agents/<name>.md` role definition. */
+  interface HuntianAgentDefinition {
+    name: string;
+    description: string;
+    tools: string[];
+    maxDepth?: number;
+    instruction: string;
+  }
+
   interface HuntianBridge {
     // HuntianAgent session + audit stores (<userData>/HuntianAgent/)
     huntianSessionGetPlan?(chatSessionId: string): Promise<{ ok: boolean; record?: HuntianAgentPlanRecord | null; callerWindowId?: number; error?: string }>;
@@ -31,6 +54,14 @@ declare global {
     huntianAuditRead?(chatSessionId: string): Promise<{ ok: boolean; records?: HuntianAgentAuditRecord[]; error?: string }>;
     huntianAuditExport?(chatSessionId: string): Promise<{ ok: boolean; filePath?: string; recordCount?: number; error?: string }>;
     huntianAuditPrune?(): Promise<{ ok: boolean; removed?: number; error?: string }>;
+
+    // Agent-domain settings (<userData>/HuntianAgent/settings.json).
+    huntianAgentGetSettings?(): Promise<{ ok: boolean; settings?: HuntianAgentSettings; error?: string }>;
+    huntianAgentSetSettings?(patch: Partial<HuntianAgentSettings>): Promise<{ ok: boolean; settings?: HuntianAgentSettings; error?: string }>;
+
+    // Subagent role definitions (<userData>/HuntianAgent/agents/<name>.md).
+    huntianAgentListAgentDefs?(): Promise<{ ok: boolean; definitions?: HuntianAgentDefinition[]; error?: string }>;
+    huntianAgentGetAgentDef?(name: string): Promise<{ ok: boolean; definition?: HuntianAgentDefinition | null; error?: string }>;
 
     // AI / external agents
     aiPrivacyStatus?(): Promise<{ ok: boolean; enabled?: boolean; error?: string }>;

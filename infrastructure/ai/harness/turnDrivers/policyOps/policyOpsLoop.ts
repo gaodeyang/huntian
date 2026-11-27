@@ -89,6 +89,8 @@ export interface PolicyOpsLoopInput {
     hostId?: string;
     hostname?: string;
   };
+  /** Set when this loop runs a subagent (spec.md §7); tags the audit records. */
+  subagentId?: string;
   emit: TurnDriverContext['emit'];
   ui: Pick<TurnUiCallbacks, 'addMessageToSession' | 'updateMessageById'>;
 }
@@ -203,6 +205,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     chatSessionId,
     turnId,
     permissionMode,
+    ...(input.subagentId ? { subagentId: input.subagentId } : {}),
     ...(input.resolveTarget ? { resolveTarget: input.resolveTarget } : {}),
   });
 

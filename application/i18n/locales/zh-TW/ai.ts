@@ -17,6 +17,7 @@ export const zhTWAiMessages: Messages = {
   'ai.chat.activity.plan': '計畫',
   'ai.chat.activity.webSearch': '網頁搜尋',
   'ai.chat.activity.fileChanges': '檔案變更',
+  'ai.chat.activity.subagent': '子智能體',
   'ai.chat.activity.status.running': '進行中',
   'ai.chat.activity.status.completed': '已完成',
   'ai.chat.activity.status.failed': '失敗',

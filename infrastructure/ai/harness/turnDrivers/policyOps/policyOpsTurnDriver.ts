@@ -68,7 +68,16 @@ import type { StepSessionResolution } from '../../orchestration/waveScheduler';
 import type { MiddlewareBase } from '../../middleware/types';
 import { buildHuntianSystemPrompt } from './promptBuilder';
 import { createPolicyOpsToolsBundle } from './opsTools';
+import { createAgentSpawnTool } from './opsTools/agentSpawnTool';
+import {
+  getSubagentEventBus,
+  getSubagentRegistry,
+  readSubagentSettings,
+  resolveAgentDefinition,
+  type SubagentBridge,
+} from '../../subagent/subagentRuntime';
 import { runPolicyOpsLoop } from './policyOpsLoop';
+import { createActivityRecorder } from './activityRecorder';
 import { createToolRunner, type ToolRunner } from './toolExecutor';
 import type { AgentEvent } from '../../types';
 import type { PolicyOpsTurnInput, TurnDriver, TurnDriverContext } from '../types';
@@ -241,6 +250,29 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // User-role messages injected at the next step boundary: plan rejections and
   // late answers to parked questions (spec.md §3 rejection semantics).
   const userNotices: string[] = [];
+  // The activity panel is fed from the event stream, not from the tool layer:
+  // every event that has a user-visible shape becomes an activity on the
+  // assistant message. A retry starts a fresh assistant message, so the id is
+  // resolved when the activity is written.
+  let activeAssistantMsgId = assistantMsgId;
+  const activityRecorder = createActivityRecorder({
+    chatSessionId: sessionId,
+    getAssistantMsgId: () => activeAssistantMsgId,
+    updateMessageById: ui.updateMessageById,
+  });
+  const emitTurnEvent: TurnDriverContext['emit'] = (partial) => {
+    activityRecorder.record({
+      id: partial.id ?? '',
+      type: partial.type,
+      sessionId: partial.sessionId ?? sessionId,
+      chatSessionId: partial.chatSessionId ?? sessionId,
+      backend: partial.backend ?? 'policy-ops',
+      timestamp: partial.timestamp ?? Date.now(),
+      turnId: partial.turnId ?? ctx.turnId,
+      ...partial,
+    } as AgentEvent);
+    ctx.emit(partial);
+  };
   const toolsBundle = createPolicyOpsToolsBundle({
     bridge: huntianBridge,
     getExecutorContext,
@@ -263,7 +295,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       : {}),
     planExecution: {
       getRunner: () => planExec.runner,
-      emit: event => ctx.emit(event),
+      emit: event => emitTurnEvent(event),
       permissionMode: effectivePermissionMode,
       pushUserNotice: text => userNotices.push(text),
       ...(auditLog ? { audit: auditLog } : {}),
@@ -287,6 +319,30 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // track the CURRENT tool declarations, not a static list.
   const currentToolNames = (): string[] =>
     toolsBundle.buildDeclarations().map(declaration => declaration.name);
+
+  // The snapshot describes the request the model actually sees, so it is
+  // rebuilt once the tool surface is final.
+  const buildTurnContextSnapshot = () => buildPromptContextSnapshot({
+    agentKind: context.agentKind,
+    providerId: context.activeProvider.providerId,
+    modelId: activeModelId,
+    permissionMode: context.permissionMode ?? context.globalPermissionMode,
+    scopeType: context.scopeType,
+    scopeLabel: context.scopeLabel,
+    toolNames: currentToolNames(),
+    selectedSkillSlugs: context.selectedUserSkillSlugs,
+    systemPrompt,
+    webSearchEnabled: isWebSearchReady(context.webSearchConfig),
+    hostSessionIds: context.terminalSessions.map(session => session.sessionId),
+  });
+
+  const emitTurnContextSnapshot = (): void => {
+    emitTurnEvent({
+      id: `context-snapshot-${ctx.turnId}`,
+      type: 'context_snapshot',
+      snapshot: buildTurnContextSnapshot(),
+    } as AgentEvent);
+  };
 
   // Phase 3: the middleware chain gates every tool call through the permission
   // engine (5-stage evaluation, bypass-immune self-checks, builtin DENY set)
@@ -392,24 +448,6 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   }
 
   const activeModelId = context.activeModelId || context.activeProvider.defaultModel || '';
-  const promptContext = buildPromptContextSnapshot({
-    agentKind: context.agentKind,
-    providerId: context.activeProvider.providerId,
-    modelId: activeModelId,
-    permissionMode: context.permissionMode ?? context.globalPermissionMode,
-    scopeType: context.scopeType,
-    scopeLabel: context.scopeLabel,
-    toolNames: currentToolNames(),
-    selectedSkillSlugs: context.selectedUserSkillSlugs,
-    systemPrompt,
-    webSearchEnabled: isWebSearchReady(context.webSearchConfig),
-    hostSessionIds: context.terminalSessions.map(session => session.sessionId),
-  });
-  ctx.emit({
-    id: `context-snapshot-${ctx.turnId}`,
-    type: 'context_snapshot',
-    snapshot: promptContext,
-  } as AgentEvent);
   const continuationContext = createContinuationContext(
     context.activeProvider.id,
     context.activeProvider.providerId,
@@ -472,9 +510,54 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       });
     } catch (e) {
       console.error('[huntian-AI] Model creation failed:', e);
+      // The snapshot still describes the request that was attempted.
+      emitTurnContextSnapshot();
       ui.reportStreamError(sessionId, signal, `Model creation failed: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
+
+    // Phase 8 — subagents (spec.md §7). The spawn tool needs the model, which
+    // exists only now, so it joins the tool surface after the bundle was
+    // built. It is a harness meta tool: it never reaches the capability
+    // catalog, so no other agent surface gains a spawning tool.
+    // The agent-domain bridge surface is optional: without the data home the
+    // spawn tool falls back to the compiled-in defaults.
+    const subagentBridge = huntianBridge as typeof huntianBridge & SubagentBridge;
+    const subagentSettings = await readSubagentSettings(subagentBridge);
+    toolsBundle.registerHarnessTool(createAgentSpawnTool({
+      parentBundle: toolsBundle,
+      model,
+      modelId: activeModelId,
+      providerId: context.activeProvider.providerId,
+      chatSessionId: sessionId,
+      turnId: ctx.turnId,
+      permissionMode: effectivePermissionMode,
+      scopeType: context.scopeType,
+      ...(context.scopeLabel ? { scopeLabel: context.scopeLabel } : {}),
+      signal,
+      systemInstructions: systemPrompt,
+      maxSteps: maxIterations,
+      depth: 0,
+      maxDepth: subagentSettings.maxDepth,
+      registry: getSubagentRegistry(sessionId),
+      eventBus: getSubagentEventBus(sessionId),
+      emit: event => emitTurnEvent(event),
+      resolveDefinition: name => resolveAgentDefinition(subagentBridge, name),
+      settings: subagentSettings,
+      ...(singleSession
+        ? {
+          interactionScope: {
+            sessionId: singleSession.sessionId,
+            ...(singleSession.hostId ? { hostId: singleSession.hostId } : {}),
+          },
+        }
+        : {}),
+      ...(auditLog ? { audit: auditLog } : {}),
+    }));
+
+    // The snapshot is taken after the tool surface is final: the spawn tool
+    // is part of the request the model actually sees.
+    emitTurnContextSnapshot();
 
     const contextWindow = resolveContextWindow({
       provider: context.activeProvider,
@@ -545,7 +628,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
         compressForRequestTooLargeRetry: options.compressForRequestTooLargeRetry,
         protectRecentMessages: options.protectRecentMessages,
         onCompactionStart: (trigger) => {
-          ctx.emit({
+          emitTurnEvent({
             id: `compaction-start-${Date.now()}`,
             type: 'compaction_start',
             sessionId,
@@ -555,7 +638,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
           } as AgentEvent);
         },
         onCompaction: (trace) => {
-          ctx.emit({
+          emitTurnEvent({
             id: `compaction-${Date.now()}`,
             type: 'compaction',
             trace,
@@ -578,11 +661,11 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     };
 
     const emitContextSnapshot = (messages: ModelMessage[]) => {
-      ctx.emit({
+      emitTurnEvent({
         id: `context-snapshot-${Date.now()}-${ctx.turnId}`,
         type: 'context_snapshot',
         snapshot: {
-          ...promptContext,
+          ...buildTurnContextSnapshot(),
           contextWindow,
           estimatedInputTokens: computeTotalInputTokens({
             messages,
@@ -651,7 +734,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       scopeType: context.scopeType,
       scopeLabel: context.scopeLabel,
       userGoal: extractLatestUserGoal(messagesForStream),
-      promptContext,
+      promptContext: buildTurnContextSnapshot(),
     });
 
     const endpoint = resolveProviderEndpoint(
@@ -700,7 +783,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
           maxOutputTokens: compactionMaxOutputTokens,
           toolOutputStore: ctx.toolOutputStore,
           runtimeContext: stepRuntimeContext,
-          onEvent: (event) => ctx.emit(event),
+          onEvent: (event) => emitTurnEvent(event),
         });
         // Prefix-mutating step prep invalidates Anthropic preserved-thinking
         // signatures on the retained tail (#4073).
@@ -737,7 +820,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       middleware,
       runner: planExec.runner,
       resolveTarget,
-      emit: event => ctx.emit(event),
+      emit: event => emitTurnEvent(event),
       ui: {
         addMessageToSession: ui.addMessageToSession,
         updateMessageById: ui.updateMessageById,
@@ -795,6 +878,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
             retryBaseMessages = buildSdkMessages(latestSession.messages, false, latestSession.contextCompaction);
           }
           retryAssistantMsgId = beginRetryAssistantMessage();
+          activeAssistantMsgId = retryAssistantMsgId;
         } else {
           resetAssistantForRetry();
         }
@@ -829,6 +913,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
             retryBaseMessages = prepareMessagesForStream(retryBaseMessages);
           }
           retryAssistantMsgId = beginRetryAssistantMessage();
+          activeAssistantMsgId = retryAssistantMsgId;
         } else {
           resetAssistantForRetry();
         }

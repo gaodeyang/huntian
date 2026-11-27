@@ -69,6 +69,18 @@ export interface PolicyOpsToolsBundle extends CattyToolsBundle {
   isKnownTool(toolName: string): boolean;
   /** The tool is callable right now. */
   isToolEquipped(toolName: string): boolean;
+  /**
+   * Registers a harness-local tool after construction. The model instance is
+   * created after the bundle (the spawn tool needs it), so tools that depend
+   * on it join the surface late.
+   */
+  registerHarnessTool(registration: HarnessToolRegistration): void;
+}
+
+export interface HarnessToolRegistration {
+  name: string;
+  tool: CattyToolsBundle['tools'][string];
+  declaration: LanguageModelV4FunctionTool;
 }
 
 /**
@@ -196,6 +208,9 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
 
   const capabilityByToolName = new Map(specs.map(spec => [spec.toolName, spec.capabilityId]));
   const catalogTools = bundle.tools;
+  // Harness-local tools registered after construction (the spawn tool needs
+  // the model, which is created after the bundle).
+  const registeredTools = new Map<string, HarnessToolRegistration>();
 
   const buildTools = (): Record<string, CattyToolsBundle['tools'][string]> => {
     const current = equipped.get();
@@ -205,6 +220,9 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
       if (capabilityId === undefined) continue;
       if (!isCapabilityAvailable(current, capabilityId)) continue;
       active[toolName] = toolEntry;
+    }
+    for (const [toolName, registration] of registeredTools) {
+      active[toolName] = registration.tool;
     }
     return active;
   };
@@ -220,6 +238,7 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
       todoWriteDeclaration(),
       todoReadDeclaration(),
       ...(planPropose ? [planProposeDeclaration(), planResumeDeclaration()] : []),
+      ...[...registeredTools.values()].map(registration => registration.declaration),
     ];
   };
 
@@ -240,12 +259,15 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     equipped,
     buildDeclarations,
     buildTools,
-    isKnownTool: (toolName) => knownToolNames.has(toolName),
+    isKnownTool: (toolName) => knownToolNames.has(toolName) || registeredTools.has(toolName),
     isToolEquipped: (toolName) => {
-      if (metaTools[toolName]) return true;
+      if (metaTools[toolName] || registeredTools.has(toolName)) return true;
       const capabilityId = capabilityByToolName.get(toolName);
       if (capabilityId === undefined) return false;
       return isCapabilityAvailable(equipped.get(), capabilityId);
+    },
+    registerHarnessTool: (registration) => {
+      registeredTools.set(registration.name, registration);
     },
   };
 }

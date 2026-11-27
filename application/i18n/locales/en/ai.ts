@@ -17,6 +17,7 @@ export const enAiMessages: Messages = {
   'ai.chat.activity.plan': 'Plan',
   'ai.chat.activity.webSearch': 'Web search',
   'ai.chat.activity.fileChanges': 'File changes',
+  'ai.chat.activity.subagent': 'Subagent',
   'ai.chat.activity.status.running': 'Running',
   'ai.chat.activity.status.completed': 'Completed',
   'ai.chat.activity.status.failed': 'Failed',

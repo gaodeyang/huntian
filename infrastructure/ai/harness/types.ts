@@ -31,7 +31,8 @@ export type AgentEventType =
   | 'error'
   | 'turn_end'
   | 'interaction_requested'
-  | 'interaction_resolved';
+  | 'interaction_resolved'
+  | 'subagent_exposed';
 
 export type AgentBackend = 'catty' | 'policy-ops' | 'external-sdk';
 
@@ -233,6 +234,21 @@ export interface InteractionResolvedEvent extends AgentEventBase {
   toolCallId?: string;
 }
 
+/**
+ * A child agent run became visible to the user (spec.md §7). The child's own
+ * messages never enter the parent's history — this event is how the user
+ * learns that the work happened at all.
+ */
+export interface SubagentExposedEvent extends AgentEventBase {
+  type: 'subagent_exposed';
+  subagentId: string;
+  name: string;
+  instruction: string;
+  status: 'running' | 'completed' | 'failed';
+  /** The child's final answer; present once it completed. */
+  result?: string;
+}
+
 export type AgentEvent =
   | TurnStartEvent
   | ContextSnapshotEvent
@@ -254,7 +270,8 @@ export type AgentEvent =
   | ErrorEvent
   | TurnEndEvent
   | InteractionRequestedEvent
-  | InteractionResolvedEvent;
+  | InteractionResolvedEvent
+  | SubagentExposedEvent;
 
 export type AgentEventListener = (event: AgentEvent) => void;
 

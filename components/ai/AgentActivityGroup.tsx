@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -97,6 +98,32 @@ const AgentActivityGroup: React.FC<AgentActivityGroupProps> = ({
                         · {statusLabel(activity.status, t)}
                       </span>
                     </div>
+                  </div>
+                );
+              }
+
+              if (activity.type === 'subagent') {
+                return (
+                  <div key={activity.id} className="space-y-1.5">
+                    <div className="flex items-center gap-1.5 font-medium text-foreground/80">
+                      {activity.status === 'running'
+                        ? <Loader2 size={12} className="animate-spin" />
+                        : activity.status === 'failed'
+                          ? <AlertTriangle size={12} className="text-destructive" />
+                          : <Bot size={12} />}
+                      <span>{t('ai.chat.activity.subagent')}</span>
+                      <span className="font-normal text-muted-foreground">
+                        · {activity.name}
+                      </span>
+                      <span className="ml-auto text-muted-foreground/70">
+                        {statusLabel(activity.status, t)}
+                      </span>
+                    </div>
+                    {activity.result && (
+                      <div className="break-words pl-0.5 text-muted-foreground">
+                        {activity.result}
+                      </div>
+                    )}
                   </div>
                 );
               }

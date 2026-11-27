@@ -16,7 +16,7 @@
  */
 
 import React, { useCallback, useId, useMemo, useState } from 'react';
-import { MessageCircleQuestion } from 'lucide-react';
+import { Bot, MessageCircleQuestion } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import {
   buildInteractionFormContent,
@@ -239,6 +239,12 @@ export const InteractionCard: React.FC<InteractionCardProps> = ({
           <div className="text-sm font-medium">{headerTitle}</div>
           {headerDescription ? (
             <div className="text-xs text-muted-foreground leading-5">{headerDescription}</div>
+          ) : null}
+          {request.badge ? (
+            <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-muted/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+              <Bot size={10} />
+              {request.badge}
+            </div>
           ) : null}
         </div>
       </div>

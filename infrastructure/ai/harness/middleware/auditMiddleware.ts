@@ -28,6 +28,7 @@ export function createAuditMiddleware(options: AuditMiddlewareOptions = {}): Mid
       const base = {
         turnId: ctx.turnId,
         ...(ctx.call.plan ? { planId: ctx.call.plan.planId, stepId: ctx.call.plan.stepId } : {}),
+        ...(ctx.subagentId ? { subagentId: ctx.subagentId } : {}),
         capabilityId: ctx.call.capabilityId,
         toolName: ctx.call.toolName,
         toolCallId: ctx.call.toolCallId,

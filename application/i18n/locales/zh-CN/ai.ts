@@ -17,6 +17,7 @@ export const zhCNAiMessages: Messages = {
   'ai.chat.activity.plan': '计划',
   'ai.chat.activity.webSearch': '网页搜索',
   'ai.chat.activity.fileChanges': '文件变更',
+  'ai.chat.activity.subagent': '子智能体',
   'ai.chat.activity.status.running': '进行中',
   'ai.chat.activity.status.completed': '已完成',
   'ai.chat.activity.status.failed': '失败',

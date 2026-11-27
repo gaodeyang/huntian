@@ -2101,6 +2101,10 @@ function createPreloadApi(ctx) {
   huntianAuditRead: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:audit:read", { chatSessionId }),
   huntianAuditExport: async (chatSessionId) => ipcRenderer.invoke("huntian:agent:audit:export", { chatSessionId }),
   huntianAuditPrune: async () => ipcRenderer.invoke("huntian:agent:audit:prune"),
+  huntianAgentGetSettings: async () => ipcRenderer.invoke("huntian:agent:settings:get"),
+  huntianAgentSetSettings: async (patch) => ipcRenderer.invoke("huntian:agent:settings:set", { patch }),
+  huntianAgentListAgentDefs: async () => ipcRenderer.invoke("huntian:agent:agent-defs:list"),
+  huntianAgentGetAgentDef: async (name) => ipcRenderer.invoke("huntian:agent:agent-defs:get", { name }),
   aiMcpUpdateSessions: async (sessions, chatSessionId, delegationTag) => {
     return ipcRenderer.invoke("huntian:ai:mcp:update-sessions", { sessions, chatSessionId, ...(delegationTag ? { delegationTag } : {}) });
   },

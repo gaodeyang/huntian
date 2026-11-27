@@ -17,6 +17,7 @@ export const esAiMessages: Messages = {
   'ai.chat.activity.plan': 'Plan',
   'ai.chat.activity.webSearch': 'Búsqueda web',
   'ai.chat.activity.fileChanges': 'Cambios de archivos',
+  'ai.chat.activity.subagent': 'Subagente',
   'ai.chat.activity.status.running': 'En ejecución',
   'ai.chat.activity.status.completed': 'Completado',
   'ai.chat.activity.status.failed': 'Falló',

@@ -68,6 +68,8 @@ export interface ActingContext {
   turnId: string;
   abortSignal: AbortSignal;
   permissionMode: AIPermissionMode | PermissionMode;
+  /** Set when the call runs inside a subagent (spec.md §7). */
+  subagentId?: string;
 }
 
 /** The normalized tool-result the loop writes into the role:'tool' message. */

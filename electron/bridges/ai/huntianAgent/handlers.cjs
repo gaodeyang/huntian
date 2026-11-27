@@ -10,12 +10,24 @@ const path = require("node:path");
 
 const { createSessionStore } = require("./sessionStore.cjs");
 const { createAuditLog } = require("./auditLog.cjs");
+const { createSettingsStore } = require("./settings.cjs");
+const { createAgentDefinitionStore } = require("./agentDefs.cjs");
 
 let defaultStores = null;
 
 function resolveHuntianAgentRoot() {
   const { app } = require("electron");
   return path.join(app.getPath("userData"), "HuntianAgent");
+}
+
+/** Every capability id in the catalog — the source of truth for a definition's tool list. */
+function knownCapabilityIds() {
+  try {
+    const { ALL_CAPABILITIES } = require("../../capabilities/catalog/index.cjs");
+    return new Set(ALL_CAPABILITIES.map(capability => capability.id));
+  } catch {
+    return new Set();
+  }
 }
 
 function getDefaultStores() {
@@ -25,6 +37,8 @@ function getDefaultStores() {
       root,
       sessionStore: createSessionStore({ root }),
       auditLog: createAuditLog({ root }),
+      settingsStore: createSettingsStore({ root }),
+      agentDefs: createAgentDefinitionStore({ root, knownCapabilityIds: knownCapabilityIds() }),
     };
   }
   return defaultStores;
@@ -85,6 +99,23 @@ function registerHuntianAgentHandlers({ ipcMain, validateSender, stores }) {
   });
   handle("huntian:agent:session:delete", async (_event, { chatSessionId }) => {
     return get().sessionStore.deleteSession(chatSessionId);
+  });
+
+  // --- settings -----------------------------------------------------------------
+  handle("huntian:agent:settings:get", async () => {
+    return { ok: true, settings: await get().settingsStore.read() };
+  });
+  handle("huntian:agent:settings:set", async (_event, { patch }) => {
+    return { ok: true, settings: await get().settingsStore.write(patch) };
+  });
+
+  // --- subagent role definitions -------------------------------------------------
+  handle("huntian:agent:agent-defs:list", async () => {
+    return { ok: true, definitions: await get().agentDefs.listDefinitions() };
+  });
+  handle("huntian:agent:agent-defs:get", async (_event, { name }) => {
+    const definition = await get().agentDefs.readDefinition(name);
+    return { ok: true, definition: definition ?? null };
   });
 
   // --- audit --------------------------------------------------------------------

@@ -56,6 +56,8 @@ export type AuditRecord = {
   turnId?: string;
   planId?: string;
   stepId?: string;
+  /** Set when the record was produced by a subagent (spec.md §7). */
+  subagentId?: string;
   capabilityId?: string;
   toolName?: string;
   toolCallId?: string;

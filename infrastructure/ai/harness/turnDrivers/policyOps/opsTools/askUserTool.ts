@@ -89,6 +89,8 @@ export interface CreateAskUserToolDeps {
   requestInteraction?: typeof defaultRequestInteraction;
   /** Where deferred questions park until the next turn re-raises them (§4.6). */
   planStore?: OpsPlanStore;
+  /** Subagent name shown on the card (spec.md §7) — the question lands in the parent chat. */
+  badge?: string;
 }
 
 /**
@@ -136,6 +138,7 @@ export function createAskUserTool(deps: CreateAskUserToolDeps): CattyToolsBundle
         toolName: ASK_USER_TOOL_NAME,
         title: input.question,
         ...(input.why ? { why: input.why } : {}),
+        ...(deps.badge ? { badge: deps.badge } : {}),
         ...(input.options
           ? {
             options: input.options.map(option => ({

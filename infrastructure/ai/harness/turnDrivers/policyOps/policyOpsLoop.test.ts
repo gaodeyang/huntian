@@ -101,6 +101,7 @@ function makeBundle(
     equipped: createEquippedToolsController('chat-loop-test'),
     buildTools: () => tools as unknown as PolicyOpsToolsBundle['tools'],
     buildDeclarations: () => [],
+    registerHarnessTool: () => {},
     isKnownTool: (toolName: string) => toolName in tools,
     isToolEquipped: (toolName: string) => toolName in tools,
   };
