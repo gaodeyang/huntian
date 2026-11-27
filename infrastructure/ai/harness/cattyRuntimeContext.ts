@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { HuntianBridge } from '../cattyAgent/executor';
-import type { ExecutorContext } from '../cattyAgent/executor';
+import type { HuntianBridge } from '../agentBridge';
+import type { ExecutorContext } from '../agentBridge';
 import type { AIPermissionMode, WebSearchConfig } from '../types';
 import type { ToolOutputStore } from './toolOutputStore';
 import type { ToolResultDedup } from './toolResultDedup';

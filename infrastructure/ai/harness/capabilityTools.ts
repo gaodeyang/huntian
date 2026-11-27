@@ -1,6 +1,6 @@
 import { tool } from 'ai';
 import { z } from 'zod';
-import type { ExecutorContext, HuntianBridge } from '../cattyAgent/executor';
+import type { ExecutorContext, HuntianBridge } from '../agentBridge';
 import type { TerminalContextReadRange } from '../../../domain/terminalContextRead';
 import type { AIPermissionMode } from '../types';
 import type { WebSearchConfig } from '../types';

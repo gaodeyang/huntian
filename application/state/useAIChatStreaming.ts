@@ -16,7 +16,7 @@ import type {
   ProviderConfig,
   WebSearchConfig,
 } from '../../infrastructure/ai/types';
-import type { ExecutorContext } from '../../infrastructure/ai/cattyAgent/executor';
+import type { ExecutorContext } from '../../infrastructure/ai/agentBridge';
 import { getAgentRuntime } from '../../infrastructure/ai/harness/globalAgentRuntime';
 import { stopAgentTurn } from '../../infrastructure/ai/harness/agentStop';
 import type {

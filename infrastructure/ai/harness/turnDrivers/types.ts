@@ -9,7 +9,7 @@ import type {
   ProviderConfig,
   WebSearchConfig,
 } from '../../types';
-import type { ExecutorContext } from '../../cattyAgent/executor';
+import type { ExecutorContext } from '../../agentBridge';
 import type { AgentBackend, AgentEvent, AgentEventListener } from '../types';
 import type { ToolOutputStore } from '../toolOutputStore';
 import type { ToolResultDedup } from '../toolResultDedup';

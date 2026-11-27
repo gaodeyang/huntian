@@ -1,4 +1,4 @@
-import type { HuntianBridge } from './cattyAgent/executor';
+import type { HuntianBridge } from './agentBridge';
 import type {
   OpenAIChatAssistantFields,
   ProviderContinuationOptions,

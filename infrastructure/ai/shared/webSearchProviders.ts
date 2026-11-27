@@ -9,7 +9,7 @@
  * renderer process.
  */
 
-import type { HuntianBridge } from '../cattyAgent/executor';
+import type { HuntianBridge } from '../agentBridge';
 import type { WebSearchConfig } from '../types';
 import { WEB_SEARCH_PROVIDER_PRESETS } from '../types';
 

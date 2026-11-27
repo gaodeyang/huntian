@@ -14,7 +14,7 @@ import type {
   ExternalAgentConfig,
 } from '../infrastructure/ai/types';
 import type { VaultNote } from '../domain/models';
-import type { ExecutorContext } from '../infrastructure/ai/cattyAgent/executor';
+import type { ExecutorContext } from '../infrastructure/ai/agentBridge';
 import {
   filterAgentModelPresetsForCliVersion,
   getAgentModelPresets,

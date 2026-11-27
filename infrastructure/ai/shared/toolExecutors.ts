@@ -7,9 +7,9 @@
  * adapt the return value to their own response shape.
  */
 
-import type { HuntianBridge, ExecutorContext } from '../cattyAgent/executor';
+import type { HuntianBridge, ExecutorContext } from '../agentBridge';
 import type { AIPermissionMode, WebSearchConfig } from '../types';
-import { checkCommandSafety, checkCommandSafetyCommonOnly } from '../cattyAgent/safety';
+import { checkCommandSafety, checkCommandSafetyCommonOnly } from './commandSafety';
 import { executeWebSearchProvider } from './webSearchProviders';
 
 // ---------------------------------------------------------------------------

@@ -5,8 +5,8 @@ import { buildToolDeclarations, createPolicyOpsToolsBundle, inputShapeToJsonSche
 import { buildHuntianSystemPrompt } from './promptBuilder';
 import type { PolicyOpsToolSpec } from './opsTools';
 import type { TerminalSessionInfo } from '../types';
-import type { HuntianBridge } from '../../../cattyAgent/executor';
-import type { ExecutorContext } from '../../../cattyAgent/executor';
+import type { HuntianBridge } from '../../../agentBridge';
+import type { ExecutorContext } from '../../../agentBridge';
 import { applyResetEquippedTools, createEquippedToolsController } from './opsTools/toolGroups';
 import { LIST_EQUIPPED_TOOLS_NAME, RESET_EQUIPPED_TOOLS_NAME } from './opsTools/metaTools';
 import { TODO_READ_TOOL_NAME, TODO_WRITE_TOOL_NAME } from './opsTools/todoTools';

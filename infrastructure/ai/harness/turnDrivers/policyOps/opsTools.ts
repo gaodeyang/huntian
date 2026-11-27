@@ -1,7 +1,7 @@
 import type { JSONSchema7 } from 'json-schema';
 import type { LanguageModelV4FunctionTool } from '@ai-sdk/provider';
 import type { WebSearchConfig, AIPermissionMode } from '../../../types';
-import type { ExecutorContext, HuntianBridge } from '../../../cattyAgent/executor';
+import type { ExecutorContext, HuntianBridge } from '../../../agentBridge';
 import type { AgentKind } from '../../../agentKinds';
 import {
   createCattyToolsFromCatalog,

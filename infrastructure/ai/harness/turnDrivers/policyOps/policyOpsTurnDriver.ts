@@ -20,7 +20,7 @@ import {
   resolveEffectiveCattyReasoningEffort,
 } from '../../../cattyReasoning';
 import { createModelFromConfig, resolveProviderEndpoint } from '../../../sdk/providers';
-import type { ExecutorContext } from '../../../cattyAgent/executor';
+import type { ExecutorContext } from '../../../agentBridge';
 import type { SharedV4ProviderOptions } from '@ai-sdk/provider';
 import { createInitialCattyRuntimeContext } from '../../cattyRuntimeContext';
 import { prepareStepContext, extractLatestUserGoal } from '../../contextManager';
