@@ -134,6 +134,8 @@ declare global {
     behavior: 'allow' | 'deny' | 'ask';
     capabilityId?: string;
     target?: string;
+    /** Host ids this rule never applies to (exempts a canary from a group rule). */
+    exceptHosts?: string[];
     commandPattern?: string;
     chatSessionId?: string;
     reason?: string;

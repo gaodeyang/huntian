@@ -7,6 +7,7 @@ import type { ToolResultDedup } from './toolResultDedup';
 import type { CompactionTrace } from './types';
 import type { AgentKind } from '../agentKinds';
 import type { PromptContextSnapshot } from './promptContextSnapshot';
+import type { FleetTargetResolver } from './fleet/types';
 
 export const agentRuntimeContextSchema = z.object({
   chatSessionId: z.string(),
@@ -35,6 +36,8 @@ export const agentToolContextSchema = z.object({
   getExecutorContext: z.custom<() => ExecutorContext>(),
   toolOutputStore: z.custom<ToolOutputStore>().optional(),
   toolResultDedup: z.custom<ToolResultDedup>().optional(),
+  /** Group path → fleet members; registered by the app (vault owns the hosts). */
+  resolveFleetTargets: z.custom<FleetTargetResolver>().optional(),
 });
 
 export type AgentToolContext = z.infer<typeof agentToolContextSchema>;

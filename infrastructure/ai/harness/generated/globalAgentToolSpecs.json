@@ -616,7 +616,13 @@
     "rpcMethod": "vault/hosts/list",
     "localExecution": false,
     "description": "List saved hosts in the vault (metadata only — no passwords or keys). Use when the user names a saved Huntian host but get_environment has no matching live session. Resolve the hostId here, call host_open, then call get_environment to obtain the new sessionId.",
-    "inputShape": {},
+    "inputShape": {
+      "group": {
+        "type": "string",
+        "optional": true,
+        "description": "Only list hosts in this group path (slash-separated, e.g. \"prod/web\"). Nested groups are included. Omit to list every host."
+      }
+    },
     "policy": {
       "write": false,
       "sensitiveRead": true,

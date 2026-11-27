@@ -621,3 +621,62 @@ test('onDecision reports a denied approval before the synthetic refusal', async 
   assert.equal(seen[0].decision.behavior, 'ask');
   assert.equal(seen[0].approval, 'denied');
 });
+
+// --- group targets --------------------------------------------------------------
+
+test('a group target covers the group and every group nested below it', () => {
+  const rule = { id: 'deny-prod-web', behavior: 'deny' as const, target: 'group:prod/web' };
+  assert.ok(ruleMatches(rule, terminalCall('ls', { hostId: 'h1', groupPath: 'prod/web' })));
+  assert.ok(ruleMatches(rule, terminalCall('ls', { hostId: 'h2', groupPath: 'prod/web/api' })));
+  assert.ok(!ruleMatches(rule, terminalCall('ls', { hostId: 'h3', groupPath: 'prod/db' })));
+  assert.ok(!ruleMatches(rule, terminalCall('ls', { hostId: 'h4', groupPath: 'prod' })));
+  assert.ok(!ruleMatches(rule, terminalCall('ls', { hostId: 'h5' })), 'no group path → no match');
+});
+
+test('a group DENY beats a host ALLOW across stages', () => {
+  const engine = new PermissionEngine({
+    rules: [
+      { id: 'deny-group', behavior: 'deny', target: 'group:prod/web' },
+      { id: 'allow-host', behavior: 'allow', capabilityId: 'terminal.execute', target: 'host:h1' },
+    ],
+  });
+  const decision = engine.evaluate(
+    terminalCall('systemctl restart nginx', { hostId: 'h1', groupPath: 'prod/web' }),
+    'bypass',
+  );
+  assert.equal(decision.behavior, 'deny');
+  assert.equal(decision.ruleId, 'deny-group');
+});
+
+test('within one stage a host rule outranks a group rule', () => {
+  const engine = new PermissionEngine({
+    rules: [
+      { id: 'ask-group', behavior: 'ask', target: 'group:prod/web' },
+      { id: 'ask-host', behavior: 'ask', target: 'host:h1' },
+    ],
+  });
+  assert.equal(
+    engine.evaluate(terminalCall('ls', { hostId: 'h1', groupPath: 'prod/web' }), 'confirm').ruleId,
+    'ask-host',
+  );
+  assert.equal(
+    engine.evaluate(terminalCall('ls', { hostId: 'h2', groupPath: 'prod/web' }), 'confirm').ruleId,
+    'ask-group',
+  );
+});
+
+test('exceptHosts exempts a canary from a group rule', () => {
+  const engine = new PermissionEngine({
+    rules: [
+      { id: 'ask-group', behavior: 'ask', target: 'group:prod/web', exceptHosts: ['h1'] },
+    ],
+  });
+  assert.equal(
+    engine.evaluate(terminalCall('ls', { hostId: 'h1', groupPath: 'prod/web' }), 'confirm').behavior,
+    'allow',
+  );
+  assert.equal(
+    engine.evaluate(terminalCall('ls', { hostId: 'h2', groupPath: 'prod/web' }), 'confirm').behavior,
+    'ask',
+  );
+});

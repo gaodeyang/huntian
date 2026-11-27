@@ -36,10 +36,10 @@ function createVaultService(ctx = {}) {
       if (bridgeErr) return bridgeErr;
       return invokeVaultAgent("host.get", { hostId: params.hostId });
     },
-    listHosts: async () => {
+    listHosts: async (params = {}) => {
       const bridgeErr = requireBridge();
       if (bridgeErr) return bridgeErr;
-      return invokeVaultAgent("host.list", {});
+      return invokeVaultAgent("host.list", { group: params.group });
     },
     openHost: async (params = {}) => {
       const bridgeErr = requireBridge();

@@ -58,7 +58,6 @@ import { createPermissionMiddleware } from '../../middleware/permissionMiddlewar
 import { createToolResultEvictionMiddleware } from '../../middleware/toolResultEvictionMiddleware';
 import { createPlanModeMiddleware } from '../../middleware/planModeMiddleware';
 import { createAuditMiddleware } from '../../middleware/auditMiddleware';
-import { PermissionEngine } from '../../policy/permissionEngine';
 import type { SelfCheckRegistry } from '../../policy/permissionEngine';
 import {
   createBridgeMcpPoolBridge,
@@ -83,6 +82,7 @@ import { buildMemoryInjectionQuery, resolveTurnMemoryHosts } from '../../memory/
 import { globalOpsPlanStore, sharedPlanGrantStore } from '../../policy/planStore';
 import { initGlobalPlanPersistence } from '../../policy/planPersistence';
 import { initGlobalAuditLog } from '../../policy/auditLog';
+import { createOperatorPermissionEngine } from '../../policy/operatorRules';
 import type { ActingContext } from '../../middleware/types';
 import { requestInteraction } from '../../../shared/interaction/gate';
 import type { StepSessionResolution } from '../../orchestration/waveScheduler';
@@ -415,9 +415,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
 
   // Phase 3: the middleware chain gates every tool call through the permission
   // engine (5-stage evaluation, bypass-immune self-checks, builtin DENY set)
-  // and guards the context budget on executed results. Rule persistence in
-  // HuntianAgent/policy/rules.json arrives with the data home (Phase 10);
-  // until then the engine runs on the shipped builtin rules.
+  // and guards the context budget on executed results. The engine runs on the
+  // operator's rule set from HuntianAgent/policy/rules.json, falling back to
+  // the shipped builtin DENY set when that file cannot be read.
   // An external tool that declares itself safe opts out of the conservative
   // default self-check explicitly (§2.1) — the opt-out is registered per
   // capability id, so it can never widen the blast radius of another tool.
@@ -427,7 +427,10 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       externalSelfChecks[binding.capabilityId] = 'none';
     }
   }
-  const permissionEngine = new PermissionEngine({
+  // The operator's own rule set (HuntianAgent/policy/rules.json) is the rule
+  // set the engine evaluates against; the shipped builtin DENY set is only
+  // the fallback when the file cannot be read.
+  const permissionEngine = await createOperatorPermissionEngine({
     planGrants: sharedPlanGrantStore,
     selfChecks: externalSelfChecks,
   });

@@ -86,7 +86,9 @@ const TOOL_INPUT_FIELDS = Object.freeze({
   "vault.host.get": {
     hostId: { type: "string", description: "Vault host ID." },
   },
-  "vault.host.list": {},
+  "vault.host.list": {
+    group: { type: "string", optional: true, description: "Only list hosts in this group path (slash-separated, e.g. \"prod/web\"). Nested groups are included. Omit to list every host." },
+  },
   "vault.host.open": {
     hostId: { type: "string", description: "Vault host ID to open. Use vault_hosts_list / host_get to resolve id from label or hostname." },
     workspaceId: { type: "string", optional: true, description: "Target workspace ID or current (active workspace). Applies to newly opened sessions; reused sessions retain their placement. Omit for a standalone tab." },

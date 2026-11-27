@@ -43,6 +43,14 @@ test("drift guard: the CJS builtins match permissionEngine.ts exactly", async ()
   }
 });
 
+test("drift guard: the rule fields both copies sanitize stay in sync", async () => {
+  const tsPath = path.join(__dirname, "..", "..", "..", "..", "infrastructure", "ai", "harness", "policy", "permissionRules.ts");
+  const source = await fs.readFile(tsPath, "utf8");
+  for (const field of ["capabilityId", "target", "exceptHosts", "commandPattern", "chatSessionId", "reason", "priority", "builtin", "args"]) {
+    assert.ok(source.includes(field), `${field} handled by the renderer sanitizer`);
+  }
+});
+
 test("first load materializes rules.json with the shipped builtin set", async () => {
   const { store } = await makeStore();
   const { rules, removedBuiltins } = await store.load();
@@ -107,6 +115,15 @@ test("sanitizePermissionRules mirrors the renderer logic", () => {
   assert.equal(out[2].capabilityId, "terminal.execute", "trimmed");
   assert.deepEqual(out[2].args, { ok: "s", n: 1, b: true }, "primitives only");
   assert.equal(sanitizePermissionRules("not an array").length, 0);
+});
+
+test("sanitizePermissionRules preserves exceptHosts", () => {
+  const out = sanitizePermissionRules([
+    { behavior: "deny", target: "group:prod/web", exceptHosts: ["h1", "  ", 42, " h2 "] },
+  ]);
+  assert.deepEqual(out[0].exceptHosts, ["h1", "h2"]);
+  const empty = sanitizePermissionRules([{ behavior: "deny", exceptHosts: [] }]);
+  assert.equal("exceptHosts" in empty[0], false, "an empty list is dropped");
 });
 
 test("restoreBuiltinRules is pure and idempotent", () => {

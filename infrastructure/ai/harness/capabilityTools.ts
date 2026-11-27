@@ -16,6 +16,7 @@ import {
 } from '../shared/toolExecutors';
 import { reserveSessionSlot } from '../shared/sessionExecutionQueue';
 import { fitTerminalExecuteResultForModel } from './terminalCompression';
+import { getFleetTargetResolver } from './fleet/targetRegistry';
 import { fitLargeToolResultForModel } from './toolResultFitting';
 import { redactSecretsForModel } from './modelSecretRedaction';
 import { assertModelPrivacySession, type ModelPrivacyBridge } from './modelPrivacy';
@@ -731,6 +732,7 @@ export function buildAgentToolContext(input: {
       : () => input.context as ExecutorContext,
     toolOutputStore: input.toolOutputStore,
     toolResultDedup: input.toolResultDedup,
+    resolveFleetTargets: getFleetTargetResolver(),
   };
 }
 

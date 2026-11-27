@@ -10,7 +10,7 @@ import { createInitialAgentRuntimeContext } from '../runtimeContext';
 import { createAuditMiddleware } from '../middleware/auditMiddleware';
 import { createPermissionMiddleware } from '../middleware/permissionMiddleware';
 import { createToolResultEvictionMiddleware } from '../middleware/toolResultEvictionMiddleware';
-import { PermissionEngine } from '../policy/permissionEngine';
+import { createOperatorPermissionEngine } from '../policy/operatorRules';
 import type { AuditSink } from '../policy/auditLog';
 import { runPolicyOpsLoop } from '../turnDrivers/policyOps/policyOpsLoop';
 import { buildToolDeclarations, type PolicyOpsToolsBundle } from '../turnDrivers/policyOps/opsTools';
@@ -414,11 +414,12 @@ export async function runSubagent(input: SubagentRunInput): Promise<SubagentRunR
     ...(input.scopeLabel ? { scopeLabel: input.scopeLabel } : {}),
   });
 
+  const permissionEngine = await createOperatorPermissionEngine();
   const middleware = [
     createPermissionMiddleware({
       // The child's own evaluation: same rules, no plan grants — a child
       // never executes an approved plan step.
-      engine: new PermissionEngine(),
+      engine: permissionEngine,
       permissionMode: input.permissionMode,
     }),
     createToolResultEvictionMiddleware(),

@@ -1,6 +1,8 @@
 import { readScreenContext } from "../scripts/screenSnapshotRegistry";
 import { normalizeTerminalContextRange } from "../../domain/terminalContextRead";
 import { resolveHostOs } from '../../domain/host';
+import { hostMatchesGroupPath } from '../../domain/selectHostSelection';
+import { normalizeGroupTargetPath } from '../../domain/hostGroupPathMutations';
 import { isSavedVaultHost } from '../../domain/ephemeralHosts';
 import type { GroupConfig, Host, Identity, KnownHost, ManagedSource, PortForwardingRule, ProxyProfile, Snippet, SSHKey, TerminalSettings, VaultNote } from '../../domain/models';
 import type { RememberImportedKeyPassphraseResult } from '../../application/defaultKeyPassphrases';
@@ -690,9 +692,17 @@ export async function handleVaultAgentOp(
       return { ok: true, host: sanitizeHostForAgent(deps.resolveEffectiveHost(host)) };
     }
     case 'host.list': {
+      const groupFilter = params.group === undefined || params.group === null
+        ? ''
+        : normalizeGroupTargetPath(String(params.group));
+      const hosts = deps.getHosts();
+      const matched = groupFilter
+        ? hosts.filter((host) => hostMatchesGroupPath(host, groupFilter))
+        : hosts;
       return {
         ok: true,
-        hosts: deps.getHosts().map((host) => summarizeHostForList(deps.resolveEffectiveHost(host))),
+        group: groupFilter || undefined,
+        hosts: matched.map((host) => summarizeHostForList(deps.resolveEffectiveHost(host))),
       };
     }
     case 'host.open': {

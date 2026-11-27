@@ -57,6 +57,15 @@ test('sanitizePermissionRules drops invalid entries and normalizes fields', () =
   assert.deepEqual(normalized.args, { path: '/etc/*', flag: true, n: 3 });
 });
 
+test('sanitizePermissionRules keeps the host exemptions of a rule', () => {
+  const rules = sanitizePermissionRules([
+    { behavior: 'deny', target: 'group:prod/web', exceptHosts: ['h1', '  ', 42, ' h2 '] },
+    { behavior: 'deny', exceptHosts: [] },
+  ]);
+  assert.deepEqual(rules[0].exceptHosts, ['h1', 'h2']);
+  assert.equal(rules[1].exceptHosts, undefined, 'an empty exemption list is dropped');
+});
+
 // --- builtin restoration -------------------------------------------------------
 
 test('restoreBuiltinRules re-adds missing builtins without duplicates', () => {
@@ -170,6 +179,24 @@ test('capabilityId * counts as broad; denies never flag other denies', () => {
       { id: 'd4', behavior: 'deny', capabilityId: 'terminal.execute' },
     ]),
     [{ ruleId: 'a3', shadowedBy: 'd3' }],
+  );
+});
+
+test('a DENY that exempts a host does not shadow a rule covering that host', () => {
+  assert.deepEqual(
+    detectShadowedRules([
+      { id: 'd5', behavior: 'deny', target: 'group:prod/web', exceptHosts: ['h1'], priority: 10 },
+      { id: 'a5', behavior: 'allow', target: 'group:prod/web' },
+    ]),
+    [],
+  );
+  // The same exemption on both sides leaves the rule fully shadowed.
+  assert.deepEqual(
+    detectShadowedRules([
+      { id: 'd6', behavior: 'deny', target: 'group:prod/web', exceptHosts: ['h1'], priority: 10 },
+      { id: 'a6', behavior: 'allow', target: 'group:prod/web', exceptHosts: ['h1'] },
+    ]),
+    [{ ruleId: 'a6', shadowedBy: 'd6' }],
   );
 });
 

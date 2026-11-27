@@ -79,6 +79,12 @@ function sanitizePermissionRules(raw) {
     for (const key of ["capabilityId", "target", "commandPattern", "chatSessionId"]) {
       if (typeof entry[key] === "string" && entry[key].trim()) rule[key] = entry[key].trim();
     }
+    if (Array.isArray(entry.exceptHosts)) {
+      const exceptHosts = entry.exceptHosts
+        .filter((value) => typeof value === "string" && value.trim().length > 0)
+        .map((value) => value.trim());
+      if (exceptHosts.length > 0) rule.exceptHosts = exceptHosts;
+    }
     if (typeof entry.reason === "string" && entry.reason.trim()) rule.reason = entry.reason.trim().slice(0, 240);
     if (typeof entry.priority === "number" && Number.isFinite(entry.priority)) rule.priority = entry.priority;
     if (entry.builtin === true) rule.builtin = true;

@@ -442,6 +442,29 @@ describe('handleVaultAgentOp vault hosts', () => {
     assert.equal('password' in (hosts?.[0] ?? {}), false);
   });
 
+  it('host.list filters by group path, including nested groups', async () => {
+    const hosts: Host[] = [
+      { id: 'web-1', label: 'web-1', hostname: '10.0.0.10', username: 'deploy', group: 'prod/web', tags: [], os: 'linux' },
+      { id: 'api-1', label: 'api-1', hostname: '10.0.0.11', username: 'deploy', group: 'prod/web/api', tags: [], os: 'linux' },
+      { id: 'db-1', label: 'db-1', hostname: '10.0.0.20', username: 'root', group: 'prod/db', tags: [], os: 'linux' },
+    ];
+    const deps = createDeps({ hosts });
+
+    const all = await handleVaultAgentOp('host.list', {}, deps);
+    assert.equal((all as { hosts?: unknown[] }).hosts?.length, 3);
+
+    const filtered = await handleVaultAgentOp('host.list', { group: 'prod/web' }, deps);
+    assert.equal(filtered.ok, true);
+    const listed = (filtered as { hosts?: Array<Record<string, unknown>> }).hosts ?? [];
+    assert.deepEqual(listed.map(entry => entry.id), ['web-1', 'api-1'], 'nested groups included');
+
+    const exact = await handleVaultAgentOp('host.list', { group: 'prod/web/api' }, deps);
+    assert.equal((exact as { hosts?: unknown[] }).hosts?.length, 1);
+
+    const unrelated = await handleVaultAgentOp('host.list', { group: 'staging' }, deps);
+    assert.equal((unrelated as { hosts?: unknown[] }).hosts?.length, 0);
+  });
+
   it('sanitizeHostForAgent omits TOTP secrets', () => {
     const sanitized = sanitizeHostForAgent({
       id: 'host-1',

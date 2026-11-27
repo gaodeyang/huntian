@@ -31,6 +31,12 @@ export function sanitizePermissionRules(raw: unknown): PermissionRule[] {
     if (typeof record.target === 'string' && record.target.trim()) {
       rule.target = record.target.trim();
     }
+    if (Array.isArray(record.exceptHosts)) {
+      const exceptHosts = record.exceptHosts
+        .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        .map((value) => value.trim());
+      if (exceptHosts.length > 0) rule.exceptHosts = exceptHosts;
+    }
     if (typeof record.commandPattern === 'string' && record.commandPattern.trim()) {
       rule.commandPattern = record.commandPattern.trim();
     }
@@ -166,6 +172,11 @@ function denyIsBroader(deny: PermissionRule, rule: PermissionRule): boolean {
     for (const [key, value] of Object.entries(deny.args)) {
       if (rule.args[key] !== value) return false;
     }
+  }
+  // An exemption narrows the DENY: it only covers the rule when every host it
+  // exempts is exempted by the rule too.
+  for (const host of deny.exceptHosts ?? []) {
+    if (!(rule.exceptHosts ?? []).includes(host)) return false;
   }
   // A capability-wide DENY with no selectors shadows everything it outranks;
   // a DENY with a commandPattern only shadows rules that also select commands.

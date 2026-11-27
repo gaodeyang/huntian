@@ -39,6 +39,10 @@ import {
 } from '../defaultKeyPassphrases';
 import { isTerminalBootEpochCurrent } from '../../domain/terminalBootEpoch';
 import { initGlobalPlanReconcile } from '../../infrastructure/ai/harness/orchestration/planReconcile';
+import {
+  buildFleetTargets,
+  setFleetTargetResolver,
+} from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import { useI18n } from '../i18n/I18nProvider';
 import { matchesKeyBinding } from '../../domain/models';
 import { resolveHostDefaultLocalShell } from '../../domain/localShellHost';
@@ -1438,6 +1442,15 @@ export function AppSideEffects() {
       terminalSettings,
     });
   }, [groupConfigs, proxyProfileIdSet, proxyProfiles, discoveredShells, terminalSettings]);
+
+  // The app owns the vault host list, so the group → machines resolution the
+  // agent needs is injected here instead of the harness reaching into the
+  // vault state. The closure reads the ref, so the resolver always sees the
+  // current hosts without being re-registered on every change.
+  useEffect(() => {
+    setFleetTargetResolver((group) => buildFleetTargets(hostsRef.current, group));
+    return () => setFleetTargetResolver(undefined);
+  }, []);
 
   const handleRunSnippet = useCallback(
     async (snippet: Snippet, targetHosts: Host[]) => {

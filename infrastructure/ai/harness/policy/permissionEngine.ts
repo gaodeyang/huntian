@@ -26,8 +26,15 @@ export interface PermissionRule {
   behavior: 'allow' | 'deny' | 'ask';
   /** Capability id, or a tool name that resolves to one. Omit to match any capability. */
   capabilityId?: string;
-  /** Target host scope: 'host:<huntianHostId>' or a server IP/hostname pattern. */
+  /**
+   * Target host scope:
+   *   'host:<huntianHostId>'  — one saved host
+   *   'group:<group/path>'   — every host in the group, nested groups included
+   *   a server IP/hostname pattern
+   */
   target?: string;
+  /** Host ids this rule never applies to (used to exempt a canary from a group rule). */
+  exceptHosts?: string[];
   /**
    * Shell command pattern, matched per pipeline segment. DENY/ASK rules match
    * when ANY segment matches; ALLOW rules require EVERY segment to match
@@ -111,6 +118,8 @@ export interface PermissionCallContext {
   hostId?: string;
   hostname?: string;
   remoteIp?: string;
+  /** Vault group path of the target host, when known (e.g. 'prod/web'). */
+  groupPath?: string;
   chatSessionId?: string;
   /** Plugin/MCP-contributed tools get a conservative default self-check. */
   external?: boolean;
@@ -213,14 +222,34 @@ export interface PermissionEngineOptions {
 }
 
 function ruleSpecificity(rule: PermissionRule): number {
-  return (rule.target ? 1 : 0)
+  return targetSpecificity(rule.target)
     + (rule.commandPattern ? 1 : 0)
     + (rule.args ? 1 : 0);
+}
+
+/**
+ * Scope grading for the tie-break inside one stage: a single host is more
+ * specific than a group, which is more specific than an IP/hostname pattern.
+ */
+function targetSpecificity(target: string | undefined): number {
+  if (!target) return 0;
+  if (target.startsWith('host:')) return 3;
+  if (target.startsWith('group:')) return 2;
+  return 1;
 }
 
 function targetMatches(target: string, call: PermissionCallContext): boolean {
   if (target.startsWith('host:')) {
     return Boolean(call.hostId) && patternMatches(target, call.hostId ?? '');
+  }
+  if (target.startsWith('group:')) {
+    const groupPath = call.groupPath?.trim() ?? '';
+    if (!groupPath) return false;
+    const ruleGroup = target.slice('group:'.length).trim();
+    if (!ruleGroup) return false;
+    // Same nested-prefix semantics as the vault group tree: the rule covers
+    // the group itself and every group below it.
+    return groupPath === ruleGroup || groupPath.startsWith(`${ruleGroup}/`);
   }
   return [call.hostname, call.remoteIp].some(
     value => typeof value === 'string' && value.length > 0 && patternMatches(target, value),
@@ -379,6 +408,7 @@ export function ruleMatches(rule: PermissionRule, call: PermissionCallContext): 
   }
   if (rule.chatSessionId && rule.chatSessionId !== call.chatSessionId) return false;
   if (rule.target && !targetMatches(rule.target, call)) return false;
+  if (rule.exceptHosts?.length && call.hostId && rule.exceptHosts.includes(call.hostId)) return false;
   if (rule.commandPattern) {
     const command = typeof call.args.command === 'string' ? call.args.command : '';
     if (!command) return false;
