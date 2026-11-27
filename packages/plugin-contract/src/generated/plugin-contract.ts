@@ -614,7 +614,7 @@ export type PluginAgentBackend = {
   reason: "ready" | "not-configured" | "native-boundary-unverified" | "configuration-unavailable";
 };
 
-export type PluginAgentBackendKind = "catty" | "claude" | "codex" | "copilot" | "cursor" | "codebuddy" | "opencode" | "grok" | "mimo";
+export type PluginAgentBackendKind = "huntian" | "claude" | "codex" | "copilot" | "cursor" | "codebuddy" | "opencode" | "grok" | "mimo";
 
 export type PluginAgentBackendsResult = {
   items: Array<PluginAgentBackend>;

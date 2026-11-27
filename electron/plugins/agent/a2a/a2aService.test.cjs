@@ -29,7 +29,7 @@ function fixture(t) {
     requestAgent: async (kind, payload, context) => {
       hostRequests.push({ kind, payload: structuredClone(payload) });
       if (kind === "agent.backends") return { backends: [
-        { hostHandle: backendHandle, backend: "catty", label: "Huntian fixture", status: "supported", reason: "ready" },
+        { hostHandle: backendHandle, backend: "huntian", label: "Huntian fixture", status: "supported", reason: "ready" },
       ] };
       if (kind === "agent.current") return { current: true };
       if (kind === "agent.targets") return { targets: [...targetState.keys()].map((id) => ({ sessionId: id, hostname: `${id}.invalid`, label: `Synthetic ${id}`, connected: true })) };

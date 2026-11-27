@@ -179,7 +179,7 @@ test("commands activate lazily and Context Keys are evaluated by the host", asyn
   assert.equal(snapshot.plugins[0].menus[0].shortcut, "ctrl+shift+h");
   assert.equal(snapshot.plugins[0].keybindings[0].enabled, true);
 
-  const result = await service.executeCommand(`${pluginManifest.id}.hello`, { name: "Catty" });
+  const result = await service.executeCommand(`${pluginManifest.id}.hello`, { name: "Huntian" });
   assert.equal(result.command, `${pluginManifest.id}.hello`);
   assert.deepEqual(calls.slice(-2), [
     `start:${pluginManifest.id}`,

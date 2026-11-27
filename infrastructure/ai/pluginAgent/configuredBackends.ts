@@ -79,10 +79,10 @@ export class ConfiguredPluginAgentBackends {
       result.push(descriptor);
     };
     if (selected) {
-      add('catty', `Catty · ${selected.label}`, 'supported', 'ready', { provider: structuredClone(selected.config),
+      add('huntian', `Huntian · ${selected.label}`, 'supported', 'ready', { provider: structuredClone(selected.config),
         isCurrent: () => this.model()?.revision === selected.revision,
         prepare: () => (this.options.prepareModel ?? prepareConfiguredAgentModel)(selected.revision) }, selected.revision);
-    } else add('catty', 'Catty', 'unavailable', 'not-configured', { isCurrent: () => false, prepare: async () => {} });
+    } else add('huntian', 'Huntian', 'unavailable', 'not-configured', { isCurrent: () => false, prepare: async () => {} });
     const configured = this.external();
     for (const kind of externalKinds) {
       const entries = configured.filter((item) => getExternalAgentSdkBackend(item) === kind);

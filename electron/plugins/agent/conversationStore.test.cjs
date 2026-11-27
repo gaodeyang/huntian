@@ -12,7 +12,7 @@ const owner = (source) => ({ privateOwner: `opaque:${source}:same-plugin-id`, so
 const current = async () => {};
 function record() {
   const conversationRef = randomUUID();
-  return { conversationRef, id: `plugin-agent:${randomUUID()}`, title: "Synthetic chat", agentId: "catty",
+  return { conversationRef, id: `plugin-agent:${randomUUID()}`, title: "Synthetic chat", agentId: "huntian",
     scope: { type: "global" }, messages: [{ id: randomUUID(), role: "user", content: "Synthetic only", timestamp: 1 }], createdAt: 1, updatedAt: 1 };
 }
 async function fixture(t) {

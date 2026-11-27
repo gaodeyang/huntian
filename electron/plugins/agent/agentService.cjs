@@ -181,7 +181,7 @@ class PluginAgentService {
         lease = { ...entry, backendRef: randomUUID(), owner, hostGeneration: this.host.generation, expiresAt: this.clock() + 300_000 };
         this.backends.set(lease.backendRef, lease);
       }
-      const eligible = ["catty", "claude"].includes(entry.backend);
+      const eligible = ["huntian", "claude"].includes(entry.backend);
       items.push({ backendRef: lease.backendRef, backend: entry.backend, label: entry.label,
         status: eligible ? entry.status : entry.status === "unavailable" ? "unavailable" : "unsupported",
         reason: eligible || entry.status === "unavailable" ? entry.reason : "native-boundary-unverified" });
@@ -221,7 +221,7 @@ class PluginAgentService {
   async openChat(params, context) {
     const owner = await this.#guard(context); this.#prune();
     const backend = this.backends.get(params.backendRef); const selection = this.selections.get(params.selectionHandle);
-    if (!backend || backend.owner !== owner || !["catty", "claude"].includes(backend.backend) || backend.status !== "supported"
+    if (!backend || backend.owner !== owner || !["huntian", "claude"].includes(backend.backend) || backend.status !== "supported"
       || !selection || selection.owner !== owner || selection.expiresAt <= this.clock()) throw fail("permissionDenied");
     if (this.chats.size + this.pendingOpens.size >= 64 || [...this.chats.values()].filter((chat) => chat.owner === owner).length >= 8) throw fail("resourceExhausted");
     if (params.conversationRef && [...this.pendingOpens].some((item) => item.owner === owner && item.conversationRef === params.conversationRef)) throw fail("alreadyExists");

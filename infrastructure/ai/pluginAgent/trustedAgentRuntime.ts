@@ -1,6 +1,6 @@
 import { PLUGIN_AGENT_CAPABILITIES, type PluginAgentEvent, type PluginAgentHostRequest, type PluginAgentHostResult, type PluginAgentHostSession, type PluginAgentHostTerminal } from '@huntian/plugin-contract';
 import type { AISession, ChatMessage } from '../types';
-import type { AgentEvent } from '../harness/types';
+import type { AgentEvent, AgentBackend } from '../harness/types';
 import type { AgentRuntime } from '../harness/agentRuntime';
 import { getAgentRuntime } from '../harness/globalAgentRuntime';
 import { stopAgentTurn } from '../harness/agentStop';
@@ -15,6 +15,7 @@ const capabilityForTool = (name: string) => tools.find((entry) => entry.toolName
 
 type Turn = {
   handle: string; requestId: string; runtimeId: string; backendHandle: string; session: PluginAgentHostSession; controller: AbortController;
+  backend: AgentBackend;
   queue: PluginAgentEvent[]; done: boolean; live: boolean; reading: boolean; bytes: number;
   wake: (() => void) | null; unsubscribe: () => void; timer: ReturnType<typeof setTimeout>;
   reason?: 'completed' | 'cancelled' | 'unavailable' | 'budget-exceeded';
@@ -56,7 +57,7 @@ export function createTrustedPluginAgentRuntime(options: {
     // Main's exact-turn delegation lease owns native/worker cancellation. Do
     // not issue broad chat-scoped IPC that could arrive after a replacement turn.
     void stopAgentTurn({ chatSessionId: turn.session.id, abortController: turn.controller,
-      backend: turn.session.agentId === 'catty' ? 'policy-ops' : 'external-sdk' }).catch(() => {});
+      backend: turn.backend }).catch(() => {});
     turn.wake?.();
   };
   const owned = (handle: string, runtimeId: string) => {
@@ -126,7 +127,11 @@ export function createTrustedPluginAgentRuntime(options: {
         const bridge = getHuntianBridge();
         if (!bridge) throw Error('Trusted Agent bridge unavailable');
         const controller = new AbortController(); const handle = crypto.randomUUID();
-        const turn: Turn = { handle, requestId: request.requestId, runtimeId, backendHandle: payload.backendHandle, session, controller, queue: [], done: false, live: true,
+        // The host-owned provider means the builtin huntian agent; every other
+        // kind is an external SDK backend. Record it on the turn so Stop
+        // aborts the driver that actually started.
+        const agentBackend: AgentBackend = backend.provider ? 'policy-ops' : 'external-sdk';
+        const turn: Turn = { handle, requestId: request.requestId, runtimeId, backendHandle: payload.backendHandle, session, controller, backend: agentBackend, queue: [], done: false, live: true,
           reading: false, bytes: 0, wake: null, unsubscribe: () => {}, timer: setTimeout(() => {}, 0) };
         clearTimeout(turn.timer); turn.timer = setTimeout(() => stop(turn, 'budget-exceeded'), 120_000);
         turns.set(handle, turn);

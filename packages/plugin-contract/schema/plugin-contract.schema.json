@@ -7456,7 +7456,7 @@
     },
     "PluginAgentBackendKind": {
       "enum": [
-        "catty",
+        "huntian",
         "claude",
         "codex",
         "copilot",

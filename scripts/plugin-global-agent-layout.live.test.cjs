@@ -46,7 +46,7 @@ if (!process.versions.electron) {
         element('activity').textContent = 'session.environment';
         element('status').textContent = 'Complete';
         element('stop').disabled = false;
-        element('backend').innerHTML = '<option>Synthetic configured Catty</option>';
+        element('backend').innerHTML = '<option>Synthetic configured Huntian</option>';
         element('conversation').innerHTML = '<option>Owned synthetic conversation</option>';
         const bounds = node => { const r = node.getBoundingClientRect(); return { top:r.top, bottom:r.bottom, height:r.height, width:r.width }; };
         const transcript = element('transcript');

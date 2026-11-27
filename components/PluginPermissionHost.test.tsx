@@ -123,7 +123,7 @@ test('registered Ask uses one in-app dialog; policy controls apply Allow and Den
     for (const selections of [[], [{ title: 'Synthetic terminal B', scope: 'session', version: 'opaque-worker-revision' }]]) {
       await act(async () => {
         displayed = host.request({ requestId: 'agent-empty-args', pluginId: plugin.id, permission: 'ai.agent.actions', resources: ['*'],
-          displayContext: { modelLabel: 'Synthetic configured Catty', action: { capabilityId: 'session.environment', text: '{}', label: 'PLUGIN_SUPPLIED_OPERATION_NAME' }, selections },
+          displayContext: { modelLabel: 'Synthetic configured Huntian', action: { capabilityId: 'session.environment', text: '{}', label: 'PLUGIN_SUPPLIED_OPERATION_NAME' }, selections },
         }); await settle();
       });
       const dialog = document.querySelector('[role="dialog"]')!;

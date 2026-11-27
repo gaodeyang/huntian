@@ -9,13 +9,13 @@ import { createTrustedPluginAgentRuntime } from './trustedAgentRuntime';
 import { mapSdkStreamEventToAgentEvents } from '../harness/agentEventAdapter';
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { resolve, promise }; }
-function fixture(t: TestContext, driver: TurnDriver, prepare = async () => {}, backend: 'catty' | 'claude' = 'catty') {
+function fixture(t: TestContext, driver: TurnDriver, prepare = async () => {}, backend: 'huntian' | 'claude' = 'huntian') {
   const old = Object.getOwnPropertyDescriptor(globalThis, 'window');
   let revision = '1';
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { huntian: {
     aiExec: async () => ({ ok: true, stdout: '', stderr: '', exitCode: 0 }), aiSetChatSessionCancelled: async () => ({ ok: true }),
   } } });
-  const backends = new ConfiguredPluginAgentBackends({ getModel: () => backend === 'catty' ? ({ config: { id: 'fixture', name: 'Fixture', providerId: 'custom', enabled: true, defaultModel: 'fixture', apiKey: 'FIXTURE_MARKER' }, label: 'Fixture', revision }) : null,
+  const backends = new ConfiguredPluginAgentBackends({ getModel: () => backend === 'huntian' ? ({ config: { id: 'fixture', name: 'Fixture', providerId: 'custom', enabled: true, defaultModel: 'fixture', apiKey: 'FIXTURE_MARKER' }, label: 'Fixture', revision }) : null,
     prepareModel: prepare, getExternalModel: () => undefined,
     getExternal: () => backend === 'claude' ? [{ id: 'synthetic-claude', name: 'Synthetic Claude', command: '/synthetic/claude', sdkBackend: 'claude', enabled: true }] : [] });
   const runtime = createTrustedPluginAgentRuntime({ isActive: () => true, chooseTargets: async () => [], backends, runtime: new AgentRuntime({ drivers: [driver] }) });

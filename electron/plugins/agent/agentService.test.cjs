@@ -42,7 +42,7 @@ function fixture(t) {
     requestAgent: async (kind, payload, context) => {
       hostRequests.push({ kind, payload: structuredClone(payload) });
       if (kind === "agent.backends") return { backends: [
-        { hostHandle: backendHandle, backend: "catty", label: "Catty fixture", status: "supported", reason: "ready" },
+        { hostHandle: backendHandle, backend: "huntian", label: "Huntian fixture", status: "supported", reason: "ready" },
         { hostHandle: externalHandle, backend: "claude", label: "Claude fixture", status: "supported", reason: "ready" },
         { hostHandle: randomUUID(), backend: "codex", label: "Codex fixture", status: "supported", reason: "ready" },
       ] };
@@ -63,7 +63,7 @@ function fixture(t) {
       isCurrent: (target) => targetState.get(id)?.owner === target.owner && targetState.get(id)?.revision === target.revision }; } });
   const registry = new PluginHostRpcRegistry(); registry.use(permission.createMiddleware()); service.registerRpcCapabilities(registry);
   const call = (method, params = {}, overrides = {}) => registry.createRoutes(identity).requestHandlers[`agent.${method}`](params, { signal: new AbortController().signal, ...overrides });
-  const open = async (backend = "catty", conversationRef) => {
+  const open = async (backend = "huntian", conversationRef) => {
     const backends = await call("listBackends"); const selection = await call("selectTargets");
     return call("openChat", { backendRef: backends.items.find((item) => item.backend === backend).backendRef, selectionHandle: selection.selectionHandle, ...(conversationRef ? { conversationRef } : {}) });
   };
@@ -104,7 +104,7 @@ test("registered Agent routes validate opaque authority, report unsupported mode
   assert.equal((await f.call("history", { chatHandle: reopened.chatHandle })).items.length, 2);
   assert.ok(handle); f.restart(); f.replaceSource();
   assert.deepEqual(await f.call("listChats"), { items: [] });
-  await assert.rejects(f.open("catty", chat.conversationRef));
+  await assert.rejects(f.open("huntian", chat.conversationRef));
 });
 
 test("actual source policy decides once per tool and targets never follow focus across workspaces", async (t) => {
@@ -126,7 +126,7 @@ test("a duplicate owned-history Open cannot replace or cancel an active core cha
   const f = fixture(t); const chat = await f.open();
   const turn = await f.call("send", { chatHandle: chat.chatHandle, text: "Synthetic active chat" });
   const active = f.service.turns.get(turn.turnHandle);
-  await assert.rejects(f.open("catty", chat.conversationRef), { code: -32006 });
+  await assert.rejects(f.open("huntian", chat.conversationRef), { code: -32006 });
   assert.equal(f.service.chats.size, 1); assert.equal(active.chat.activeTurn, active);
   assert.equal(active.controller.signal.aborted, false); assert.equal(await f.dispatch(turn), "synthetic");
 });

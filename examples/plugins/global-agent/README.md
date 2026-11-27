@@ -1,7 +1,7 @@
 # Global Agent Chat example (work in progress)
 
 This browser sandbox plugin provides a custom Chat view using the existing
-host-owned Agent runtime. Choose a configured Catty or Claude Code backend,
+host-owned Agent runtime. Choose a configured Huntian or Claude Code backend,
 explicitly choose connected terminal targets, open a new or owned conversation,
 then Send. Stop cancels the exact turn. Refresh and reselection are explicit;
 expired authority never silently re-shares targets or retries inference.

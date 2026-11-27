@@ -37,8 +37,8 @@ test('ordinary React view renders data updates and responds to its own forwarded
     assert.equal(messages[0].sequence, 1); assert.deepEqual(messages[0].mutations, []);
     const first = messages.at(-1)!; assert.equal(first.kind, 'host-ui.update'); assert.ok(first.sequence >= 2);
     const container = (first.mutations[0] as unknown[])[2] as { children: Array<{ id: string; element: string; attributes: Record<string, string> }> }; const input = container.children[0]; const button = container.children[1]; assert.equal(button.element, 'button');
-    await act(async () => { receive({ kind: 'host-ui.event', instanceId: 'i1', event: { type: 'input', nodeId: input.id, value: 'Catty' } }); await new Promise((resolve) => setTimeout(resolve, 20)); });
-    assert.match(JSON.stringify(messages.at(-1)), /Catty/); assert.equal(button.attributes.class, 'my-button');
+    await act(async () => { receive({ kind: 'host-ui.event', instanceId: 'i1', event: { type: 'input', nodeId: input.id, value: 'Huntian' } }); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    assert.match(JSON.stringify(messages.at(-1)), /Huntian/); assert.equal(button.attributes.class, 'my-button');
     await act(async () => { receive({ kind: 'host-ui.event', instanceId: 'i1', event: { type: 'click', nodeId: button.id } }); await new Promise((resolve) => setTimeout(resolve, 20)); });
     assert.match(JSON.stringify(messages.at(-1)), /"1"/); assert.ok(messages.at(-1)!.sequence >= 2);
     const form = container.children[2] as unknown as { id: string; children: Array<{ id: string }> };

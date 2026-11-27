@@ -306,9 +306,9 @@ test("runtime peer exposes contribution APIs and routes host UI events", async (
   });
   assert.deepEqual(await host.request("plugin.command.execute", {
     command: "com.example.ui.hello",
-    args: { name: "Catty" },
+    args: { name: "Huntian" },
     invocation: { source: "palette" },
-  }), { args: { name: "Catty" }, source: "palette" });
+  }), { args: { name: "Huntian" }, source: "palette" });
   assert.equal(await host.request("plugin.command.execute", {
     command: "com.example.ui.void",
     invocation: { source: "palette" },

@@ -4,7 +4,7 @@ import { ConfiguredPluginAgentBackends, getConfiguredAgentModel, prepareConfigur
 import * as keys from '../../config/storageKeys';
 
 const config = { id: 'synthetic', name: 'Synthetic', providerId: 'custom' as const, enabled: true, defaultModel: 'fixture', apiKey: 'FIXTURE_ONLY_MARKER' };
-test('Catty backend follows existing Agent overrides and syncs host configuration without opening the sidebar', async (t) => {
+test('Huntian backend follows existing Agent overrides and syncs host configuration without opening the sidebar', async (t) => {
   const values = new Map<string, string>(); const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage'); const windowOld = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => values.get(key) ?? null } });
   const providers = [config, { ...config, id: 'override', name: 'Override', defaultModel: 'override-default' }];
@@ -31,15 +31,15 @@ test('backend refs isolate runtimes, expire with controlled time and invalidate 
   const backends = new ConfiguredPluginAgentBackends({ getModel: () => ({ config, label: 'Synthetic', revision }),
     prepareModel: async () => {}, getExternal: () => [external, { ...external, id: 'codex', sdkBackend: 'codex' }],
     getExternalModel: () => externalModel, clock: () => time });
-  const rows = backends.list('r1'); const catty = rows.find((item) => item.backend === 'catty')!; const claude = rows.find((item) => item.backend === 'claude')!;
+  const rows = backends.list('r1'); const huntian = rows.find((item) => item.backend === 'huntian')!; const claude = rows.find((item) => item.backend === 'claude')!;
   assert.doesNotMatch(JSON.stringify(rows), /FIXTURE_ONLY_MARKER|PRIVATE_ENV|apiKey|command|env|claude-local|synthetic-native-model/);
   assert.equal(rows.find((item) => item.backend === 'codex')?.status, 'unsupported');
   assert.equal(backends.resolve(claude.hostHandle, 'r1').selectedModel, externalModel);
-  assert.throws(() => backends.resolve(catty.hostHandle, 'r2'));
-  revision = '2'; assert.throws(() => backends.resolve(catty.hostHandle, 'r1'));
+  assert.throws(() => backends.resolve(huntian.hostHandle, 'r2'));
+  revision = '2'; assert.throws(() => backends.resolve(huntian.hostHandle, 'r1'));
   externalModel = 'changed'; assert.throws(() => backends.resolve(claude.hostHandle, 'r1'));
-  const next = backends.list('r1').find((item) => item.backend === 'catty')!;
+  const next = backends.list('r1').find((item) => item.backend === 'huntian')!;
   time += 300_001; assert.throws(() => backends.resolve(next.hostHandle, 'r1'));
-  const refreshed = backends.list('r1').find((item) => item.backend === 'catty')!; assert.notEqual(refreshed.hostHandle, next.hostHandle);
+  const refreshed = backends.list('r1').find((item) => item.backend === 'huntian')!; assert.notEqual(refreshed.hostHandle, next.hostHandle);
   backends.releaseRuntime('r1'); assert.throws(() => backends.resolve(refreshed.hostHandle, 'r1')); backends.shutdown();
 });

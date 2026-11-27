@@ -11,11 +11,11 @@ test("global Chat sample follows host theme, preserves expiry drafts and clears 
   const context = { views: { onDidReceiveMessage: () => ({ dispose() {} }) }, commands: {
     executeCommand: async (name) => {
       const op = name.split(".").at(-1); calls.push(op);
-      if (op === "backends") return { items: [{ backendRef: "host-ref", label: "Synthetic configured Catty", status: "supported", reason: "ready" }] };
+      if (op === "backends") return { items: [{ backendRef: "host-ref", label: "Synthetic configured Huntian", status: "supported", reason: "ready" }] };
       if (op === "chats") return { items: [] };
       if (op === "history") return { items: history };
       if (op === "targets") { selections++; return { selectionHandle: "selection", expiresAt: now + 300_000, items: [{ title: "Synthetic terminal" }] }; }
-      if (op === "open") return { chatHandle: "chat", backendLabel: "Synthetic Catty", expiresAt: now + 300_000 };
+      if (op === "open") return { chatHandle: "chat", backendLabel: "Synthetic Huntian", expiresAt: now + 300_000 };
       if (op === "send") { sends++; throw Error("Synthetic denied send"); }
       return { ok: true };
     },
