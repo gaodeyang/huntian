@@ -1,8 +1,8 @@
 /**
- * `plan_propose` — the plan-first gate's model-facing tool
+ * `plan_propose` / `plan_resume` — the plan-first gate's model-facing tools
  * (docs/huntian/spec.md §3, interactions.md §5.3).
  *
- * Harness-local meta tool like ask_user: never a catalog capability, so
+ * Harness-local meta tools like ask_user: never a catalog capability, so
  * codegen and other agent surfaces do not see it. One call covers the whole
  * gate cycle — validate → store the plan as `awaiting_approval` → raise the
  * approval card (re-raised while edited steps cycle back through approval) →
@@ -10,6 +10,12 @@
  * them through the shared ToolRunner and spends the one-shot plan grants.
  * The scheduler's summary becomes the tool result, so a failure returns to
  * the model as an ordinary observation and it can propose a repair.
+ *
+ * `plan_resume` is the restart affordance (spec.md §3.1 "Reconcile"): after a
+ * boot reconcile marked interrupted steps `failed (interrupted)`, resume
+ * re-arms the unfinished steps through a FRESH approval cycle — nothing ever
+ * re-runs on the strength of a pre-restart approval, because the one-shot
+ * grants died with the old process.
  */
 
 import { jsonSchema, tool } from 'ai';
@@ -190,27 +196,155 @@ export interface CreatePlanToolDeps extends PlanExecutionDeps {
   maxApprovalRounds?: number;
 }
 
-export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundle['tools'][string] {
-  const store = deps.planStore ?? globalOpsPlanStore;
-  const requestInteraction = deps.requestInteraction ?? defaultRequestInteraction;
-  const maxApprovalRounds = deps.maxApprovalRounds ?? 3;
+function createAuditRecorder(deps: CreatePlanToolDeps): (input: AuditInput) => void {
   const audit = deps.audit;
-  const auditRecord = (input: AuditInput) => {
+  return (input: AuditInput) => {
     audit?.record(deps.chatSessionId, {
       ...(deps.turnId ? { turnId: deps.turnId } : {}),
       ...input,
     });
   };
+}
 
-  const emitPlanSnapshot = (plan: OpsPlan, status: 'running' | 'completed') => {
-    deps.emit({
-      id: `plan-update-${plan.id}-${generateId()}`,
-      type: 'plan_update',
-      itemId: `plan_${plan.id}`,
-      status,
-      items: planItems(plan),
-    } as AgentEvent);
+function emitPlanSnapshot(
+  deps: CreatePlanToolDeps,
+  plan: OpsPlan,
+  status: 'running' | 'completed',
+): void {
+  deps.emit({
+    id: `plan-update-${plan.id}-${generateId()}`,
+    type: 'plan_update',
+    itemId: `plan_${plan.id}`,
+    status,
+    items: planItems(plan),
+  } as AgentEvent);
+}
+
+interface GateToolOptions {
+  messages?: ModelMessage[];
+  abortSignal?: AbortSignal;
+}
+
+/**
+ * The shared gate cycle behind plan_propose and plan_resume: raise the
+ * approval card (bounded re-raise rounds while edited steps cycle back),
+ * then — only on approval — hand the frozen invocations to the wave
+ * scheduler. The scheduler's summary becomes the tool result.
+ */
+async function approveAndExecute(
+  planId: string,
+  deps: CreatePlanToolDeps,
+  store: OpsPlanStore,
+  toolOptions: GateToolOptions,
+): Promise<string> {
+  const requestInteraction = deps.requestInteraction ?? defaultRequestInteraction;
+  const maxApprovalRounds = deps.maxApprovalRounds ?? 3;
+  const audit = deps.audit;
+  const auditRecord = createAuditRecorder(deps);
+
+  // Approval cycle: an answered round that leaves the plan
+  // `awaiting_approval` (edited steps went back to pending) re-raises the
+  // card — bounded so an edit loop cannot pin the turn forever.
+  const approvalDeps = {
+    planStore: store,
+    ...(deps.grants ? { grants: deps.grants } : {}),
+    requestInteraction,
+    ...(audit
+      ? {
+        onEvent: (event: PlanApprovalEvent) => {
+          if (event.type === 'approval') {
+            auditRecord({
+              kind: 'approval',
+              planId: event.planId,
+              ...(event.stepId ? { stepId: event.stepId } : {}),
+              ...(event.decision ? { status: event.decision } : {}),
+              message: `Plan approval decision: ${event.decision ?? 'none'}`,
+            });
+          } else {
+            auditRecord({
+              kind: 'plan',
+              planId: event.planId,
+              ...(event.status ? { status: event.status } : {}),
+              ...(event.summary ? { message: event.summary } : {}),
+            });
+          }
+        },
+      }
+      : {}),
   };
+  const approvalOptions = {
+    ...(deps.turnId ? { turnId: deps.turnId } : {}),
+    ...(deps.scope ? { scope: deps.scope } : {}),
+  };
+  let outcome = await requestPlanApproval(planId, approvalDeps, approvalOptions);
+  for (let round = 1; round < maxApprovalRounds; round += 1) {
+    if (outcome.status !== 'answered') break;
+    const current = store.getById(planId);
+    if (!current || current.status !== 'awaiting_approval') break;
+    outcome = await requestPlanApproval(planId, approvalDeps, approvalOptions);
+  }
+
+  const final = store.getById(planId);
+  if (!final) return outcome.summary;
+
+  if (final.status === 'approved') {
+    // The runner check passed at validation; re-read because turns differ.
+    const executor = deps.getRunner();
+    if (!executor) {
+      return `${outcome.summary}\n\nPlan approved but no tool runner is available in this turn; execution did not start.`;
+    }
+    const result = await executePlan(final.id, {
+      runner: executor,
+      stepMessages: toolOptions.messages ?? [],
+      emit: deps.emit,
+      chatSessionId: deps.chatSessionId,
+      turnId: deps.turnId ?? '',
+      permissionMode: deps.permissionMode,
+      signal: toolOptions.abortSignal ?? new AbortController().signal,
+      planStore: store,
+      ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
+      ...(audit
+        ? {
+          onStepEvent: (event: WaveStepEvent) => {
+            auditRecord(event.type === 'step-start'
+              ? {
+                kind: 'step-start',
+                planId: event.planId,
+                stepId: event.stepId,
+                ...(event.title ? { message: event.title } : {}),
+                ...(event.capabilityId ? { capabilityId: event.capabilityId } : {}),
+              }
+              : {
+                kind: 'step-end',
+                planId: event.planId,
+                stepId: event.stepId,
+                ...(event.status ? { status: event.status } : {}),
+                ...(event.reason ? { message: event.reason } : {}),
+                ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+              });
+          },
+        }
+        : {}),
+    });
+    emitPlanSnapshot(deps, store.getById(final.id) ?? final, result.status === 'completed' ? 'completed' : 'running');
+    return `${outcome.summary}\n\n${result.summary}`;
+  }
+
+  if (final.status === 'rejected') {
+    deps.pushUserNotice?.('The user rejected the plan; do not execute it. Propose a revised plan only if the goal still stands.');
+    return outcome.summary;
+  }
+
+  // Deferred / timed out / edit rounds exhausted — the plan stays
+  // `awaiting_approval`; execution resumes when approval arrives (the
+  // store, not this turn, is the source of truth — spec.md §3).
+  emitPlanSnapshot(deps, final, 'running');
+  return `${outcome.summary}\n\nNothing was executed. The plan stays awaiting approval; execution begins once the user approves it. Continue with work that does not depend on it.`;
+}
+
+export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundle['tools'][string] {
+  const store = deps.planStore ?? globalOpsPlanStore;
+  const auditRecord = createAuditRecorder(deps);
 
   return tool({
     description: PLAN_PROPOSE_DESCRIPTION,
@@ -233,7 +367,11 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundl
 
       const existing = store.get(deps.chatSessionId);
       if (existing && existing.status === 'executing') {
-        return `Plan ${existing.id} is currently executing. Wait for it to finish, fail, or be stopped before proposing a new plan.`;
+        const trulyRunning = existing.steps.some(step => step.status === 'running');
+        if (trulyRunning) {
+          return `Plan ${existing.id} is currently executing. Wait for it to finish, fail, or be stopped before proposing a new plan.`;
+        }
+        return `Plan ${existing.id} is paused after a step failure. Resume it with plan_resume (unfinished steps re-enter approval), or wait for it to be resumed before proposing a new plan.`;
       }
 
       const now = Date.now();
@@ -258,7 +396,7 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundl
         updatedAt: now,
       };
       store.set(plan);
-      emitPlanSnapshot(plan, 'running');
+      emitPlanSnapshot(deps, plan, 'running');
       auditRecord({
         kind: 'plan',
         planId: plan.id,
@@ -266,104 +404,10 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundl
         message: `Plan proposed: ${plan.goal} (${plan.steps.length} step(s))`,
       });
 
-      // Approval cycle: an answered round that leaves the plan
-      // `awaiting_approval` (edited steps went back to pending) re-raises the
-      // card — bounded so an edit loop cannot pin the turn forever.
-      const approvalDeps = {
-        planStore: store,
-        ...(deps.grants ? { grants: deps.grants } : {}),
-        requestInteraction,
-        ...(audit
-          ? {
-            onEvent: (event: PlanApprovalEvent) => {
-              if (event.type === 'approval') {
-                auditRecord({
-                  kind: 'approval',
-                  planId: event.planId,
-                  ...(event.stepId ? { stepId: event.stepId } : {}),
-                  ...(event.decision ? { status: event.decision } : {}),
-                  message: `Plan approval decision: ${event.decision ?? 'none'}`,
-                });
-              } else {
-                auditRecord({
-                  kind: 'plan',
-                  planId: event.planId,
-                  ...(event.status ? { status: event.status } : {}),
-                  ...(event.summary ? { message: event.summary } : {}),
-                });
-              }
-            },
-          }
-          : {}),
-      };
-      const approvalOptions = {
-        ...(deps.turnId ? { turnId: deps.turnId } : {}),
-        ...(deps.scope ? { scope: deps.scope } : {}),
-      };
-      let outcome = await requestPlanApproval(plan.id, approvalDeps, approvalOptions);
-      for (let round = 1; round < maxApprovalRounds; round += 1) {
-        if (outcome.status !== 'answered') break;
-        const current = store.getById(plan.id);
-        if (!current || current.status !== 'awaiting_approval') break;
-        outcome = await requestPlanApproval(plan.id, approvalDeps, approvalOptions);
-      }
-
-      const final = store.getById(plan.id);
-      if (!final) return outcome.summary;
-
-      if (final.status === 'approved') {
-        // The runner check passed at validation; re-read because turns differ.
-        const executor = deps.getRunner();
-        if (!executor) {
-          return `${outcome.summary}\n\nPlan approved but no tool runner is available in this turn; execution did not start.`;
-        }
-        const result = await executePlan(final.id, {
-          runner: executor,
-          stepMessages: (options.messages ?? []) as ModelMessage[],
-          emit: deps.emit,
-          chatSessionId: deps.chatSessionId,
-          turnId: deps.turnId ?? '',
-          permissionMode: deps.permissionMode,
-          signal: options.abortSignal ?? new AbortController().signal,
-          planStore: store,
-          ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
-          ...(audit
-            ? {
-              onStepEvent: (event: WaveStepEvent) => {
-                auditRecord(event.type === 'step-start'
-                  ? {
-                    kind: 'step-start',
-                    planId: event.planId,
-                    stepId: event.stepId,
-                    ...(event.title ? { message: event.title } : {}),
-                    ...(event.capabilityId ? { capabilityId: event.capabilityId } : {}),
-                  }
-                  : {
-                    kind: 'step-end',
-                    planId: event.planId,
-                    stepId: event.stepId,
-                    ...(event.status ? { status: event.status } : {}),
-                    ...(event.reason ? { message: event.reason } : {}),
-                    ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
-                  });
-              },
-            }
-            : {}),
-        });
-        emitPlanSnapshot(store.getById(final.id) ?? final, result.status === 'completed' ? 'completed' : 'running');
-        return `${outcome.summary}\n\n${result.summary}`;
-      }
-
-      if (final.status === 'rejected') {
-        deps.pushUserNotice?.('The user rejected the plan; do not execute it. Propose a revised plan only if the goal still stands.');
-        return outcome.summary;
-      }
-
-      // Deferred / timed out / edit rounds exhausted — the plan stays
-      // `awaiting_approval`; execution resumes when approval arrives (the
-      // store, not this turn, is the source of truth — spec.md §3).
-      emitPlanSnapshot(final, 'running');
-      return `${outcome.summary}\n\nNothing was executed. The plan stays awaiting approval; execution begins once the user approves it. Continue with work that does not depend on it.`;
+      return approveAndExecute(plan.id, deps, store, {
+        messages: options.messages as ModelMessage[] | undefined,
+        abortSignal: options.abortSignal,
+      });
     },
   }) as CattyToolsBundle['tools'][string];
 }
@@ -375,5 +419,86 @@ export function planProposeDeclaration(): LanguageModelV4FunctionTool {
     name: PLAN_PROPOSE_TOOL_NAME,
     description: PLAN_PROPOSE_DESCRIPTION,
     inputSchema: PLAN_PROPOSE_INPUT_SCHEMA,
+  };
+}
+
+// --- plan_resume (spec.md §3.1 "Reconcile") ------------------------------------
+
+export const PLAN_RESUME_TOOL_NAME = 'plan_resume';
+
+const PLAN_RESUME_INPUT_SCHEMA: JSONSchema7 = {
+  type: 'object',
+  properties: {},
+  additionalProperties: false,
+};
+
+const PLAN_RESUME_DESCRIPTION =
+  'Resume the session\'s paused or interrupted plan. Use this after a restart (the boot reconcile marks interrupted steps failed) or after a step failure paused the plan. Failed and skipped steps return to pending and EVERY unfinished step re-enters user approval — pre-restart approvals and grants do not carry over, and nothing runs without a fresh approval. Already-completed steps are kept and never re-run.';
+
+/** True when the plan died mid-run and its unfinished work can be re-armed. */
+export function resumableSteps(plan: OpsPlan): PlanStep[] {
+  return plan.steps.filter(step => step.status === 'failed' || step.status === 'skipped');
+}
+
+export function createPlanResumeTool(deps: CreatePlanToolDeps): CattyToolsBundle['tools'][string] {
+  const store = deps.planStore ?? globalOpsPlanStore;
+  const auditRecord = createAuditRecorder(deps);
+
+  return tool({
+    description: PLAN_RESUME_DESCRIPTION,
+    inputSchema: jsonSchema<Record<string, never>>(PLAN_RESUME_INPUT_SCHEMA),
+    execute: async (_input, options) => {
+      const plan = store.get(deps.chatSessionId);
+      if (!plan) {
+        return 'No plan exists for this session — nothing to resume. Propose one with plan_propose if the goal still stands.';
+      }
+      if (plan.status === 'completed' || plan.status === 'rejected' || plan.status === 'aborted') {
+        return `Plan ${plan.id} is ${plan.status}; it cannot be resumed. Propose a new plan if the goal still stands.`;
+      }
+      if (plan.status === 'executing' && plan.steps.some(step => step.status === 'running')) {
+        return `Plan ${plan.id} is actively running right now; it cannot be resumed while steps are in flight.`;
+      }
+      const unfinished = plan.steps.filter(step =>
+        step.status !== 'done' && step.status !== 'rejected');
+      if (unfinished.length === 0) {
+        return `Plan ${plan.id} has no unfinished steps — nothing to resume.`;
+      }
+
+      // Re-arm: failed/skipped steps go back to pending; approved steps keep
+      // their status but their one-shot grants died with the old process, so
+      // the fresh approval round below re-issues grants for ALL approved
+      // steps (applyPlanAnswer stage 3). Nothing executes before the user
+      // re-approves — resume is an affordance, never an auto-run.
+      const reArmed = resumableSteps(plan);
+      for (const step of reArmed) {
+        store.setStepStatus(plan.id, step.id, 'pending');
+      }
+      store.setPlanStatus(plan.id, 'awaiting_approval');
+      const current = store.getById(plan.id);
+      if (current) emitPlanSnapshot(deps, current, 'running');
+      auditRecord({
+        kind: 'plan',
+        planId: plan.id,
+        status: 'awaiting_approval',
+        message: reArmed.length
+          ? `Plan resume: ${reArmed.length} step(s) re-enter approval (${reArmed.map(step => step.id).join(', ')}).`
+          : 'Plan resume: unfinished steps re-enter approval.',
+      });
+
+      return approveAndExecute(plan.id, deps, store, {
+        messages: options.messages as ModelMessage[] | undefined,
+        abortSignal: options.abortSignal,
+      });
+    },
+  }) as CattyToolsBundle['tools'][string];
+}
+
+/** Provider-layer declaration so the self-written loop offers plan_resume to the model. */
+export function planResumeDeclaration(): LanguageModelV4FunctionTool {
+  return {
+    type: 'function',
+    name: PLAN_RESUME_TOOL_NAME,
+    description: PLAN_RESUME_DESCRIPTION,
+    inputSchema: PLAN_RESUME_INPUT_SCHEMA,
   };
 }

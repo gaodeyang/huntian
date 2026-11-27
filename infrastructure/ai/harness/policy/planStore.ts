@@ -211,6 +211,10 @@ export class OpsPlanStore {
    * store's cascade overrides any conflicting decision, which is what makes
    * "approve s2 while s1 is rejected" impossible to persist. Rejecting every
    * step moves the plan to `rejected`.
+   *
+   * `done` is terminal: a resume round re-raises the card over the whole plan
+   * (plan_resume), and a decision on an already-completed step must never
+   * demote it back into the executable set — completed work is never redone.
    */
   applyDecisions(planId: string, decisions: Record<string, StepDecision>): OpsPlan | undefined {
     const plan = this.getById(planId);
@@ -219,7 +223,7 @@ export class OpsPlanStore {
     const cascadeReject = (stepId: string, reason: string) => {
       for (const dependent of this.dependentsOf(plan, stepId)) {
         const step = steps.get(dependent.id);
-        if (!step || step.status === 'rejected') continue;
+        if (!step || step.status === 'rejected' || step.status === 'done') continue;
         step.status = 'rejected';
         step.statusReason = reason;
       }
@@ -228,7 +232,7 @@ export class OpsPlanStore {
     for (const [stepId, decision] of Object.entries(decisions)) {
       if (decision !== 'rejected') continue;
       const step = steps.get(stepId);
-      if (!step) continue;
+      if (!step || step.status === 'done') continue;
       step.status = 'rejected';
       step.statusReason = undefined;
       cascadeReject(stepId, `Dependency ${stepId} was rejected.`);
@@ -237,6 +241,7 @@ export class OpsPlanStore {
       const step = steps.get(stepId);
       if (!step || decision === 'rejected') continue;
       if (step.status === 'rejected') continue; // cascade wins
+      if (step.status === 'done') continue; // completed work is terminal
       if (decision === 'approved') {
         step.status = 'approved';
         step.statusReason = undefined;

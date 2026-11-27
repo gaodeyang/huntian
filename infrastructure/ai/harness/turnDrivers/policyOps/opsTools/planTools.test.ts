@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 
 import {
   PLAN_PROPOSE_TOOL_NAME,
+  PLAN_RESUME_TOOL_NAME,
   planProposeDeclaration,
+  planResumeDeclaration,
   createPlanProposeTool,
+  createPlanResumeTool,
   validatePlanInput,
   type PlanProposeInput,
 } from './planTools';
-import { OpsPlanStore } from '../../../policy/planStore';
+import { OpsPlanStore, type PlanStep } from '../../../policy/planStore';
+import { INTERRUPTED_REASON } from '../../../orchestration/planReconcile';
 import { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
 import type {
   InteractionAnswer,
@@ -22,6 +26,35 @@ type ExecuteFn = (
   input: PlanProposeInput,
   options: { toolCallId: string; messages?: unknown[]; abortSignal?: AbortSignal },
 ) => Promise<string>;
+
+type ResumeFn = (
+  input: Record<string, never>,
+  options: { toolCallId: string; messages?: unknown[]; abortSignal?: AbortSignal },
+) => Promise<string>;
+
+/** A plan as the boot reconcile leaves it: `executing`, interrupted step failed. */
+function interruptedPlan(overrides: Partial<PlanStep> = {}): PlanStep[] {
+  return [
+    {
+      id: 's1',
+      title: 'Read logs',
+      hosts: ['sess-1'],
+      status: 'done',
+      dependsOn: [],
+      invocation: { capabilityId: 'terminal.execute', args: { command: 'tail log' } },
+    },
+    {
+      id: 's2',
+      title: 'Restart nginx',
+      hosts: ['sess-1'],
+      status: 'failed',
+      statusReason: INTERRUPTED_REASON,
+      dependsOn: ['s1'],
+      invocation: { capabilityId: 'terminal.execute', args: { command: 'systemctl restart nginx' } },
+      ...overrides,
+    },
+  ];
+}
 
 const TWO_STEP_PLAN: PlanProposeInput = {
   goal: 'Restart nginx after checking its logs',
@@ -94,20 +127,23 @@ function setup(options: SetupOptions = {}) {
     const next = queue.shift();
     return next ? next(request) : answered(request, { status: 'cancelled' });
   };
-  const planTool = createPlanProposeTool({
+  const planToolDeps = {
     chatSessionId: 'chat-1',
     turnId: 'turn-1',
-    permissionMode: 'confirm',
+    permissionMode: 'confirm' as const,
     getRunner: () => runner,
-    emit: event => events.push(event),
-    pushUserNotice: text => notices.push(text),
+    emit: (event: AgentEvent) => events.push(event),
+    pushUserNotice: (text: string) => notices.push(text),
     planStore: store,
     grants,
     requestInteraction,
     ...(options.maxApprovalRounds ? { maxApprovalRounds: options.maxApprovalRounds } : {}),
-  });
+  };
+  const planTool = createPlanProposeTool(planToolDeps);
+  const resumeTool = createPlanResumeTool(planToolDeps);
   const execute = planTool.execute as unknown as ExecuteFn;
-  return { store, grants, requests, events, notices, calls, execute };
+  const resume = resumeTool.execute as unknown as ResumeFn;
+  return { store, grants, requests, events, notices, calls, execute, resume };
 }
 
 test('validatePlanInput catches structural problems before any card is raised', () => {
@@ -259,13 +295,44 @@ test('a proposal is refused while another plan is executing', async () => {
     id: 'plan_old',
     chatSessionId: 'chat-1',
     goal: 'old',
-    steps: [],
+    steps: [{
+      id: 's1',
+      title: 'running step',
+      hosts: [],
+      status: 'running',
+      dependsOn: [],
+    }],
     status: 'executing',
     createdAt: 1,
     updatedAt: 1,
   });
   const result = await execute(TWO_STEP_PLAN, { toolCallId: 'call-1' });
   assert.match(result, /currently executing/);
+  assert.equal(requests.length, 0);
+  assert.equal(store.get('chat-1')?.id, 'plan_old');
+});
+
+test('a proposal against a paused plan points the model at plan_resume', async () => {
+  const { store, requests, execute } = setup();
+  store.set({
+    id: 'plan_old',
+    chatSessionId: 'chat-1',
+    goal: 'old',
+    steps: [{
+      id: 's1',
+      title: 'failed step',
+      hosts: [],
+      status: 'failed',
+      statusReason: 'boom',
+      dependsOn: [],
+    }],
+    status: 'executing',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const result = await execute(TWO_STEP_PLAN, { toolCallId: 'call-1' });
+  assert.match(result, /paused after a step failure/);
+  assert.match(result, /plan_resume/);
   assert.equal(requests.length, 0);
   assert.equal(store.get('chat-1')?.id, 'plan_old');
 });
@@ -321,4 +388,110 @@ test('the declaration offers plan_propose with a closed schema', () => {
   assert.deepEqual(schema.required, ['goal', 'steps']);
   assert.equal(schema.additionalProperties, false);
   assert.match(declaration.description ?? '', /plan scheduler/);
+});
+
+// --- plan_resume (spec.md §3.1 "Reconcile") --------------------------------------
+
+function seedInterruptedPlan(store: OpsPlanStore, status: 'executing' | 'completed' | 'awaiting_approval' = 'executing') {
+  store.set({
+    id: 'plan_boot',
+    chatSessionId: 'chat-1',
+    goal: 'Restart nginx after checking its logs',
+    steps: interruptedPlan(),
+    status,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+}
+
+test('plan_resume re-arms interrupted steps through a fresh approval and never re-runs done steps', async () => {
+  const { store, grants, requests, calls, resume } = setup();
+  seedInterruptedPlan(store);
+
+  const result = await resume({}, { toolCallId: 'call-r1', messages: [] });
+
+  // A fresh approval card was raised — the pre-restart approval does not carry over.
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].kind, 'plan-approval');
+  assert.equal(requests[0].planId, 'plan_boot');
+  assert.match(result, /1 approved, 1 already done/);
+  assert.match(result, /completed: 1 step\(s\) executed successfully/);
+
+  // Only the interrupted step ran; the done step was never re-executed.
+  assert.deepEqual(calls.map(call => call.plan?.stepId), ['s2']);
+  const plan = store.get('chat-1');
+  assert.equal(plan?.status, 'completed');
+  assert.deepEqual(plan?.steps.map(step => step.status), ['done', 'done']);
+  // The interrupt reason was cleared when the step re-entered approval.
+  assert.equal(plan?.steps[1].statusReason, undefined);
+  // A fresh one-shot grant was issued for the re-approved step at approval
+  // time (the fake runner does not spend grants, so it is still held).
+  assert.equal(grants.size, 1);
+});
+
+test('plan_resume on a rejected-at-resume plan executes nothing', async () => {
+  const { store, calls, notices, resume } = setup({
+    answers: [request => answered(request, {
+      decisions: Object.fromEntries((request.steps ?? []).map(step => [step.id, 'rejected' as const])),
+    })],
+  });
+  seedInterruptedPlan(store);
+
+  await resume({}, { toolCallId: 'call-r2' });
+
+  assert.equal(calls.length, 0);
+  // The done step is terminal — rejecting everything else cannot un-done it,
+  // so the plan is not wholesale 'rejected'; the survivor keeps its record.
+  assert.equal(store.get('chat-1')?.steps[0].status, 'done');
+  assert.equal(store.get('chat-1')?.steps[1].status, 'rejected');
+  assert.equal(notices.length, 0);
+});
+
+test('plan_resume without a plan tells the model to propose one', async () => {
+  const { requests, resume } = setup();
+  const result = await resume({}, { toolCallId: 'call-r3' });
+  assert.match(result, /No plan exists/);
+  assert.match(result, /plan_propose/);
+  assert.equal(requests.length, 0);
+});
+
+test('plan_resume refuses a completed plan', async () => {
+  const { store, requests, resume } = setup();
+  seedInterruptedPlan(store, 'completed');
+  const result = await resume({}, { toolCallId: 'call-r4' });
+  assert.match(result, /completed; it cannot be resumed/);
+  assert.equal(requests.length, 0);
+});
+
+test('plan_resume refuses while a step is actively running', async () => {
+  const { store, requests, resume } = setup();
+  store.set({
+    id: 'plan_live',
+    chatSessionId: 'chat-1',
+    goal: 'g',
+    steps: [{
+      id: 's1',
+      title: 'in flight',
+      hosts: [],
+      status: 'running',
+      dependsOn: [],
+      invocation: { capabilityId: 'terminal.execute', args: {} },
+    }],
+    status: 'executing',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const result = await resume({}, { toolCallId: 'call-r5' });
+  assert.match(result, /actively running right now/);
+  assert.equal(requests.length, 0);
+});
+
+test('the declaration offers plan_resume with an empty closed schema', () => {
+  const declaration = planResumeDeclaration();
+  assert.equal(declaration.name, PLAN_RESUME_TOOL_NAME);
+  assert.equal(PLAN_RESUME_TOOL_NAME, 'plan_resume');
+  const schema = declaration.inputSchema as { properties: Record<string, unknown>; additionalProperties: boolean };
+  assert.deepEqual(schema.properties, {});
+  assert.equal(schema.additionalProperties, false);
+  assert.match(declaration.description ?? '', /re-enters user approval/);
 });

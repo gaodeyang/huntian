@@ -19,8 +19,11 @@ import {
 } from './opsTools/askUserTool';
 import {
   PLAN_PROPOSE_TOOL_NAME,
+  PLAN_RESUME_TOOL_NAME,
   planProposeDeclaration,
+  planResumeDeclaration,
   createPlanProposeTool,
+  createPlanResumeTool,
   type PlanExecutionDeps,
 } from './opsTools/planTools';
 
@@ -109,30 +112,34 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     ...(input.interactionScope ? { scope: input.interactionScope } : {}),
     ...(input.requestInteraction ? { requestInteraction: input.requestInteraction } : {}),
   });
-  // plan_propose joins the bundle only when the driver supplies execution
-  // deps; like ask_user it stays out of specs/specByToolName (harness-local).
-  const planPropose = input.planExecution
-    ? createPlanProposeTool({
+  // plan_propose/plan_resume join the bundle only when the driver supplies
+  // execution deps; like ask_user they stay out of specs/specByToolName
+  // (harness-local meta tools — codegen and the catalog never see them).
+  const planToolDeps = input.planExecution
+    ? {
       ...input.planExecution,
       chatSessionId: input.chatSessionId ?? 'global',
       ...(input.turnId ? { turnId: input.turnId } : {}),
       ...(input.interactionScope ? { scope: input.interactionScope } : {}),
       ...(input.requestInteraction ? { requestInteraction: input.requestInteraction } : {}),
-    })
+    }
     : undefined;
+  const planPropose = planToolDeps ? createPlanProposeTool(planToolDeps) : undefined;
+  const planResume = planToolDeps ? createPlanResumeTool(planToolDeps) : undefined;
   return {
     ...bundle,
     tools: {
       ...bundle.tools,
       [ASK_USER_TOOL_NAME]: askUser,
       ...(planPropose ? { [PLAN_PROPOSE_TOOL_NAME]: planPropose } : {}),
+      ...(planResume ? { [PLAN_RESUME_TOOL_NAME]: planResume } : {}),
     },
     specs,
     specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
     declarations: [
       ...buildToolDeclarations(specs),
       askUserDeclaration(),
-      ...(planPropose ? [planProposeDeclaration()] : []),
+      ...(planPropose ? [planProposeDeclaration(), planResumeDeclaration()] : []),
     ],
   };
 }

@@ -37,7 +37,7 @@ export interface PersistedPlanRecord {
 }
 
 export interface PlanPersistenceBridge {
-  setPlan(chatSessionId: string, record: { plan: OpsPlan }): Promise<{ ok: boolean; record?: PersistedPlanRecord; error?: string }>;
+  setPlan(chatSessionId: string, record: { plan: OpsPlan; reconciledAt?: number }): Promise<{ ok: boolean; record?: PersistedPlanRecord; error?: string }>;
   claimPlan(chatSessionId: string): Promise<{ ok: boolean; reason?: 'no-plan' | 'owned'; ownerWindowId?: number; heartbeatAt?: number; callerWindowId?: number; error?: string }>;
   heartbeatPlan(chatSessionId: string): Promise<{ ok: boolean; reason?: 'not-owner'; ownerWindowId?: number; heartbeatAt?: number; error?: string }>;
   releasePlan(chatSessionId: string): Promise<{ ok: boolean; reason?: 'not-owner'; error?: string }>;

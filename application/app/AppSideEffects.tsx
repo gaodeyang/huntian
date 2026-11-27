@@ -38,6 +38,7 @@ import {
   shouldUpdateReferenceKeyPassphrase,
 } from '../defaultKeyPassphrases';
 import { isTerminalBootEpochCurrent } from '../../domain/terminalBootEpoch';
+import { initGlobalPlanReconcile } from '../../infrastructure/ai/harness/orchestration/planReconcile';
 import { useI18n } from '../i18n/I18nProvider';
 import { matchesKeyBinding } from '../../domain/models';
 import { resolveHostDefaultLocalShell } from '../../domain/localShellHost';
@@ -201,6 +202,15 @@ export function AppSideEffects() {
       cancelled = true;
     };
   }, [isPeerSessionWindow]);
+
+  // Renderer-startup plan reconcile (spec.md §3.1): hydrates plans from the
+  // HuntianAgent session store and marks steps interrupted by a previous run
+  // as failed, surfacing them as resumable. Runs in EVERY window (a second
+  // window hydrates read-only); never auto-executes anything. Idempotent —
+  // the module-level singleton dedupes StrictMode remounts.
+  useEffect(() => {
+    void initGlobalPlanReconcile().catch(() => {});
+  }, []);
 
   const vaultState = useAppVaultRuntime();
   const {

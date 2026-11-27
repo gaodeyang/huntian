@@ -118,16 +118,18 @@ function toStepPatch(patch: Partial<PlanStepView>): Partial<Omit<PlanStep, 'id' 
 }
 
 function summarize(plan: OpsPlan): string {
-  const counts = { approved: 0, rejected: 0, pending: 0 };
+  const counts = { approved: 0, rejected: 0, pending: 0, done: 0 };
   for (const step of plan.steps) {
     if (step.status === 'approved') counts.approved += 1;
     else if (step.status === 'rejected') counts.rejected += 1;
+    else if (step.status === 'done') counts.done += 1;
     else counts.pending += 1;
   }
   if (plan.status === 'rejected') {
     return 'The user rejected the plan. Do not execute any of its steps; propose a revised plan if the goal still stands.';
   }
   const parts = [`${counts.approved} approved`];
+  if (counts.done) parts.push(`${counts.done} already done`);
   if (counts.rejected) parts.push(`${counts.rejected} rejected`);
   if (counts.pending) parts.push(`${counts.pending} awaiting re-approval after edits`);
   return `The user decided on plan ${plan.id}: ${parts.join(', ')}.`
