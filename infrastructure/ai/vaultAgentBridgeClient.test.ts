@@ -164,7 +164,7 @@ function createDeps(
 }
 
 describe('handleVaultAgentOp vault notes', () => {
-  it('bounds both Catty and MCP reads through the real service and forwards continuation/search parameters', async () => {
+  it('bounds both agent and MCP reads through the real service and forwards continuation/search parameters', async () => {
     const require = createRequire(import.meta.url);
     const { createVaultService } = require('../../electron/capabilities/services/vaultService.cjs');
     const { registerMcpTools } = require('../../electron/capabilities/codegen/mcpToolRegistry.cjs');
@@ -183,9 +183,9 @@ describe('handleVaultAgentOp vault notes', () => {
     while (offset !== null) {
       const params = { noteId: 'note-1', offset, maxChars: 9000, expectedUpdatedAt: 2 };
       const raw = await service.getNote(params);
-      const catty = fitLargeToolResultForModel({ result: raw, capabilityId: 'vault.note.get' });
+      const agent = fitLargeToolResultForModel({ result: raw, capabilityId: 'vault.note.get' });
       const mcp = JSON.parse((await get(params)).content[0].text) as Result;
-      assert.deepEqual(catty, mcp);
+      assert.deepEqual(agent, mcp);
       assert.ok(mcp.note.content.length <= 6000);
       collected += mcp.note.content;
       offset = mcp.nextOffset;

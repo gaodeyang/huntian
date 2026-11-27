@@ -88,7 +88,7 @@ test('missing provider reports a configuration error before streaming starts', a
 test('driver rejects input for another backend', async () => {
   const events: AgentEvent[] = [];
   const foreign = {
-    backend: 'catty',
+    backend: 'external-sdk',
     chatSessionId: 'chat-1',
     sendScopeKey: 'scope-1',
     userText: 'hello',

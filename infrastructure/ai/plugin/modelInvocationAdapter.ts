@@ -28,7 +28,7 @@ export function createPluginModelAdapter(options: {
       if (!config.enabled || !config.defaultModel || !await options.isCurrent()) {
         throw new Error('Selected model is unavailable');
       }
-      // Reuse Catty's model factory and credential-injecting host transport.
+      // Reuse the builtin agent's model factory and credential-injecting host transport.
       // No AgentRuntime, internal prompt, MCP catalog, tools or tool executor.
       const result = streamText({
         model: createModelFromConfig(config, { requireBridge: true, maxStreamBytes: 131_072, streamIdleTimeoutMs: 15_000, requestIdPrefix: `plugin-model_${transportTag}_` }),

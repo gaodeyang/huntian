@@ -219,7 +219,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
   const totals = { promptTokens: 0, cachedPromptTokens: 0, completionTokens: 0, reasoningTokens: 0 };
   let sawUsage = false;
 
-  // --- UI sink state (mirrors the streaming semantics of the catty processor) ---
+  // --- UI sink state (streaming semantics) ---
   let activeMsgId = input.assistantMsgId;
   let lastAddedRole: 'assistant' | 'tool' = 'assistant';
   let pendingText = '';
@@ -554,7 +554,14 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
                   : { type: 'json', value: part.result },
               });
               const preview = previewToolResult(part.result);
-              appendToolResultToUi(part.toolCallId, preview, isError);
+              // Persist what the model saw, not the shorter preview: history
+              // replay must reproduce the exact wire content so the next turn
+              // keeps the prompt-cache prefix (same rule the SDK stream had).
+              appendToolResultToUi(
+                part.toolCallId,
+                typeof part.result === 'string' ? part.result : JSON.stringify(part.result),
+                isError,
+              );
               emit({
                 id: `tool-result-${part.toolCallId}`,
                 type: 'tool_result',
@@ -747,7 +754,14 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
         if (output.type === 'execution-denied') {
           appendToolResultToUi(call.toolCallId, output.reason ?? 'Tool execution denied.', true);
         } else {
-          appendToolResultToUi(call.toolCallId, preview, isError);
+          // Persist the exact model-facing serialization (text → the string,
+          // json → JSON.stringify) so cross-turn history replay reproduces
+          // this request's prefix byte-for-byte.
+          appendToolResultToUi(
+            call.toolCallId,
+            typeof output.value === 'string' ? output.value : JSON.stringify(output.value),
+            isError,
+          );
         }
         emit({
           id: `tool-result-${call.toolCallId}`,

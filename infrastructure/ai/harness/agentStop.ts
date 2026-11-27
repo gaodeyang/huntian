@@ -26,14 +26,14 @@ function nextStopEventId(): string {
 }
 
 /**
- * Unified stop entry for Catty, external SDK, and MCP tool surfaces.
+ * Unified stop entry for the builtin agent, external SDK, and MCP tool surfaces.
  */
 export async function stopAgentTurn({
   chatSessionId,
   abortController,
   bridge,
   reason = 'user',
-  backend = 'catty',
+  backend = 'policy-ops',
 }: StopAgentTurnParams): Promise<void> {
   abortController?.abort();
   clearAllPendingApprovals(chatSessionId);

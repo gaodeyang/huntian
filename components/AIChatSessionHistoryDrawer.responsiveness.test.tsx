@@ -20,7 +20,7 @@ test("history input yields before indexing long sessions and never publishes an 
   let sessions: AISession[] = Array.from({ length: 180 }, (_, index) => ({
     id: `session-${index}`,
     title: `Session ${index}`,
-    agentId: "catty",
+    agentId: "huntian",
     scope: { type: "terminal", targetId: "fixture" },
     createdAt: 0,
     updatedAt: 0,
@@ -82,7 +82,7 @@ test("pending history updates immediately remove stale matches and retain curren
   const renderer = await createDomRenderer(env.document);
   t.after(async () => { await renderer.unmount(); env.cleanup(); });
   const make = (id: string, matches: boolean): AISession => ({
-    id, title: id, agentId: "catty", scope: { type: "terminal", targetId: "fixture" },
+    id, title: id, agentId: "huntian", scope: { type: "terminal", targetId: "fixture" },
     createdAt: 0, updatedAt: 0,
     messages: [{ id: `${id}-message`, role: "assistant", content: matches ? "needle" : "ordinary", timestamp: 0 }],
   });

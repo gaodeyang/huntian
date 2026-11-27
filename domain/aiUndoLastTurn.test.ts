@@ -30,7 +30,7 @@ const assistant = (content: string, extra: Partial<ChatMessage> = {}): ChatMessa
 const session = (messages: ChatMessage[], extra: Partial<AISession> = {}): AISession => ({
   id: 'chat-1',
   title: 'Chat',
-  agentId: 'catty',
+  agentId: 'huntian',
   scope: { type: 'terminal', targetId: 't1' },
   messages,
   createdAt: 1,

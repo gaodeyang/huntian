@@ -393,7 +393,7 @@ export const esAiMessages: Messages = {
   // AI Default Agent
   'ai.defaultAgent': 'Agente predeterminado',
   'ai.defaultAgent.description': 'Agente que se usará al iniciar una nueva sesión de IA',
-  'ai.defaultAgent.catty': 'Huntian Agent (Integrado)',
+  'ai.defaultAgent.huntian': 'Huntian Agent (Integrado)',
   'ai.toolAccess.title': 'Acceso a herramientas',
   'ai.toolAccess.mode': 'Modo de acceso de Huntian',
   'ai.toolAccess.description': 'Elige cómo acceden los agentes externos a las sesiones de Huntian. MCP expone el servidor integrado, mientras que Habilidades + CLI apunta a los agentes hacia las habilidades locales de Huntian y los comandos de CLI.',

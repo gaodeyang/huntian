@@ -173,7 +173,7 @@ test('external agent prefs do not resurrect models missing from the catalog', ()
   assert.deepEqual(grouped.recent.map((m) => m.id), ['gpt-5.5']);
 });
 
-test('Catty may keep a custom model that is not in the live catalog', () => {
+test('The builtin agent may keep a custom model that is not in the live catalog', () => {
   const grouped = resolvePinnedAndRecentModels({
     models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
     providerId: 'p1',

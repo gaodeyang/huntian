@@ -96,7 +96,7 @@ for (const [existingV2, trusted] of [[false, true], [true, true], [false, false]
   test(`${existingV2 ? 'v2 join' : 'v1 migration'} preserves independent chat turns ${trusted ? 'with' : 'without'} a trusted vault baseline`, () => {
     const baseline = payload();
     const session = (ids: string[], updatedAt: number): NonNullable<SyncPayload['aiSessions']>[number] => ({
-      id: 'chat', title: 'Chat', agentId: 'catty', scope: { type: 'global' }, createdAt: NOW, updatedAt,
+      id: 'chat', title: 'Chat', agentId: 'huntian', scope: { type: 'global' }, createdAt: NOW, updatedAt,
       messages: ids.map((id, index) => ({ id, role: 'user', content: id, timestamp: NOW + index })),
     });
     baseline.aiSessions = [session(['first'], NOW)];
@@ -121,7 +121,7 @@ for (const [existingV2, trusted] of [[false, true], [true, true], [false, false]
 for (const existingV2 of [false, true]) {
   test(`${existingV2 ? 'v2 join' : 'v1 migration'} adopts a cloud vault while keeping fresh local chats`, () => {
     const local = emptyPayload();
-    local.aiSessions = [{ id: 'local-chat', title: 'Local', agentId: 'catty', scope: { type: 'global' }, createdAt: NOW, updatedAt: NOW, messages: [] }];
+    local.aiSessions = [{ id: 'local-chat', title: 'Local', agentId: 'huntian', scope: { type: 'global' }, createdAt: NOW, updatedAt: NOW, messages: [] }];
     const cloud = payload();
     const state = createConvergentSyncStateFromPayload(cloud, 'remote', NOW);
     const plan = planConvergentSyncMigration({

@@ -1,6 +1,6 @@
 /**
  * Unified agent harness event protocol.
- * Catty (Vercel AI SDK) and external SDK drivers emit the same shapes.
+ * The policy-ops loop and external SDK drivers emit the same shapes.
  */
 
 import type {
@@ -34,7 +34,7 @@ export type AgentEventType =
   | 'interaction_resolved'
   | 'subagent_exposed';
 
-export type AgentBackend = 'catty' | 'policy-ops' | 'external-sdk';
+export type AgentBackend = 'policy-ops' | 'external-sdk';
 
 export type ApprovalOutcome = 'approved' | 'denied' | 'timeout';
 
@@ -103,7 +103,7 @@ export interface PlanUpdateEvent extends AgentEventBase {
   itemId: string;
   status: 'running' | 'completed';
   /**
-   * Flat checklist view (Catty-compatible) plus optional plan-step identity
+   * Flat checklist view plus optional plan-step identity
    * so the policy-ops UI can render per-step status and dependencies
    * (spec.md §1.3). Additive — the 19-variant union is untouched.
    */

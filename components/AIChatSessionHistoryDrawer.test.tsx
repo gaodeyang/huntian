@@ -15,7 +15,7 @@ test("history drawer filters, pages, clears and explains the bounded search in e
   const sessions: AISession[] = Array.from({ length: 141 }, (_, i) => ({
     id: `s-${i}`,
     title: `Session ${i}`,
-    agentId: "catty",
+    agentId: "huntian",
     scope: { type: "terminal", targetId: "terminal-1" },
     messages: [{
       id: `m-${i}`, role: "user", timestamp: 0,

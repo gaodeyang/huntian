@@ -10,8 +10,8 @@ test('Catty backend follows existing Agent overrides and syncs host configuratio
   const providers = [config, { ...config, id: 'override', name: 'Override', defaultModel: 'override-default' }];
   values.set(keys.STORAGE_KEY_AI_PROVIDERS, JSON.stringify(providers)); values.set(keys.STORAGE_KEY_AI_ACTIVE_PROVIDER, config.id);
   values.set(keys.STORAGE_KEY_AI_ACTIVE_MODEL, 'active-only');
-  values.set(keys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP, JSON.stringify({ catty: 'override' }));
-  values.set(keys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ catty: 'agent-specific' }));
+  values.set(keys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP, JSON.stringify({ huntian: 'override' }));
+  values.set(keys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ huntian: 'agent-specific' }));
   let syncs = 0;
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { huntian: { aiSyncProviders: async (items: unknown[]) => {
     assert.deepEqual(items, providers); syncs++; return { ok: true };
@@ -21,7 +21,7 @@ test('Catty backend follows existing Agent overrides and syncs host configuratio
   } });
   const selected = getConfiguredAgentModel()!; assert.equal(selected.config.id, 'override'); assert.equal(selected.config.defaultModel, 'agent-specific');
   await prepareConfiguredAgentModel(selected.revision); assert.equal(syncs, 1);
-  values.set(keys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ catty: 'changed' })); await assert.rejects(prepareConfiguredAgentModel(selected.revision));
+  values.set(keys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ huntian: 'changed' })); await assert.rejects(prepareConfiguredAgentModel(selected.revision));
   assert.equal(syncs, 1);
 });
 

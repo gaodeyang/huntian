@@ -193,6 +193,13 @@ export interface CreatePolicyOpsToolsInput {
    * feeds step-1 scope resolution (the tool layer sees the turn's hosts).
    */
   memory?: Pick<CreateMemoryToolsDeps, 'getTurnHosts' | 'persistence'>;
+  /**
+   * Plugin-host delegated turn (`plugin-agent:*`). The host projects a fixed
+   * contract surface, so the bundle is catalog-capabilities only: no harness
+   * meta tools, no external tool pool, no late-registered tools. A tool the
+   * contract does not know would kill the projection (`unavailable`).
+   */
+  delegated?: boolean;
 }
 
 export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): PolicyOpsToolsBundle {
@@ -209,6 +216,7 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   );
   const specs = bundle.specs ?? [];
   const chatSessionId = input.chatSessionId ?? 'global';
+  const delegated = input.delegated === true;
   // ask_user is a harness-local meta tool: it joins tools + declarations but
   // never specs/specByToolName, so codegen and the permission engine keep
   // treating it as a non-catalog, side-effect-free tool.
@@ -260,7 +268,9 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   const memoryRecall = memoryDeps ? createMemoryRecallTool(memoryDeps) : undefined;
   const skillPropose = memoryDeps ? createSkillProposeTool(memoryDeps) : undefined;
 
-  const metaTools: Record<string, AgentToolsBundle['tools'][string]> = {
+  // Delegated plugin-host turns project the contract surface only: the host
+  // cannot render meta-tool activity, so none of them is created or exposed.
+  const metaTools: Record<string, AgentToolsBundle['tools'][string]> = delegated ? {} : {
     [ASK_USER_TOOL_NAME]: askUser,
     [RESET_EQUIPPED_TOOLS_NAME]: resetEquipped,
     [LIST_EQUIPPED_TOOLS_NAME]: listEquipped,
@@ -279,7 +289,9 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   // Harness-local tools registered after construction (the spawn tool needs
   // the model, which is created after the bundle).
   const registeredTools = new Map<string, HarnessToolRegistration>();
-  const externalProvider = input.externalTools ?? (() => EMPTY_EXTERNAL_TOOL_SNAPSHOT);
+  const externalProvider = !delegated && input.externalTools
+    ? input.externalTools
+    : () => EMPTY_EXTERNAL_TOOL_SNAPSHOT;
   // The external tool entries are built once and reused: they are pure
   // wrappers around a binding, and rebuilding them per step would hand the
   // model a different object identity for the same tool every step.
@@ -328,6 +340,7 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   const buildDeclarations = (): LanguageModelV4FunctionTool[] => {
     const current = equipped.get();
     const activeSpecs = specs.filter(spec => isCapabilityAvailable(current, spec.capabilityId));
+    if (delegated) return buildToolDeclarations(activeSpecs);
     const external = readExternalTools().bindings
       .filter(binding => isCapabilityAvailable(current, binding.capabilityId))
       .map(externalToolDeclaration);
@@ -382,6 +395,9 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     externalToolNameForCapability: (capabilityId) =>
       readExternalTools().bindings.find(binding => binding.capabilityId === capabilityId)?.name,
     registerHarnessTool: (registration) => {
+      // The delegated surface is frozen at construction: late additions
+      // (agent_spawn) would escape the host's contract projection.
+      if (delegated) return;
       registeredTools.set(registration.name, registration);
     },
   };

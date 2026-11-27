@@ -1,8 +1,8 @@
 import type { AgentModelPreset, ProviderConfig } from './types';
 import { formatThinkingLabel, PROVIDER_PRESETS, resolveAgentModelSelection } from './types';
 
-export const CATTY_REASONING_LEVELS = ['off', 'low', 'medium', 'high'] as const;
-export type AgentReasoningLevel = (typeof CATTY_REASONING_LEVELS)[number];
+export const AGENT_REASONING_LEVELS = ['off', 'low', 'medium', 'high'] as const;
+export type AgentReasoningLevel = (typeof AGENT_REASONING_LEVELS)[number];
 
 export const CLAUDE_REASONING_LEVELS = ['low', 'medium', 'high', 'max'] as const;
 
@@ -33,7 +33,7 @@ export interface ComposerModelPrefs {
 }
 
 export function isAgentReasoningLevel(value: string | null | undefined): value is AgentReasoningLevel {
-  return CATTY_REASONING_LEVELS.some((level) => level === value);
+  return AGENT_REASONING_LEVELS.some((level) => level === value);
 }
 
 export function normalizeAgentReasoningLevel(
@@ -296,7 +296,7 @@ export function resolvePinnedAndRecentModels(input: {
   models: ComposerPickerModel[];
   prefs: ComposerModelPrefs;
   providerId?: string;
-  /** Catty custom IDs only. External catalogs must not resurrect stale prefs. */
+  /** Builtin-agent custom IDs only. External catalogs must not resurrect stale prefs. */
   allowMissing?: boolean;
 }): {
   pinned: ComposerPickerModel[];

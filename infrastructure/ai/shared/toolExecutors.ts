@@ -1,5 +1,5 @@
 /**
- * Shared tool execution logic used by both the Catty Agent executor (switch/case)
+ * Shared tool execution logic used by both the agent executor (switch/case)
  * and the Vercel AI SDK tool wrappers.
  *
  * Each function encapsulates the core business logic for a tool — validation,

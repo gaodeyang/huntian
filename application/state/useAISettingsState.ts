@@ -41,6 +41,8 @@ import {
   persistCommandBlocklistSetting,
   readCommandBlocklistSetting,
 } from './commandBlocklistSettings';
+import { CURRENT_BUILTIN_AGENT_ID } from '../../domain/aiAgentIdMigration';
+import { runLegacyAgentIdMigrationOnce } from './legacyAgentIdMigration';
 
 function readPermissionMode(): AIPermissionMode {
   const stored = localStorageAdapter.readString(STORAGE_KEY_AI_PERMISSION_MODE);
@@ -55,6 +57,10 @@ function readToolIntegrationMode(): AIToolIntegrationMode {
 }
 
 export function useAISettingsState() {
+  // Must precede the storage-reading initializers below; guarded no-op when
+  // useAIState or the snapshot prewarm already ran it.
+  runLegacyAgentIdMigrationOnce();
+
   const [providers, setProvidersRaw] = useState<ProviderConfig[]>(() =>
     localStorageAdapter.read<ProviderConfig[]>(STORAGE_KEY_AI_PROVIDERS) ?? []
   );
@@ -70,7 +76,7 @@ export function useAISettingsState() {
     localStorageAdapter.read<ExternalAgentConfig[]>(STORAGE_KEY_AI_EXTERNAL_AGENTS) ?? []
   );
   const [defaultAgentId, setDefaultAgentIdRaw] = useState<string>(() =>
-    localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? 'catty'
+    localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? CURRENT_BUILTIN_AGENT_ID
   );
   const [commandBlocklist, setCommandBlocklistRaw] = useState<string[]>(readCommandBlocklistSetting);
   const [commandTimeout, setCommandTimeoutRaw] = useState<number>(() =>
@@ -247,7 +253,7 @@ export function useAISettingsState() {
             break;
           }
           case STORAGE_KEY_AI_DEFAULT_AGENT:
-            setDefaultAgentIdRaw(localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? 'catty');
+            setDefaultAgentIdRaw(localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? CURRENT_BUILTIN_AGENT_ID);
             break;
           case STORAGE_KEY_AI_COMMAND_BLOCKLIST: {
             const blocklist = readCommandBlocklistSetting();

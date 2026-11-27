@@ -348,7 +348,7 @@ export const ruAiMessages: Messages = {
   // AI Default Agent
   'ai.defaultAgent': 'Агент по умолчанию',
   'ai.defaultAgent.description': 'Агент, который будет использоваться при запуске новой AI-сессии',
-  'ai.defaultAgent.catty': 'Huntian Agent (встроенный)',
+  'ai.defaultAgent.huntian': 'Huntian Agent (встроенный)',
   'ai.toolAccess.title': 'Доступ к инструментам',
   'ai.toolAccess.mode': 'Режим доступа Huntian',
   'ai.toolAccess.description': 'Выберите, как внешние агенты получают доступ к сессиям Huntian. MCP предоставляет встроенный сервер, а Skills + CLI указывает агентам на локальный skill Huntian и команды CLI.',

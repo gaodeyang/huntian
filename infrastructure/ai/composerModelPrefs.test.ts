@@ -11,9 +11,9 @@ test('subscribeComposerModelPrefs notifies every listener after a write', () => 
   const unsubscribe = subscribeComposerModelPrefs(() => {
     hits += 1;
   });
-  rememberComposerRecentModel('catty', { modelId: 'gpt-5.5' });
+  rememberComposerRecentModel('huntian', { modelId: 'gpt-5.5' });
   assert.equal(hits, 1);
   unsubscribe();
-  rememberComposerRecentModel('catty', { modelId: 'gpt-5.4' });
+  rememberComposerRecentModel('huntian', { modelId: 'gpt-5.4' });
   assert.equal(hits, 1);
 });

@@ -56,7 +56,7 @@ export function createTrustedPluginAgentRuntime(options: {
     // Main's exact-turn delegation lease owns native/worker cancellation. Do
     // not issue broad chat-scoped IPC that could arrive after a replacement turn.
     void stopAgentTurn({ chatSessionId: turn.session.id, abortController: turn.controller,
-      backend: turn.session.agentId === 'catty' ? 'catty' : 'external-sdk' }).catch(() => {});
+      backend: turn.session.agentId === 'catty' ? 'policy-ops' : 'external-sdk' }).catch(() => {});
     turn.wake?.();
   };
   const owned = (handle: string, runtimeId: string) => {
@@ -161,11 +161,12 @@ export function createTrustedPluginAgentRuntime(options: {
         };
         const common = { chatSessionId: session.id, userText: payload.text, assistantMsgId, signal: controller.signal, ui, bridge: tagged };
         const run = backend.provider
-          ? runtime.runTurn({ ...common, backend: 'catty', sendScopeKey: `global:${session.id}`, currentSession: prior,
+          ? runtime.runTurn({ ...common, backend: 'policy-ops', sendScopeKey: `global:${session.id}`, currentSession: prior,
             maxIterations: payload.maxIterations, context: {
               activeProvider: backend.provider, activeModelId: backend.provider.defaultModel,
-              scopeType: 'global', agentKind: 'global', delegated: true, globalPermissionMode: 'confirm',
-              delegationTag: payload.delegationTag, selectedUserSkillSlugs: [],
+              scopeType: 'global', agentKind: 'global', globalPermissionMode: 'confirm',
+              selectedUserSkillSlugs: [],
+              delegationTag: payload.delegationTag,
               allowedCapabilityIds: payload.capabilities,
               terminalSessions: payload.terminalSessions,
               getExecutorContext: () => ({ sessions: payload.terminalSessions.map((item) => ({ ...item, hostId: item.hostId ?? '' })),

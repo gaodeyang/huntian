@@ -33,6 +33,7 @@ import {
   type SyncPayload,
 } from '../domain/sync';
 import { migrateLegacyCommandBlocklist } from '../domain/commandBlocklist';
+import { migrateLegacyAgentId, migrateLegacyAgentIdRecord } from '../domain/aiAgentIdMigration';
 import { normalizeGlobalDefaultProxyProfileId } from '../domain/globalDefaultProxy';
 import { migrateHostsFromLegacyLineTimestamps } from '../domain/host';
 import { toPersistedPortForwardingRules } from '../domain/portForwardingPersistence';
@@ -935,7 +936,9 @@ async function applySyncableSettings(
     if (ai.hostPermissions != null) localStorageAdapter.write(STORAGE_KEY_AI_HOST_PERMISSIONS, ai.hostPermissions);
     // externalAgents intentionally not applied: device-local. Legacy snapshots
     // that still carry an `externalAgents` field are silently ignored.
-    if (ai.defaultAgentId != null) localStorageAdapter.writeString(STORAGE_KEY_AI_DEFAULT_AGENT, ai.defaultAgentId);
+    if (ai.defaultAgentId != null) {
+      localStorageAdapter.writeString(STORAGE_KEY_AI_DEFAULT_AGENT, migrateLegacyAgentId(ai.defaultAgentId));
+    }
     if (ai.commandBlocklist != null) {
       persistCommandBlocklistSetting(migrateLegacyCommandBlocklist(ai.commandBlocklist));
     }
@@ -944,9 +947,15 @@ async function applySyncableSettings(
       localStorageAdapter.writeNumber(STORAGE_KEY_AI_RESPONSE_IDLE_TIMEOUT, ai.responseIdleTimeout);
     }
     if (ai.maxIterations != null) localStorageAdapter.writeNumber(STORAGE_KEY_AI_MAX_ITERATIONS, ai.maxIterations);
-    if (ai.agentModelMap != null) localStorageAdapter.write(STORAGE_KEY_AI_AGENT_MODEL_MAP, ai.agentModelMap);
-    if (ai.agentProviderMap != null) localStorageAdapter.write(STORAGE_KEY_AI_AGENT_PROVIDER_MAP, ai.agentProviderMap);
-    if (ai.agentThinkingMap != null) localStorageAdapter.write(STORAGE_KEY_AI_AGENT_THINKING_MAP, ai.agentThinkingMap);
+    if (ai.agentModelMap != null) {
+      localStorageAdapter.write(STORAGE_KEY_AI_AGENT_MODEL_MAP, migrateLegacyAgentIdRecord(ai.agentModelMap).record);
+    }
+    if (ai.agentProviderMap != null) {
+      localStorageAdapter.write(STORAGE_KEY_AI_AGENT_PROVIDER_MAP, migrateLegacyAgentIdRecord(ai.agentProviderMap).record);
+    }
+    if (ai.agentThinkingMap != null) {
+      localStorageAdapter.write(STORAGE_KEY_AI_AGENT_THINKING_MAP, migrateLegacyAgentIdRecord(ai.agentThinkingMap).record);
+    }
     if (ai.webSearchConfig !== undefined) {
       if (ai.webSearchConfig === null) {
         localStorageAdapter.remove(STORAGE_KEY_AI_WEB_SEARCH);

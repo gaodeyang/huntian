@@ -51,7 +51,6 @@ export type {
 export { ToolResultDedup, hashScopeKey, previewToolResult } from './toolResultDedup';
 export type { ToolResultDedupEntry } from './toolResultDedup';
 
-export { cattyTurnDriver } from './turnDrivers/cattyTurnDriver';
 export { policyOpsTurnDriver } from './turnDrivers/policyOps/policyOpsTurnDriver';
 export { externalSdkTurnDriver } from './turnDrivers/externalSdkTurnDriver';
 export type {
@@ -60,7 +59,6 @@ export type {
   TurnDriver,
   TurnDriverContext,
   TurnUiCallbacks,
-  CattyTurnInput,
   PolicyOpsTurnInput,
   PolicyOpsTurnContext,
   ExternalTurnInput,
@@ -101,7 +99,7 @@ export type { PromptContextSnapshot } from './promptContextSnapshot';
 export { pruneStaleToolContext } from './staleContextPruner';
 export { pruneUntilFitsCompaction } from './compactionPruner';
 
-export { CATTY_COMPACTION_STATUS_KEYS } from './compactionStatusKeys';
+export { AGENT_COMPACTION_STATUS_KEYS } from './compactionStatusKeys';
 
 export { buildExternalBridgeContextMessages } from './externalBridgeContext';
 
@@ -120,7 +118,6 @@ export {
 export type { SdkSessionIdentityPayload } from './sdkSessionIdentity';
 
 export {
-  mapCattyStreamChunkToAgentEvents,
   mapSdkStreamEventToAgentEvents,
   createHarnessEventSink,
 } from './agentEventAdapter';
@@ -143,7 +140,6 @@ export {
 export type { AgentRuntimeContext, AgentToolContext } from './runtimeContext';
 
 export { buildAgentStreamTimeouts, buildAgentCompactionTimeout } from './streamTimeouts';
-export { buildCattyToolApproval } from './cattyToolApproval';
 
 export {
   PermissionGrantStore,

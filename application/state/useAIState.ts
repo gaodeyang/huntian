@@ -103,6 +103,8 @@ import {
   buildUndoLastTurnBranch,
   type UndoLastTurnRestoredDraft,
 } from '../../domain/aiUndoLastTurn';
+import { CURRENT_BUILTIN_AGENT_ID } from '../../domain/aiAgentIdMigration';
+import { runLegacyAgentIdMigrationOnce } from './legacyAgentIdMigration';
 
 
 function providerPatchIsNoop(
@@ -127,6 +129,10 @@ function providerPatchIsNoop(
 }
 
 export function useAIState() {
+  // Must precede every storage-reading initializer below (and the snapshot
+  // prewarm does the same): rewrites pre-cutover 'catty' agent ids once.
+  runLegacyAgentIdMigrationOnce();
+
   // ── Provider Config ──
   const [providers, setProvidersRaw] = useState<ProviderConfig[]>(() =>
     localStorageAdapter.read<ProviderConfig[]>(STORAGE_KEY_AI_PROVIDERS) ?? []
@@ -157,7 +163,7 @@ export function useAIState() {
     localStorageAdapter.read<ExternalAgentConfig[]>(STORAGE_KEY_AI_EXTERNAL_AGENTS) ?? []
   );
   const [defaultAgentId, setDefaultAgentIdRaw] = useState<string>(() =>
-    localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? 'catty'
+    localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? CURRENT_BUILTIN_AGENT_ID
   );
 
   // ── Safety Settings ──
@@ -280,7 +286,7 @@ export function useAIState() {
   }, [agentModelMap]);
   // Per-agent provider override: remembers which provider config each agent
   // should bind to. Falls back to the global `activeProviderId` when an agent
-  // has no entry. Used so that e.g. Catty Agent can stay on DeepSeek while
+  // has no entry. Used so that e.g. the builtin agent can stay on DeepSeek while
   // a Claude/Codex run continues on its existing provider.
   const [agentProviderMap, setAgentProviderMapRaw] = useState<Record<string, string>>(() =>
     localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_PROVIDER_MAP) ?? {}
@@ -586,7 +592,7 @@ export function useAIState() {
             break;
           }
           case STORAGE_KEY_AI_DEFAULT_AGENT:
-            setDefaultAgentIdRaw(localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? 'catty');
+            setDefaultAgentIdRaw(localStorageAdapter.readString(STORAGE_KEY_AI_DEFAULT_AGENT) ?? CURRENT_BUILTIN_AGENT_ID);
             break;
           case STORAGE_KEY_AI_COMMAND_BLOCKLIST: {
             const blocklist = readCommandBlocklistSetting();

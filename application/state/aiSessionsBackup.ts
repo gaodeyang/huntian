@@ -1,4 +1,5 @@
 import type { AISession } from '../../infrastructure/ai/types';
+import { migrateLegacySessionAgentIds } from '../../domain/aiAgentIdMigration';
 
 /**
  * Renderer-side logic for the AI session durability layer (issue #4015 R2
@@ -80,7 +81,10 @@ export function parseBackupSessions(json: string | null | undefined): AISession[
       && Number.isFinite((entry as AISession).updatedAt)
     ),
   );
-  return sessions.length > 0 ? sessions : null;
+  if (sessions.length === 0) return null;
+  // Disk backups can predate the 'catty' → 'huntian' cutover; normalize at
+  // parse time so a restore never resurrects the legacy id.
+  return migrateLegacySessionAgentIds(sessions).sessions;
 }
 
 /**

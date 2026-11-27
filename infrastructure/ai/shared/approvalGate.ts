@@ -6,7 +6,7 @@
  * §8.1). Every approval lives in the gate as a `confirm`-kind interaction
  * carrying the original ApprovalRequest in `metadata.approval`:
  *
- *  - Catty / policy-ops tool approvals: requestApproval() → requestInteraction()
+ *  - policy-ops tool approvals: requestApproval() → requestInteraction()
  *    (local pull; the gate owns the two-window idle/hard-deadline timers —
  *    same math approvalGate used to arm itself).
  *  - Codex app-server approvals: registerExternalApproval() (push; the main
@@ -20,7 +20,7 @@
  * pre-adapter behavior; timeout and cancellation do.
  */
 
-import { CATTY_APPROVAL_TIMEOUT_MS } from './approvalConstants';
+import { AGENT_APPROVAL_TIMEOUT_MS } from './approvalConstants';
 import { localStorageAdapter } from '../../persistence/localStorageAdapter';
 import { STORAGE_KEY_AI_PERMISSION_GRANTS } from '../../config/storageKeys';
 import { globalTraceStore } from '../harness/traceStore';
@@ -57,7 +57,7 @@ export interface ApprovalRequest {
   /** Optional chat session scope — used to clear only relevant approvals on stop */
   chatSessionId?: string;
   capabilityId?: string;
-  source?: 'catty' | 'mcp' | 'codex-app-server';
+  source?: 'mcp' | 'codex-app-server';
   /** Harness backend that raised the request; falls back to `source` mapping. */
   backend?: AgentBackend;
   approvalType?: 'command' | 'file-change' | 'permissions';
@@ -143,7 +143,7 @@ function emitApprovalEvent(
     sessionId,
     chatSessionId: request.chatSessionId,
     backend: request.backend
-      ?? (request.source === 'codex-app-server' ? 'external-sdk' as const : 'catty' as const),
+      ?? (request.source === 'codex-app-server' ? 'external-sdk' as const : 'policy-ops' as const),
     timestamp: Date.now(),
     toolCallId: request.toolCallId,
     toolName: request.toolName,
@@ -209,7 +209,7 @@ function toInteractionRequest(approval: ApprovalRequest, timeoutMs?: number): In
     source,
     // Same fallback emitApprovalEvent has always used for trace attribution.
     backend: approval.backend
-      ?? (approval.source === 'codex-app-server' ? 'external-sdk' : 'catty'),
+      ?? (approval.source === 'codex-app-server' ? 'external-sdk' : 'policy-ops'),
     chatSessionId: approval.chatSessionId ?? 'global',
     toolCallId: approval.toolCallId,
     toolName: approval.toolName,
@@ -297,7 +297,7 @@ export function requestApproval(
   toolName: string,
   args: Record<string, unknown>,
   chatSessionId?: string,
-  timeoutMs: number = CATTY_APPROVAL_TIMEOUT_MS,
+  timeoutMs: number = AGENT_APPROVAL_TIMEOUT_MS,
   capabilityId?: string,
   backend?: AgentBackend,
   opts?: { skipGrantCheck?: boolean },

@@ -16,7 +16,7 @@ const SCOPE_KEY = 'terminal:terminal-a';
 const SOURCE_SESSION: AISession = {
   id: 'chat-source',
   title: 'Undo source',
-  agentId: 'catty',
+  agentId: 'huntian',
   scope: { type: 'terminal', targetId: 'terminal-a' },
   messages: [
     { id: 'user-1', role: 'user', content: 'first prompt', timestamp: 1 },

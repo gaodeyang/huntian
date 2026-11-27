@@ -25,6 +25,7 @@ import {
 import { emitAIStateChanged } from './aiStateEvents';
 import { getAgentRuntime } from '../../infrastructure/ai/harness/globalAgentRuntime';
 import { DebouncedBackupMirror, readLiveSessionsArray } from './aiSessionsBackup';
+import { runLegacyAgentIdMigrationOnce } from './legacyAgentIdMigration';
 
 /** Typed accessor for the Electron IPC bridge exposed on `window.huntian`. */
 export interface AIBridge {
@@ -613,6 +614,7 @@ export function setLatestAIActiveSessionMapSnapshot(activeSessionIdMap: Record<s
 
 export function prewarmAIStateStorageSnapshots() {
   try {
+    runLegacyAgentIdMigrationOnce();
     if (latestAISessionsSnapshot === null) {
       latestAISessionsSnapshot =
         localStorageAdapter.read<AISession[]>(STORAGE_KEY_AI_SESSIONS) ?? [];

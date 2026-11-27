@@ -7,7 +7,7 @@ internal static class Program
         string key = Environment.GetEnvironmentVariable("MOSH_KEY") ?? "";
         string fallback = Environment.GetEnvironmentVariable("MOSH_FALLBACK_HOST") ?? "";
         Console.WriteLine(
-            "MOSHCATTY_TEST_READY key=" + key
+            "MOSHUNTIAN_TEST_READY key=" + key
             + " args=" + String.Join("|", args)
             + " fallback=" + fallback
         );
@@ -19,7 +19,7 @@ internal static class Program
             {
                 return 0;
             }
-            Console.WriteLine("MOSHCATTY_TEST_ECHO=" + line);
+            Console.WriteLine("MOSHUNTIAN_TEST_ECHO=" + line);
         }
         return 0;
     }

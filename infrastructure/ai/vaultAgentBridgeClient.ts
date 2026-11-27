@@ -547,7 +547,7 @@ export interface VaultAgentApiDeps {
    * Open a vault host as a terminal tab (same path as tray / host list click).
    * Must return the new sessionId so MCP can target terminal tools. `isExternalMcpCall`
    * is true only when the request has no chatSessionId — i.e. it came from an actual
-   * external MCP client rather than the in-app Catty AI chat — and gates the "silent
+   * external MCP client rather than the in-app AI chat — and gates the "silent
    * sessions" setting so the in-app chat's host_open still opens a visible tab.
    */
   openHost?: (host: Host, isExternalMcpCall: boolean, options?: { workspaceId?: string }) => {

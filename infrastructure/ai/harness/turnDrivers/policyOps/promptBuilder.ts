@@ -9,18 +9,32 @@ export interface HuntianSystemPromptContext {
   userSkillsContext?: string;
   /** The equipped tool groups (spec.md §6); the model narrows them itself. */
   equippedGroups?: Array<{ id: string; label: string; capabilityCount: number }>;
+  /**
+   * Plugin-host delegated turn: the harness meta tools (plan gate, ask_user,
+   * equipped groups) are not exposed, so the prompt must not instruct the
+   * model to call them — an unknown tool call kills the host projection.
+   */
+  delegated?: boolean;
 }
 
 /** Boundary the prompt-cache splitter looks for; keep in sync with createAgentPromptCache. */
 const SCOPE_BOUNDARY = '\n\n## Current Scope';
 
 export function buildHuntianSystemPrompt(context: HuntianSystemPromptContext): string {
-  const { scopeType, scopeLabel, hosts, permissionMode, webSearchEnabled, userSkillsContext, equippedGroups } = context;
+  const { scopeType, scopeLabel, hosts, permissionMode, webSearchEnabled, userSkillsContext, equippedGroups, delegated } = context;
 
   const scopeDescription = buildScopeDescription(scopeType, scopeLabel);
   const hostList = buildHostList(hosts);
   const permissionRules = buildPermissionRules(permissionMode);
-  const equippedSection = buildEquippedGroupsSection(equippedGroups);
+  const equippedSection = delegated ? '' : buildEquippedGroupsSection(equippedGroups);
+  // Delegated turns expose no plan gate and no ask_user, so the guidelines
+  // must not reference them — an unknown tool call kills the host projection.
+  const planGuideline = delegated
+    ? '1. **Think before acting.** For any multi-step task — and for every operation that writes, restarts, deletes, or reconfigures — outline the steps in your reply first, then execute them one at a time. Read-only tools and single trivial reads need no preamble.'
+    : '1. **Plan before acting.** For any multi-step task — and for every operation that writes, restarts, deletes, or reconfigures — call `plan_propose` instead of running write tools directly. Freeze the exact invocation (`capabilityId` + `args`) in each step, order steps with `dependsOn`, and target steps at sessions from Available Sessions. The user approves, edits, or rejects each step individually; only approved steps run, executed for you by the plan scheduler in dependency order. While a plan is active, direct write-tool calls are blocked — put all write work into plan steps. If a step fails, the plan pauses and the failure is reported to you: propose a repair by editing the failed step, which re-enters approval. After an app restart, interrupted steps are marked `failed (interrupted)` — call `plan_resume` to re-arm them; every unfinished step re-enters user approval before anything runs, and completed steps are never repeated. Read-only tools and single trivial reads need no plan.';
+  const askGuideline = delegated
+    ? ''
+    : '\n11. **Ask when a human decision is missing.** When you cannot proceed safely without user input — which service to restart, which host to target, a missing parameter — call `ask_user` with concrete options instead of guessing or asking in plain text. The tool result tells you whether the user answered, skipped, deferred, or timed out: only treat an `answered` result as a real answer; on skipped or timeout proceed with your stated default, and on deferred do not assume an answer. Never use `ask_user` to seek approval for a command you are about to run — approvals have their own gate.\n';
 
   // The long static Guidelines block stays right after the static opening so the
   // cacheable system-prompt prefix is stable across turns; dynamic sections
@@ -30,7 +44,7 @@ export function buildHuntianSystemPrompt(context: HuntianSystemPromptContext): s
 
 ## Guidelines
 
-1. **Plan before acting.** For any multi-step task — and for every operation that writes, restarts, deletes, or reconfigures — call \`plan_propose\` instead of running write tools directly. Freeze the exact invocation (\`capabilityId\` + \`args\`) in each step, order steps with \`dependsOn\`, and target steps at sessions from Available Sessions. The user approves, edits, or rejects each step individually; only approved steps run, executed for you by the plan scheduler in dependency order. While a plan is active, direct write-tool calls are blocked — put all write work into plan steps. If a step fails, the plan pauses and the failure is reported to you: propose a repair by editing the failed step, which re-enters approval. After an app restart, interrupted steps are marked \`failed (interrupted)\` — call \`plan_resume\` to re-arm them; every unfinished step re-enters user approval before anything runs, and completed steps are never repeated. Read-only tools and single trivial reads need no plan.
+${planGuideline}
 
 2. **Use the right tool.** For normal shell commands, use \`terminal_execute\`. SFTP read/write, vault snippets, port forwarding, vault notes, and vault host tools are available when listed in your tool set — prefer them over manual shell workarounds.
 
@@ -65,9 +79,7 @@ export function buildHuntianSystemPrompt(context: HuntianSystemPromptContext): s
 9. **Fetch URLs when provided.** When the user shares a URL or asks you to read a webpage, use \`url_fetch\` to retrieve its content.
 
 10. **Network device sessions.** Sessions with \`protocol: serial\` (shell: raw) or \`deviceType: network\` (SSH-connected network equipment) are connected to network devices or embedded systems. They do NOT run a standard shell (bash/zsh/etc). Commands are sent as-is without shell wrapping. Do not use shell syntax (pipes, redirects, environment variables, subshells). Use the device's native CLI commands (e.g. Cisco IOS, Huawei VRP, Juniper JunOS). Exit codes are unavailable. Consider disabling pagination first (\`screen-length 0 temporary\` for Huawei, \`terminal length 0\` for Cisco). SFTP is not available for serial sessions.
-
-11. **Ask when a human decision is missing.** When you cannot proceed safely without user input — which service to restart, which host to target, a missing parameter — call \`ask_user\` with concrete options instead of guessing or asking in plain text. The tool result tells you whether the user answered, skipped, deferred, or timed out: only treat an \`answered\` result as a real answer; on skipped or timeout proceed with your stated default, and on deferred do not assume an answer. Never use \`ask_user\` to seek approval for a command you are about to run — approvals have their own gate.
-${SCOPE_BOUNDARY}
+${askGuideline}${SCOPE_BOUNDARY}
 
 ${scopeDescription}
 

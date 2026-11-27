@@ -243,7 +243,7 @@ function installEncryptionDouble() {
 
 function chatSession(messageIds: string[], updatedAt = NOW): NonNullable<SyncPayload['aiSessions']>[number] {
   return {
-    id: 'chat', title: 'Chat', agentId: 'catty', scope: { type: 'global' },
+    id: 'chat', title: 'Chat', agentId: 'huntian', scope: { type: 'global' },
     createdAt: NOW, updatedAt,
     messages: messageIds.map((id, index) => ({ id, role: 'user', content: id, timestamp: NOW + index })),
   };

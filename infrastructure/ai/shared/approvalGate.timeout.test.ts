@@ -126,7 +126,7 @@ test('cancelApprovalTimeout survives past the idle deadline while reviewing', as
   }
 });
 
-test('cancelApprovalTimeout still allows explicit approve before hard Catty deadline', async () => {
+test('cancelApprovalTimeout still allows explicit approve before hard agent deadline', async () => {
   clearAllPendingApprovals();
   const clock = stubNow(2_000_000);
 
@@ -150,7 +150,7 @@ test('cancelApprovalTimeout still allows explicit approve before hard Catty dead
   }
 });
 
-test('cancelApprovalTimeout rejects expired Catty approvals synchronously after hard deadline', async () => {
+test('cancelApprovalTimeout rejects expired agent approvals synchronously after hard deadline', async () => {
   clearAllPendingApprovals();
   const cleared: string[] = [];
   const unsub = onApprovalCleared((ids) => {

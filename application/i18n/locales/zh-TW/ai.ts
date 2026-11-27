@@ -384,7 +384,7 @@ export const zhTWAiMessages: Messages = {
   // AI Default Agent
   'ai.defaultAgent': '預設 Agent',
   'ai.defaultAgent.description': '建立新 AI 工作階段時使用的 Agent',
-  'ai.defaultAgent.catty': 'Huntian Agent（內建）',
+  'ai.defaultAgent.huntian': 'Huntian Agent（內建）',
   'ai.toolAccess.title': '工具介接',
   'ai.toolAccess.mode': 'Huntian 介接模式',
   'ai.toolAccess.description': '選擇外部 Agent 存取 Huntian 工作階段的方式。MCP 會公開內建伺服器，Skills + CLI 會引導 Agent 讀取本機 Skill 並呼叫 Huntian CLI。',

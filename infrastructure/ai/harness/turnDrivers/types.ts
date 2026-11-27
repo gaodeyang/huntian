@@ -55,32 +55,6 @@ export interface TurnUiCallbacks {
   translate?: (key: string) => string;
 }
 
-export interface CattyTurnContext {
-  activeProvider: ProviderConfig | undefined;
-  activeModelId: string;
-  reasoningEffort?: string;
-  scopeType: 'terminal' | 'workspace' | 'global';
-  agentKind?: import('../../agentKinds').AgentKind;
-  /** Trusted host only: tools still pass the main source-bound dispatcher. */
-  delegated?: boolean;
-  delegationTag?: string;
-  allowedCapabilityIds?: readonly string[];
-  scopeTargetId?: string;
-  scopeLabel?: string;
-  globalPermissionMode: AIPermissionMode;
-  permissionMode?: AIPermissionMode;
-  commandBlocklist?: string[];
-  commandTimeout?: number;
-  responseIdleTimeout?: number;
-  terminalSessions: TerminalSessionInfo[];
-  webSearchConfig?: WebSearchConfig | null;
-  getExecutorContext?: () => ExecutorContext;
-  autoTitleSession: (sessionId: string, text: string) => void;
-  titleText?: string;
-  selectedUserSkillSlugs?: string[];
-  forceCompaction?: boolean;
-}
-
 export interface ExternalTurnContext {
   delegationTag?: string;
   existingSessionId?: string;
@@ -93,21 +67,6 @@ export interface ExternalTurnContext {
   toolIntegrationMode: AIToolIntegrationMode;
   selectedUserSkillSlugs?: string[];
   permissionMode: AIPermissionMode;
-}
-
-export interface CattyTurnInput {
-  backend: 'catty';
-  chatSessionId: string;
-  sendScopeKey: string;
-  userText: string;
-  signal: AbortSignal;
-  currentSession: AISession | undefined;
-  assistantMsgId: string;
-  context: CattyTurnContext;
-  attachments?: ChatMessageAttachment[];
-  maxIterations: number;
-  bridge?: AgentStopBridge | null;
-  ui: TurnUiCallbacks;
 }
 
 export interface PolicyOpsTurnContext {
@@ -131,6 +90,12 @@ export interface PolicyOpsTurnContext {
   titleText?: string;
   selectedUserSkillSlugs?: string[];
   forceCompaction?: boolean;
+  /**
+   * Present only for plugin-host delegated turns (`plugin-agent:*` sessions).
+   * Main-process model leases bind the request identity to this tag, so the
+   * driver must stamp it onto every delegated model request.
+   */
+  delegationTag?: string;
 }
 
 export interface PolicyOpsTurnInput {
@@ -161,7 +126,7 @@ export interface ExternalTurnInput {
   ui: TurnUiCallbacks;
 }
 
-export type TurnInput = CattyTurnInput | PolicyOpsTurnInput | ExternalTurnInput;
+export type TurnInput = PolicyOpsTurnInput | ExternalTurnInput;
 
 export interface TurnResult {
   turnId: string;

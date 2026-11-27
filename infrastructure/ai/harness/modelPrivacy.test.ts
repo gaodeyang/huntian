@@ -22,7 +22,6 @@ import { compactAgentMessages } from './messageRuntime';
 import { createBridgeFetchForSDK, createModelFromConfig } from '../sdk/providers';
 import { getOpenAIChatAssistantFieldsForHistoryMessage } from '../providerContinuation';
 import { createAgentToolsFromCatalog } from './capabilityTools';
-import { buildCattyToolApproval } from './cattyToolApproval';
 import { reserveSessionSlot } from '../shared/sessionExecutionQueue';
 
 const require = createRequire(import.meta.url);
@@ -305,15 +304,16 @@ test('policy changes while restored tool arguments await approval prevent execut
   let finishApproval!: (approved: boolean) => void;
   const pendingApproval = new Promise<void>(resolve => { approvalEntered = resolve; });
   const decision = new Promise<boolean>(resolve => { finishApproval = resolve; });
-  const approve = buildCattyToolApproval({
-    permissionMode: 'confirm',
-    chatSessionId,
-    requestApproval: async (_id, _name, args) => {
-      assert.equal(args.content, ADDRESS);
-      approvalEntered();
-      return decision;
-    },
-  });
+  const approve = async ({ toolCall }: { toolCall: { toolName: string; input?: unknown } }) => {
+    assert.equal(toolCall.toolName, 'sftp_write_file');
+    const args = (toolCall.input ?? {}) as { content?: string };
+    assert.equal(args.content, ADDRESS);
+    approvalEntered();
+    const approved = await decision;
+    return approved
+      ? { type: 'approved' as const }
+      : { type: 'denied' as const, reason: 'User denied tool execution.' };
+  };
   const model = new MockLanguageModelV4({
     doStream: stream([{
       type: 'tool-call', toolCallId: 'write', toolName: 'sftp_write_file',
@@ -331,7 +331,7 @@ test('policy changes while restored tool arguments await approval prevent execut
         }),
       }),
     },
-    toolApproval: async ({ toolCall }) => approve({ toolCall } as Parameters<typeof approve>[0]),
+    toolApproval: approve,
     stopWhen: isStepCount(1),
   });
   const failures: string[] = [];

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CattyTurnDriver } from './turnDrivers/cattyTurnDriver';
+import { PolicyOpsTurnDriver } from './turnDrivers/policyOps/policyOpsTurnDriver';
 import { ToolOutputStore } from './toolOutputStore';
 import { ToolResultDedup } from './toolResultDedup';
 import { SessionStateStore } from './sessionState';
-import type { CattyTurnInput, TurnDriverContext } from './turnDrivers/types';
+import type { PolicyOpsTurnInput, TurnDriverContext } from './turnDrivers/types';
 import type { AgentEvent } from './types';
 import type { AISession, ChatMessage, ProviderConfig } from '../types';
 
@@ -119,12 +119,12 @@ function fixture(t: test.TestContext, replies: Reply[], style: 'openai' | 'anthr
       messages.push({ id: `user-${turnNumber}`, role: 'user', content: userText, timestamp: turnNumber },
         { id: assistantId, role: 'assistant', content: '', timestamp: turnNumber });
       const currentSession: AISession = {
-        id: 'chat-1', title: 'Fixture', agentId: 'catty', scope: { type: 'terminal', targetId: 'terminal-1' },
+        id: 'chat-1', title: 'Fixture', agentId: 'huntian', scope: { type: 'terminal', targetId: 'terminal-1' },
         createdAt: 0, updatedAt: turnNumber, messages: history,
       };
       const signal = new AbortController().signal;
-      const input: CattyTurnInput = {
-        backend: 'catty', chatSessionId: 'chat-1', sendScopeKey: 'chat-1', userText, signal,
+      const input: PolicyOpsTurnInput = {
+        backend: 'policy-ops', chatSessionId: 'chat-1', sendScopeKey: 'chat-1', userText, signal,
         currentSession, assistantMsgId: assistantId, maxIterations, bridge,
         context: {
           activeProvider: provider, activeModelId: provider.defaultModel!, scopeType: 'terminal', scopeLabel: 'Fixture',
@@ -143,13 +143,13 @@ function fixture(t: test.TestContext, replies: Reply[], style: 'openai' | 'anthr
         },
       };
       const context: TurnDriverContext = {
-        turnId: `turn-${turnNumber}`, chatSessionId: 'chat-1', sessionId: 'chat-1', backend: 'catty', signal,
+        turnId: `turn-${turnNumber}`, chatSessionId: 'chat-1', sessionId: 'chat-1', backend: 'policy-ops', signal,
         emit: event => { events.push({
-          ...event, sessionId: 'chat-1', chatSessionId: 'chat-1', backend: 'catty', timestamp: Date.now(),
+          ...event, sessionId: 'chat-1', chatSessionId: 'chat-1', backend: 'policy-ops', timestamp: Date.now(),
         } as AgentEvent); }, toolOutputStore: store, toolResultDedup: dedup, sessionStateStore: state,
       };
       dedup.beginTurn();
-      await new CattyTurnDriver().run(input, context);
+      await new PolicyOpsTurnDriver().run(input, context);
     },
   };
 }
@@ -160,14 +160,14 @@ function assertRequestPrefix(previous: WireRequest, next: WireRequest) {
   assert.deepEqual(next.tools, previous.tools);
 }
 
-test('Catty preserves the request prefix across six ordinary turns', async t => {
+test('The agent preserves the request prefix across six ordinary turns', async t => {
   const f = fixture(t, Array.from({ length: 6 }, () => ({ text: 'OK' })));
   for (let i = 0; i < 6; i += 1) await f.turn();
   assert.equal(f.requests.length, 6);
   for (let i = 1; i < f.requests.length; i += 1) assertRequestPrefix(f.requests[i - 1], f.requests[i]);
 });
 
-test('Catty replays completed small commands without rewriting their results', async t => {
+test('The agent replays completed small commands without rewriting their results', async t => {
   const f = fixture(t, Array.from({ length: 6 }, () => [
     { tool: 'terminal_execute' as const }, { text: 'OK' },
   ]).flat());
@@ -178,7 +178,7 @@ test('Catty replays completed small commands without rewriting their results', a
   assert.doesNotMatch(JSON.stringify(f.requests), /cache_control/, 'OpenAI-compatible requests use implicit caching');
 });
 
-test('Catty keeps large-output handles without replacing the conversation prefix', async t => {
+test('The agent keeps large-output handles without replacing the conversation prefix', async t => {
   const f = fixture(t, [{ tool: 'sftp_read_file' }, { tool: 'sftp_read_file' }, { text: 'OK' }]);
   await f.turn(3);
   assert.equal(f.requests.length, 3);
@@ -187,7 +187,7 @@ test('Catty keeps large-output handles without replacing the conversation prefix
   assert.doesNotMatch(JSON.stringify(f.requests.at(-1)), /Tool output handles available/);
 });
 
-test('Catty preserves large-output history across consecutive user turns', async t => {
+test('The agent preserves large-output history across consecutive user turns', async t => {
   const f = fixture(t, Array.from({ length: 6 }, () => [
     { tool: 'sftp_read_file' as const }, { text: 'OK' },
   ]).flat());
@@ -196,7 +196,7 @@ test('Catty preserves large-output history across consecutive user turns', async
   for (let i = 1; i < f.requests.length; i += 1) assertRequestPrefix(f.requests[i - 1], f.requests[i]);
 });
 
-test('Catty preserves large terminal results across consecutive user turns', async t => {
+test('The agent preserves large terminal results across consecutive user turns', async t => {
   const f = fixture(t, Array.from({ length: 6 }, () => [
     { tool: 'terminal_execute' as const }, { text: 'OK' },
   ]).flat(), 'openai', Array.from({ length: 14000 }, (_, i) => `synthetic log record ${i}`).join('\n'));
@@ -205,7 +205,7 @@ test('Catty preserves large terminal results across consecutive user turns', asy
   for (let i = 1; i < f.requests.length; i += 1) assertRequestPrefix(f.requests[i - 1], f.requests[i]);
 });
 
-test('Catty keeps DeepSeek cache reads in trace and persisted assistant usage', async t => {
+test('The agent keeps DeepSeek cache reads in trace and persisted assistant usage', async t => {
   const f = fixture(t, [{ text: 'OK' }]);
   await f.turn();
   const event = f.events.find(event => event.type === 'usage');
@@ -214,7 +214,7 @@ test('Catty keeps DeepSeek cache reads in trace and persisted assistant usage', 
   assert.equal(f.messages.at(-1)?.usage?.cachedInputTokens, 900);
 });
 
-test('Catty marks a stable Claude system block and the conversation tail for caching', async t => {
+test('The agent marks a stable Claude system block and the conversation tail for caching', async t => {
   const f = fixture(t, [{ text: 'OK' }], 'anthropic');
   await f.turn();
   const system = f.requests[0].system!;
@@ -229,7 +229,7 @@ test('Catty marks a stable Claude system block and the conversation tail for cac
   assert.equal(f.messages.at(-1)?.usage?.cachedInputTokens, 900);
 });
 
-test('Catty does not send vendor cache extensions to an Anthropic-compatible gateway', async t => {
+test('The agent does not send vendor cache extensions to an Anthropic-compatible gateway', async t => {
   const f = fixture(t, [{ text: 'OK' }], 'anthropic');
   f.provider.baseURL = 'https://gateway.example.test/anthropic';
   await f.turn();
@@ -239,7 +239,7 @@ test('Catty does not send vendor cache extensions to an Anthropic-compatible gat
 });
 
 for (const providerId of ['openrouter', 'ollama'] as const) {
-  test(`Catty respects the ${providerId} endpoint fallback with Anthropic format`, async t => {
+  test(`The agent respects the ${providerId} endpoint fallback with Anthropic format`, async t => {
     const f = fixture(t, [{ text: 'OK' }], 'anthropic');
     f.provider.providerId = providerId;
     f.provider.baseURL = '';

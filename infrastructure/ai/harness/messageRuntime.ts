@@ -207,7 +207,7 @@ export async function compactAgentMessages(
   try {
     const prepared = await prepareTurnContext({
       messages: input.messages,
-      backend: 'catty',
+      backend: 'policy-ops',
       contextWindow,
       reservedTokens: input.reservedTokens?.() ?? 0,
       maxOutputTokens,
@@ -240,7 +240,7 @@ export async function compactAgentMessages(
     console.warn('[Harness] Context compaction failed; falling back to recent messages only:', err);
     const fallback = await prepareTurnContext({
       messages: input.messages,
-      backend: 'catty',
+      backend: 'policy-ops',
       contextWindow,
       trigger: 'force',
       force: true,
@@ -285,7 +285,7 @@ export function prepareAgentMessagesForStream(
   // standardizePrompt then throws "Invalid prompt: messages must not be empty"
   // (#4102). Refuse to hand an emptied list downstream when we still had input.
   if (pruned.length === 0 && messages.length > 0) {
-    console.warn('[Catty] prepareAgentMessagesForStream refused empty prune result (#4102)');
+    console.warn('[Agent] prepareAgentMessagesForStream refused empty prune result (#4102)');
     return messages;
   }
   return pruned;

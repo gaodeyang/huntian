@@ -23,7 +23,7 @@ describe('stopAgentTurn', () => {
         },
       },
       reason: 'slash',
-      backend: 'catty',
+      backend: 'policy-ops',
     });
 
     assert.equal(controller.signal.aborted, true);

@@ -14,7 +14,7 @@ const SCOPE_KEY = 'workspace:workspace-old';
 const RESTORED_SESSION: AISession = {
   id: 'chat-old',
   title: 'Restored chat',
-  agentId: 'catty',
+  agentId: 'huntian',
   scope: {
     type: 'terminal',
     targetId: 'terminal-a',
@@ -55,9 +55,9 @@ function NewChatHarness() {
       data-session={view.mode === 'session' ? view.sessionId : ''}
       onClick={() => {
         ai.clearDraftForScope(SCOPE_KEY);
-        ai.updateDraft(SCOPE_KEY, 'catty', () => ({
+        ai.updateDraft(SCOPE_KEY, 'huntian', () => ({
           text: '',
-          agentId: 'catty',
+          agentId: 'huntian',
           attachments: [],
           selectedUserSkillSlugs: [],
           updatedAt: Date.now(),

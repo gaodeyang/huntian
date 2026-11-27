@@ -132,7 +132,7 @@ for (const syncAll of [false, true]) {
     const originalDecrypt = EncryptionService.decryptPayload;
     const originalEncrypt = EncryptionService.encryptPayload;
     const remote = payload('kept');
-    remote.aiSessions = [{ id: 'chat', title: 'Cloud history', agentId: 'catty', scope: { type: 'global' }, messages: [], createdAt: 0, updatedAt: 1 }];
+    remote.aiSessions = [{ id: 'chat', title: 'Cloud history', agentId: 'huntian', scope: { type: 'global' }, messages: [], createdAt: 0, updatedAt: 1 }];
     let outgoing: SyncPayload | undefined;
     EncryptionService.decryptPayload = async () => remote;
     EncryptionService.encryptPayload = async () => remoteFile('github', 4, 400);
@@ -173,7 +173,7 @@ for (const mode of ['provider', 'all', 'override'] as const) {
       const originalDecrypt = EncryptionService.decryptPayload;
       const originalEncrypt = EncryptionService.encryptPayload;
       const session = (id: string): NonNullable<SyncPayload['aiSessions']>[number] => ({
-        id, title: id, agentId: 'catty', scope: { type: 'global' }, createdAt: 0, updatedAt: 1, messages: [],
+        id, title: id, agentId: 'huntian', scope: { type: 'global' }, createdAt: 0, updatedAt: 1, messages: [],
       });
       const base = { ...payload('same-host'), aiSessions: [session('old-chat')] };
       const remote = { ...payload('same-host'), aiSessions: [session('old-chat'), session('new-cloud-chat')] };

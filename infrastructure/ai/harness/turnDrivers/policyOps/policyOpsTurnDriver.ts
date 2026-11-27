@@ -249,7 +249,14 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   if (attachments?.length && huntianBridge.aiMcpUpdateAttachments) {
     await huntianBridge.aiMcpUpdateAttachments(attachments, sessionId);
   }
-  const userSkillsContext = await resolveUserSkillsContext(
+  // Delegated plugin-host turn (`plugin-agent:*`): the host projects a fixed
+  // contract surface, so the turn runs catalog-capabilities only — no harness
+  // meta tools, no external tool pools, no sidebar approval/memory/instructions
+  // plumbing. The plugin host's own permission engine gates every action.
+  const delegated = Boolean(context.delegationTag);
+  // Delegated turns run without the user skill library: the host projects a
+  // fixed capability surface, not the sidebar's skill selection.
+  const userSkillsContext = delegated ? '' : await resolveUserSkillsContext(
     huntianBridge,
     trimmed,
     context.selectedUserSkillSlugs,
@@ -307,7 +314,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // the tool surface is built, so the discovered tools are in the model's
   // first request. An unreachable server falls back to its cached tool list
   // (badged stale) instead of dropping out of the pool.
-  const mcpPoolBridge = createBridgeMcpPoolBridge(
+  const mcpPoolBridge = delegated ? undefined : createBridgeMcpPoolBridge(
     huntianBridge as typeof huntianBridge & McpBridgeSurface,
   );
   const mcpPool = mcpPoolBridge
@@ -319,7 +326,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // Plugin-contributed tools (spec.md §8.2) are the second external source.
   // The pool holds no connection state, so it is built per turn and refreshed
   // once; the snapshot then stays stable across the loop's steps.
-  const pluginToolBridge = createBridgePluginToolBridge(
+  const pluginToolBridge = delegated ? undefined : createBridgePluginToolBridge(
     huntianBridge as typeof huntianBridge & PluginBridgeSurface,
   );
   const pluginPool = pluginToolBridge ? createPluginToolPool(pluginToolBridge) : undefined;
@@ -343,6 +350,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     toolResultDedup: ctx.toolResultDedup,
     agentKind: context.agentKind,
     allowedCapabilityIds: context.allowedCapabilityIds,
+    delegated,
     turnId: ctx.turnId,
     externalTools: () => externalTools(),
     memory: { getTurnHosts: resolveMemoryHosts },
@@ -434,7 +442,11 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     ...(ctx.call.target ? { target: ctx.call.target } : {}),
   });
   const middleware: MiddlewareBase[] = [
-    createPermissionMiddleware({
+    // Delegated turns carry none of the sidebar governance stack: the plugin
+    // host's own permission engine gates every action at the IPC boundary (no
+    // approval card could be rendered), and the plan/memory/instructions
+    // surfaces are not exposed to the delegated model at all.
+    ...(delegated ? [] : [createPermissionMiddleware({
       engine: permissionEngine,
       permissionMode: effectivePermissionMode,
       ...(auditLog
@@ -454,11 +466,11 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
           },
         }
         : {}),
-    }),
+    })]),
     createToolResultEvictionMiddleware(),
     // Outside the permission middleware in onActing: the plan-mode denial must
     // short-circuit before the permission engine spends grants or raises cards.
-    createPlanModeMiddleware({
+    ...(delegated ? [] : [createPlanModeMiddleware({
       ...(auditLog
         ? {
           onDenial: (ctx, reason) => {
@@ -470,12 +482,14 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
           },
         }
         : {}),
-    }),
+    })]),
     // Phase 10 — long-term memory (huntianAgent.md §memory): index-only
     // injection under one staleness banner, plus the human-owned
     // INSTRUCTIONS.md appended to the system prompt on every turn.
-    createMemoryMiddleware({ getQuery: resolveMemoryQuery }),
-    createInstructionsMiddleware(),
+    ...(delegated ? [] : [
+      createMemoryMiddleware({ getQuery: resolveMemoryQuery }),
+      createInstructionsMiddleware(),
+    ]),
     // Registered last = outermost: the audit middleware observes every call,
     // including the ones the middlewares above deny inside it (spec.md §3.1).
     ...(auditLog ? [createAuditMiddleware({ audit: auditLog })] : []),
@@ -511,6 +525,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     permissionMode: context.globalPermissionMode,
     webSearchEnabled: isWebSearchReady(context.webSearchConfig),
     userSkillsContext,
+    delegated,
     equippedGroups: toolsBundle.equipped.get().groups
       .filter(group => group.enabled)
       .map(group => ({
@@ -565,6 +580,12 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     );
     const responseIdleTimeoutMs = responseIdleTimeoutSeconds * 1000;
 
+    // Delegated plugin-host turns: main binds the model lease to this exact
+    // request identity (sdk/providers.ts validates it; aiBridge enforces it).
+    const delegatedRequestIdPrefix = sessionId.startsWith('plugin-agent:') && context.delegationTag
+      ? `agent-model_${sessionId.slice('plugin-agent:'.length)}_${context.delegationTag}_`
+      : undefined;
+
     let model;
     try {
       model = protectModel(createModelFromConfig(
@@ -579,6 +600,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
             : undefined,
           streamIdleTimeoutMs: responseIdleTimeoutMs,
           chatSessionId: sessionId,
+          requestIdPrefix: delegatedRequestIdPrefix,
         },
       ), privacy, {
         getOpenAIChatAssistantFields: () => [
@@ -600,38 +622,42 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     // catalog, so no other agent surface gains a spawning tool.
     // The agent-domain bridge surface is optional: without the data home the
     // spawn tool falls back to the compiled-in defaults.
-    const subagentBridge = huntianBridge as typeof huntianBridge & SubagentBridge;
-    const subagentSettings = await readSubagentSettings(subagentBridge);
-    toolsBundle.registerHarnessTool(createAgentSpawnTool({
-      parentBundle: toolsBundle,
-      model,
-      modelId: activeModelId,
-      providerId: context.activeProvider.providerId,
-      chatSessionId: sessionId,
-      turnId: ctx.turnId,
-      permissionMode: effectivePermissionMode,
-      scopeType: context.scopeType,
-      ...(context.scopeLabel ? { scopeLabel: context.scopeLabel } : {}),
-      signal,
-      systemInstructions: systemPrompt,
-      maxSteps: maxIterations,
-      depth: 0,
-      maxDepth: subagentSettings.maxDepth,
-      registry: getSubagentRegistry(sessionId),
-      eventBus: getSubagentEventBus(sessionId),
-      emit: event => emitTurnEvent(event),
-      resolveDefinition: name => resolveAgentDefinition(subagentBridge, name),
-      settings: subagentSettings,
-      ...(singleSession
-        ? {
-          interactionScope: {
-            sessionId: singleSession.sessionId,
-            ...(singleSession.hostId ? { hostId: singleSession.hostId } : {}),
-          },
-        }
-        : {}),
-      ...(auditLog ? { audit: auditLog } : {}),
-    }));
+    // Delegated turns never spawn subagents: the host projection has no
+    // surface for them and the bundle's registration seam is inert there.
+    if (!delegated) {
+      const subagentBridge = huntianBridge as typeof huntianBridge & SubagentBridge;
+      const subagentSettings = await readSubagentSettings(subagentBridge);
+      toolsBundle.registerHarnessTool(createAgentSpawnTool({
+        parentBundle: toolsBundle,
+        model,
+        modelId: activeModelId,
+        providerId: context.activeProvider.providerId,
+        chatSessionId: sessionId,
+        turnId: ctx.turnId,
+        permissionMode: effectivePermissionMode,
+        scopeType: context.scopeType,
+        ...(context.scopeLabel ? { scopeLabel: context.scopeLabel } : {}),
+        signal,
+        systemInstructions: systemPrompt,
+        maxSteps: maxIterations,
+        depth: 0,
+        maxDepth: subagentSettings.maxDepth,
+        registry: getSubagentRegistry(sessionId),
+        eventBus: getSubagentEventBus(sessionId),
+        emit: event => emitTurnEvent(event),
+        resolveDefinition: name => resolveAgentDefinition(subagentBridge, name),
+        settings: subagentSettings,
+        ...(singleSession
+          ? {
+            interactionScope: {
+              sessionId: singleSession.sessionId,
+              ...(singleSession.hostId ? { hostId: singleSession.hostId } : {}),
+            },
+          }
+          : {}),
+        ...(auditLog ? { audit: auditLog } : {}),
+      }));
+    }
 
     // The snapshot is taken after the tool surface is final: the spawn tool
     // is part of the request the model actually sees.
@@ -804,6 +830,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
 
     const runtimeContext = createInitialAgentRuntimeContext({
       agentKind: context.agentKind,
+      delegated: Boolean(context.delegationTag),
       chatSessionId: sessionId,
       turnId: ctx.turnId,
       providerId: context.activeProvider?.providerId,

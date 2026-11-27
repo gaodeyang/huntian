@@ -35,7 +35,7 @@ for (const [locale, cachedLabel] of [
   });
 }
 
-test('Catty picker keeps a single model list and hides other providers until the submenu opens', () => {
+test('Builtin agent picker keeps a single model list and hides other providers until the submenu opens', () => {
   const html = renderToStaticMarkup(
     <ComposerModelPicker
       providers={[

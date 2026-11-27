@@ -6,7 +6,7 @@ import { SessionStateStore } from './sessionState';
 import type { TurnDriver, TurnDriverContext, TurnInput } from './turnDrivers/types';
 
 class MockTurnDriver implements TurnDriver {
-  readonly backend = 'catty' as const;
+  readonly backend = 'policy-ops' as const;
   readonly runs: TurnInput[] = [];
 
   async run(input: TurnInput, ctx: TurnDriverContext): Promise<void> {
@@ -47,7 +47,7 @@ test('AgentRuntime runTurn emits turn lifecycle and records trace', async () => 
 
   const controller = new AbortController();
   const result = await runtime.runTurn({
-    backend: 'catty',
+    backend: 'policy-ops',
     chatSessionId: 'chat-1',
     sendScopeKey: 'chat-1',
     userText: 'hi',
@@ -80,7 +80,7 @@ test('AgentRuntime runTurn emits turn lifecycle and records trace', async () => 
 
 test('AgentRuntime records session state from tool call and result events', async () => {
   class ToolTurnDriver implements TurnDriver {
-    readonly backend = 'catty' as const;
+    readonly backend = 'policy-ops' as const;
     async run(_input: TurnInput, ctx: TurnDriverContext): Promise<void> {
       ctx.emit({
         id: 'secret-call',
@@ -112,7 +112,7 @@ test('AgentRuntime records session state from tool call and result events', asyn
   const resultNames: Array<string | undefined> = [];
   runtime.subscribe((event) => { if (event.type === 'tool_result') resultNames.push(event.toolName); });
   await runtime.runTurn({
-    backend: 'catty',
+    backend: 'policy-ops',
     chatSessionId: 'chat-tool',
     sendScopeKey: 'chat-tool',
     userText: 'check uptime',
@@ -204,7 +204,7 @@ test('AgentRuntime keeps terminal output when session close reports failure', as
 
 test('AgentRuntime redacts secrets before trace and listener fan-out', async () => {
   class SecretDriver implements TurnDriver {
-    readonly backend = 'catty' as const;
+    readonly backend = 'policy-ops' as const;
     async run(_input: TurnInput, ctx: TurnDriverContext): Promise<void> {
       ctx.emit({
         id: 'secret-result',
@@ -222,7 +222,7 @@ test('AgentRuntime redacts secrets before trace and listener fan-out', async () 
     if (event.type === 'tool_result') heard.push(event.result);
   });
   await runtime.runTurn({
-    backend: 'catty',
+    backend: 'policy-ops',
     chatSessionId: 'chat-secret',
     sendScopeKey: 'chat-secret',
     userText: 'check',
@@ -257,7 +257,7 @@ test('AgentRuntime stopTurn delegates to active driver', async () => {
 test('AgentRuntime delegates steering only while a compatible turn is active', async () => {
   let releaseRun: (() => void) | undefined;
   class SteeringDriver implements TurnDriver {
-    readonly backend = 'catty' as const;
+    readonly backend = 'policy-ops' as const;
     async run(): Promise<void> {
       await new Promise<void>(resolve => { releaseRun = resolve; });
     }
@@ -267,7 +267,7 @@ test('AgentRuntime delegates steering only while a compatible turn is active', a
   }
   const runtime = new AgentRuntime({ drivers: [new SteeringDriver()] });
   const run = runtime.runTurn({
-    backend: 'catty',
+    backend: 'policy-ops',
     chatSessionId: 'chat-steer',
     sendScopeKey: 'chat-steer',
     userText: 'initial',
@@ -319,7 +319,7 @@ test('AgentRuntime runTurn rejects a concurrent start for the same session', asy
   });
 
   class BusyMockDriver implements TurnDriver {
-    readonly backend = 'catty' as const;
+    readonly backend = 'policy-ops' as const;
     readonly runs: TurnInput[] = [];
 
     async run(input: TurnInput): Promise<void> {
@@ -341,7 +341,7 @@ test('AgentRuntime runTurn rejects a concurrent start for the same session', asy
   };
 
   const first = runtime.runTurn({
-    backend: 'catty',
+    backend: 'policy-ops',
     chatSessionId: 'chat-busy',
     sendScopeKey: 'scope',
     userText: 'one',
@@ -356,7 +356,7 @@ test('AgentRuntime runTurn rejects a concurrent start for the same session', asy
 
   await assert.rejects(
     () => runtime.runTurn({
-      backend: 'catty',
+      backend: 'policy-ops',
       chatSessionId: 'chat-busy',
       sendScopeKey: 'scope',
       userText: 'two',

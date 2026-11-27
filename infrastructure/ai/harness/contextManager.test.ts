@@ -15,7 +15,7 @@ test('normal turn and step preparation preserve exact user literals alongside no
       { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'noise', toolName: 'terminal_execute', input: {} }] },
       { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'noise', toolName: 'terminal_execute', output: { type: 'text', value: 'log '.repeat(10000) } }] },
     ];
-    const turn = await prepareTurnContext({ messages, backend: 'catty', contextWindow: 1_300_000, trigger: 'pre-turn' });
+    const turn = await prepareTurnContext({ messages, backend: 'policy-ops', contextWindow: 1_300_000, trigger: 'pre-turn' });
     const step = await prepareStepContext({ messages: turn.messages, contextWindow: 1_300_000, stepNumber: 0 });
     for (const prepared of [turn, step]) {
       assert.deepEqual(prepared.messages.find(message => message.role === 'user')?.content, userContent);
@@ -62,7 +62,7 @@ test('prepareTurnContext applies typed compression before LLM summarize threshol
   const traces: string[] = [];
   const prepared = await prepareTurnContext({
     messages,
-    backend: 'catty',
+    backend: 'policy-ops',
     contextWindow: 128_000,
     trigger: 'pre-turn',
     sessionId: 'chat-1',
@@ -91,7 +91,7 @@ test('prepareTurnContext skips reinjection when no compaction occurred', async (
   const events: string[] = [];
   const prepared = await prepareTurnContext({
     messages,
-    backend: 'catty',
+    backend: 'policy-ops',
     contextWindow: 128_000,
     trigger: 'pre-turn',
     sessionId: 'chat-no-compact',
@@ -121,7 +121,7 @@ test('prepareTurnContext force trigger retains recent user goal in replay', asyn
 
   const prepared = await prepareTurnContext({
     messages,
-    backend: 'catty',
+    backend: 'policy-ops',
     contextWindow: 128_000,
     trigger: 'force',
     force: true,
@@ -137,7 +137,7 @@ test('TraceStore records compaction events for export', async () => {
   const store = new TraceStore();
   await prepareTurnContext({
     messages: [{ role: 'user', content: 'x'.repeat(500_000) }],
-    backend: 'catty',
+    backend: 'policy-ops',
     contextWindow: 1000,
     trigger: 'force',
     force: true,
@@ -347,7 +347,7 @@ test('prepareTurnContext calls summarize when over dynamic threshold', async () 
 
   const prepared = await prepareTurnContext({
     messages,
-    backend: 'catty',
+    backend: 'policy-ops',
     contextWindow: 8_000,
     maxOutputTokens: 512,
     trigger: 'pre-turn',
@@ -377,7 +377,7 @@ test('normal turn and step preparation keep user attachment parts', async () => 
 
   const turn = await prepareTurnContext({
     messages,
-    backend: 'catty',
+    backend: 'policy-ops',
     contextWindow: 1_300_000,
     trigger: 'pre-turn',
   });
@@ -408,7 +408,7 @@ test('413 retry still trades attachments for a text placeholder', async () => {
 
   const prepared = await prepareTurnContext({
     messages,
-    backend: 'catty',
+    backend: 'policy-ops',
     contextWindow: 1_300_000,
     trigger: '413-retry',
     compressForRequestTooLargeRetry: true,

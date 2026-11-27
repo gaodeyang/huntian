@@ -1,6 +1,6 @@
 import type { ProviderStyle } from './types';
 import { resolveOpenAIApi, resolveProviderStyle, type ProviderConfig } from './types';
-import { CATTY_REASONING_LEVELS } from './composerPicker';
+import { AGENT_REASONING_LEVELS } from './composerPicker';
 
 const ANTHROPIC_THINKING_BUDGET: Record<'low' | 'medium' | 'high', number> = {
   low: 4_000,
@@ -246,7 +246,7 @@ export function openaiModelLikelySupportsReasoning(modelId: string): boolean {
   );
 }
 
-/** Levels shown on the Catty thinking chip, or empty when the model cannot take them. */
+/** Levels shown on the agent thinking chip, or empty when the model cannot take them. */
 export function agentReasoningLevelsForSelection(
   provider: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi'> | null | undefined,
   modelId?: string,
@@ -256,13 +256,13 @@ export function agentReasoningLevelsForSelection(
   if (style === 'anthropic') {
     if (!modelId || !anthropicModelLikelySupportsThinking(modelId)) return [];
     if (!anthropicAllowsDisabledThinking(modelId)) return LEVELS_LOW_MEDIUM_HIGH;
-    return CATTY_REASONING_LEVELS;
+    return AGENT_REASONING_LEVELS;
   }
   if (style === 'google') {
     if (!modelId || !googleModelLikelySupportsThinking(modelId)) return [];
     if (isGemini3Model(modelId)) return gemini3AdvertisedLevels(modelId);
     if (!googleModelAllowsDisabledThinking(modelId)) return LEVELS_LOW_MEDIUM_HIGH;
-    return CATTY_REASONING_LEVELS;
+    return AGENT_REASONING_LEVELS;
   }
   if (style === 'openai') {
     if (!modelId || openaiModelKnownUnsupportedReasoning(modelId)) return [];
@@ -271,7 +271,7 @@ export function agentReasoningLevelsForSelection(
         ? LEVELS_LOW_MEDIUM_HIGH
         : [];
     }
-    if (openaiModelSupportsNoneReasoning(modelId)) return CATTY_REASONING_LEVELS;
+    if (openaiModelSupportsNoneReasoning(modelId)) return AGENT_REASONING_LEVELS;
     if (openaiModelSupportsMinimalReasoning(modelId)) return LEVELS_MINIMAL_LOW_MEDIUM_HIGH;
     return LEVELS_LOW_MEDIUM_HIGH;
   }

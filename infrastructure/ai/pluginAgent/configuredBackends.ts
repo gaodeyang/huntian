@@ -5,20 +5,21 @@ import { STORAGE_KEY_AI_EXTERNAL_AGENTS, STORAGE_KEY_AI_PROVIDERS, STORAGE_KEY_A
 import { getExternalAgentSdkBackend } from '../managedAgents';
 import type { ExternalAgentConfig, ProviderConfig } from '../types';
 import { huntianBridge } from '../../services/huntianBridge';
+import { CURRENT_BUILTIN_AGENT_ID } from '../../../domain/aiAgentIdMigration';
 
 const externalKinds = ['claude', 'codex', 'copilot', 'cursor', 'codebuddy', 'opencode', 'grok', 'mimo'] as const;
 type Model = ReturnType<typeof getConfiguredAgentModel>;
 
-// Match the existing Catty Agent's host-owned provider/model override settings.
+// Match the builtin agent's host-owned provider/model override settings.
 // The plain model-invocation broker intentionally keeps its own existing choice.
 export function getConfiguredAgentModel() {
   const providers = localStorageAdapter.read<ProviderConfig[]>(STORAGE_KEY_AI_PROVIDERS) ?? [];
   const providerMap = localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_PROVIDER_MAP) ?? {};
   const modelMap = localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_MODEL_MAP) ?? {};
-  const override = providers.find((entry) => entry.id === providerMap.catty);
+  const override = providers.find((entry) => entry.id === providerMap[CURRENT_BUILTIN_AGENT_ID]);
   const provider = override ?? providers.find((entry) => entry.id === localStorageAdapter.readString(STORAGE_KEY_AI_ACTIVE_PROVIDER));
   if (!provider?.enabled) return null;
-  const model = override ? modelMap.catty?.trim() || provider.defaultModel?.trim()
+  const model = override ? modelMap[CURRENT_BUILTIN_AGENT_ID]?.trim() || provider.defaultModel?.trim()
     : provider.defaultModel?.trim() || localStorageAdapter.readString(STORAGE_KEY_AI_ACTIVE_MODEL)?.trim();
   if (!model) return null;
   const config = { ...provider, defaultModel: model };

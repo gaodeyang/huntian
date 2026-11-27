@@ -53,7 +53,7 @@ test.beforeEach(() => {
 
 const draft = (overrides: Partial<AIDraft> = {}): AIDraft => ({
   text: '',
-  agentId: 'catty',
+  agentId: 'huntian',
   attachments: [],
   selectedUserSkillSlugs: [],
   updatedAt: 1,
@@ -63,7 +63,7 @@ const draft = (overrides: Partial<AIDraft> = {}): AIDraft => ({
 const session = (overrides: Partial<AISession> = {}): AISession => ({
   id: 'session-1',
   title: 'Session',
-  agentId: 'catty',
+  agentId: 'huntian',
   scope: { type: 'terminal', targetId: 'terminal-1' },
   messages: [],
   createdAt: 1,
@@ -95,7 +95,7 @@ const baseProps = (overrides: Partial<AIChatSidePanelProps> = {}): AIChatSidePan
   providers: [],
   activeProviderId: '',
   activeModelId: '',
-  defaultAgentId: 'catty',
+  defaultAgentId: 'huntian',
   toolIntegrationMode: 'mcp',
   externalAgents: [],
   agentModelMap: {},
@@ -165,7 +165,7 @@ test('hidden empty AI side panel can release its subtree', () => {
   assert.equal(shouldKeepAIChatSidePanelMounted(props), false);
 });
 
-test('Catty without an SDK catalog request does not claim models are loading', () => {
+test('Builtin agent without an SDK catalog request does not claim models are loading', () => {
   const html = renderToStaticMarkup(
     React.createElement(I18nProvider, {
       locale: 'en',

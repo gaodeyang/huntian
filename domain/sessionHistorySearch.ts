@@ -310,7 +310,7 @@ export function collectSessionSearchFields(
     // reopened conversation. Status strings stay short, hence the tight cap.
     collector.push(message.statusText, MAX_TOOL_ARGUMENTS_FIELD_LENGTH);
     if (collector.isFull) continue;
-    // Persisted failure diagnostics: when a Catty turn fails with empty
+    // Persisted failure diagnostics: when an agent turn fails with empty
     // content the error message is the only visible text in the reopened
     // conversation, so it must be indexed. Error strings are short, hence the
     // tight cap.

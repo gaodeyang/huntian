@@ -280,7 +280,7 @@ export class AgentRuntime {
     await stopAgentTurn({
       chatSessionId,
       reason,
-      backend: active?.backend ?? 'catty',
+      backend: active?.backend ?? 'policy-ops',
     });
     await this.waitForActiveTurn(chatSessionId);
   }

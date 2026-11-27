@@ -96,7 +96,7 @@ export function derivePlanBannerState(input: DerivePlanBannerInput): PlanBannerS
 
 /**
  * Banner state for the active chat session. `enabled` should gate on the
- * huntian agent — Catty sessions never carry an ops plan.
+ * huntian agent — only policy-ops sessions carry an ops plan.
  */
 export function usePlanResumeBanner(
   chatSessionId: string | null,

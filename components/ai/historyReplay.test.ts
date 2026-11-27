@@ -247,7 +247,7 @@ for (const field of ["attachments", "images"] as const) {
       id: "restored-user", role: "user", content: "Inspect these files", timestamp: 1,
       [field]: attachments,
     }];
-    const catty = buildAgentSdkMessages({
+    const builtin = buildAgentSdkMessages({
       allMessages: messages,
       includeCurrentUserMessage: true,
       trimmed: "Please continue",
@@ -257,7 +257,7 @@ for (const field of ["attachments", "images"] as const) {
       fieldsByMessage: new Map(),
     });
     const external = buildExternalBridgeContextMessages(messages);
-    for (const history of [catty, external]) {
+    for (const history of [builtin, external]) {
       const content = String(history.find((message) => message.role === "user")?.content);
       assert.match(content, /screenshot\.png/);
       assert.match(content, /report\.pdf/);
@@ -266,7 +266,7 @@ for (const field of ["attachments", "images"] as const) {
       assert.equal(content.match(/content unavailable on this device/g)?.length, 3);
       assert.doesNotMatch(content, /0 base64 chars|undefined/);
     }
-    assert.equal(catty.at(-1)?.content, "Please continue");
+    assert.equal(builtin.at(-1)?.content, "Please continue");
   });
 }
 

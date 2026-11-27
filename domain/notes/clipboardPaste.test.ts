@@ -20,17 +20,17 @@ import {
   unmaskCodeRegions,
 } from "./clipboardPaste.ts";
 
-const CATTY_PASTE = `---
+const AGENT_PASTE = `---
 
 <img width="3142" height="1764" alt="Screenshot 2026-07-02 at 22 51 24" src="https://github.com/user-attachments/assets/3116165d-623a-4d3a-a28a-914befb9b72d" />
 
 ---
 
-<a name="catty-agent"></a>
-# 🔥 Catty Agent — Your IT Ops AI Partner
+<a name="huntian-agent"></a>
+# 🔥 Huntian Agent — Your IT Ops AI Partner
 
-> 🚀 **Boost your IT ops daily work with AI power.** Catty Agent is the built-in AI assistant that understands your servers, executes commands, and handles complex multi-host operations — all through natural conversation.
-### 🔥 What can Catty Agent do?
+> 🚀 **Boost your IT ops daily work with AI power.** Huntian Agent is the built-in AI assistant that understands your servers, executes commands, and handles complex multi-host operations — all through natural conversation.
+### 🔥 What can Huntian Agent do?
 
 - 🚀 **Natural language server management** — just tell it what you need, no more memorizing commands
 - 🔥 **Real-time server diagnostics** — check status, inspect logs, monitor resources through conversation
@@ -101,8 +101,8 @@ test("turndown converts pure html clipboard", () => {
 });
 
 test("screenshot images keep width and height attributes", () => {
-  const md = convertHtmlIslandsInMarkdown(CATTY_PASTE);
-  assert.match(md, /^# 🔥 Catty Agent/m);
+  const md = convertHtmlIslandsInMarkdown(AGENT_PASTE);
+  assert.match(md, /^# 🔥 Huntian Agent/m);
   assert.match(
     md,
     /<img\b[^>]*src="https:\/\/github\.com\/user-attachments\/assets\/3116165d-623a-4d3a-a28a-914befb9b72d"/,
@@ -245,9 +245,9 @@ test("normalize keeps link-closer lines inside fenced and indented code", () => 
   assert.match(md, /^ {4}\]\(https:\/\/example\.com\/indented\)$/m);
 });
 
-test("resolve pastes Catty-style mixed markdown+html with image sizes", () => {
+test("resolve pastes Huntian-style mixed markdown+html with image sizes", () => {
   const payload = resolveNoteClipboardPaste({
-    plainText: CATTY_PASTE,
+    plainText: AGENT_PASTE,
     htmlText: "",
   });
   assert.ok(payload.kind === "html-converted" || payload.kind === "markdown");
@@ -259,7 +259,7 @@ test("resolve pastes Catty-style mixed markdown+html with image sizes", () => {
     }),
     true,
   );
-  assert.match(payload.text, /^# 🔥 Catty Agent/m);
+  assert.match(payload.text, /^# 🔥 Huntian Agent/m);
   assert.match(payload.text, /width="3142"/);
   assert.match(payload.text, /height="1764"/);
 });

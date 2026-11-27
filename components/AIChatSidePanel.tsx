@@ -374,7 +374,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     streamingSessionIds,
     setStreamingForScope,
     abortControllersRef,
-    sendToCattyAgent,
     sendToHuntianAgent,
     sendToExternalAgent,
     steerExternalAgent,
@@ -964,7 +963,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   // misleads users when reopening long sessions (looks empty until the next turn).
   const contextUsage = isBuiltinAgentId(currentAgentId) ? observedContextUsage : null;
 
-  // Catty-only manual compact. External agents own their own compaction.
+  // Builtin-agent manual compact. External agents own their own compaction.
   // No minimum message count: short sessions may still run /compact (even if
   // there is little to summarize).
   const canCompact = isBuiltinAgentId(currentAgentId)
@@ -1495,7 +1494,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     applySdkRuntimeModelCatalog,
   ]);
 
-  const selectedAgentThinking = agentThinkingMap[currentAgentId] ?? agentThinkingMap.catty;
+  const selectedAgentThinking = agentThinkingMap[currentAgentId] ?? agentThinkingMap.huntian;
   const handleAgentThinkingSelect = useCallback((level: string) => {
     setAgentThinking(currentAgentId, level);
   }, [setAgentThinking, currentAgentId]);
@@ -1818,8 +1817,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
           targetId: scopeTargetId,
           label: scopeLabel,
         } as const;
-        const sendToBuiltinAgent = sendAgentId === 'huntian' ? sendToHuntianAgent : sendToCattyAgent;
-        await sendToBuiltinAgent(sessionId, sendScopeKey, modelPrompt, abortController, currentSession ?? undefined, assistantMsgId, {
+        await sendToHuntianAgent(sessionId, sendScopeKey, modelPrompt, abortController, currentSession ?? undefined, assistantMsgId, {
           activeProvider: sendActiveProvider,
           activeModelId: sendActiveModelId,
           reasoningEffort: selectedAgentThinking,
@@ -1851,7 +1849,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     activeModelId, externalAgents,
     createSession, addMessageToSession, updateMessageById, updateLastMessage,
     setStreamingForScope,
-    sendToExternalAgent, sendToCattyAgent, sendToHuntianAgent, reportStreamError, autoTitleSession, t,
+    sendToExternalAgent, sendToHuntianAgent, reportStreamError, autoTitleSession, t,
     abortControllersRef, terminalSessions, defaultTargetSession, providers, selectedAgentModel, updateSessionExternalSessionId,
     scopeType, scopeTargetId, scopeHostIds, scopeLabel, commandBlocklist, commandTimeout, responseIdleTimeout, webSearchConfig, buildExecutorContextForScope,
     toolIntegrationMode,
@@ -1879,8 +1877,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     abortControllersRef.current.set(session.id, controller);
     setStreamingForScope(session.id, true);
     try {
-      const sendToBuiltinAgent = currentAgentId === 'huntian' ? sendToHuntianAgent : sendToCattyAgent;
-      await sendToBuiltinAgent(
+      await sendToHuntianAgent(
         session.id,
         scopeKey,
         '',
@@ -1933,7 +1930,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     scopeLabel,
     scopeTargetId,
     scopeType,
-    sendToCattyAgent,
     sendToHuntianAgent,
     setStreamingForScope,
     terminalSessions,

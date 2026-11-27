@@ -34,7 +34,7 @@ import { pruneFirstModelMessage } from './compactionPruner';
 
 export interface PrepareTurnContextInput {
   messages: ModelMessage[];
-  backend: 'catty' | 'policy-ops' | 'external-bridge';
+  backend: 'policy-ops' | 'external-bridge';
   contextWindow?: number;
   reservedTokens?: number;
   maxOutputTokens?: number;
@@ -513,12 +513,12 @@ export async function prepareStepContext(
     emitCompactionStart(input.onEvent, {
       sessionId: input.sessionId,
       chatSessionId: input.chatSessionId,
-      backend: 'catty',
+      backend: 'policy-ops',
     }, 'step');
     emitCompactionEvent(input.onEvent, {
       sessionId: input.sessionId,
       chatSessionId: input.chatSessionId,
-      backend: 'catty',
+      backend: 'policy-ops',
     }, trace);
   }
 

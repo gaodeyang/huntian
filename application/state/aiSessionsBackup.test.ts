@@ -16,7 +16,7 @@ function makeSession(id: string, updatedAt = 1_000): AISession {
   return {
     id,
     title: id,
-    agentId: 'catty',
+    agentId: 'huntian',
     scope: { type: 'workspace', targetId: 'ws-1' },
     messages: [],
     createdAt: updatedAt,
@@ -50,7 +50,7 @@ test('parseBackupSessions ignores corrupt payloads and drops malformed entries',
   const sessions = parseBackupSessions(JSON.stringify([
     { id: 's1' },
     { nope: true },
-    { id: 'missing-scope', title: 'Missing scope', agentId: 'catty', messages: [], updatedAt: 1000 },
+    { id: 'missing-scope', title: 'Missing scope', agentId: 'huntian', messages: [], updatedAt: 1000 },
     { ...makeSession('null-scope'), scope: null },
     { ...makeSession('missing-title'), title: undefined },
     { ...makeSession('missing-agent'), agentId: undefined },
@@ -63,6 +63,17 @@ test('parseBackupSessions ignores corrupt payloads and drops malformed entries',
     { ...makeSession('s2'), messages: [{ id: 'm', role: 'user', timestamp: 1000, content: 'hello' }] },
   ]));
   assert.deepEqual(sessions?.map((session) => session.id), ['s2']);
+});
+
+test('parseBackupSessions normalizes the legacy builtin agent id', () => {
+  const sessions = parseBackupSessions(JSON.stringify([
+    {
+      ...makeSession('legacy'),
+      agentId: 'catty',
+      messages: [{ id: 'm', role: 'user', timestamp: 1000, content: 'hello' }],
+    },
+  ]));
+  assert.equal(sessions?.[0]?.agentId, 'huntian');
 });
 
 test('restore preserves all sessions when cloud sync is enabled', () => {

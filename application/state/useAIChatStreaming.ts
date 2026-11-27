@@ -82,16 +82,6 @@ export interface UseAIChatStreamingReturn {
   streamingSessionIds: Set<string>;
   setStreamingForScope: (key: string, val: boolean) => void;
   abortControllersRef: React.MutableRefObject<Map<string, AbortController>>;
-  sendToCattyAgent: (
-    sessionId: string,
-    sendScopeKey: string,
-    trimmed: string,
-    abortController: AbortController,
-    currentSession: AISession | undefined,
-    assistantMsgId: string,
-    context: SendToCattyContext,
-    attachments?: ChatMessageAttachment[],
-  ) => Promise<void>;
   sendToHuntianAgent: (
     sessionId: string,
     sendScopeKey: string,
@@ -114,27 +104,6 @@ export interface UseAIChatStreamingReturn {
   steerExternalAgent: (input: TurnSteerInput) => Promise<TurnSteerResult>;
   reportStreamError: (sessionId: string, abortSignal: AbortSignal, err: unknown) => void;
   activeCompaction: import('./useAgentCompactionUi').ActiveCompactionUi | null;
-}
-
-export interface SendToCattyContext {
-  activeProvider: ProviderConfig | undefined;
-  activeModelId: string;
-  reasoningEffort?: string;
-  scopeType: 'terminal' | 'workspace';
-  scopeTargetId?: string;
-  scopeLabel?: string;
-  globalPermissionMode: AIPermissionMode;
-  commandBlocklist?: string[];
-  commandTimeout?: number;
-  responseIdleTimeout?: number;
-  terminalSessions: TerminalSessionInfo[];
-  webSearchConfig?: WebSearchConfig | null;
-  getExecutorContext?: () => ExecutorContext;
-  autoTitleSession: (sessionId: string, text: string) => void;
-  titleText?: string;
-  selectedUserSkillSlugs?: string[];
-  permissionMode?: AIPermissionMode;
-  forceCompaction?: boolean;
 }
 
 export interface SendToHuntianContext {
@@ -271,37 +240,6 @@ export function useAIChatStreaming({
     return getAgentRuntime().steerTurn(input);
   }, []);
 
-  const sendToCattyAgent = useCallback(async (
-    sessionId: string,
-    sendScopeKey: string,
-    trimmed: string,
-    abortController: AbortController,
-    currentSession: AISession | undefined,
-    assistantMsgId: string,
-    context: SendToCattyContext,
-    attachments?: ChatMessageAttachment[],
-  ) => {
-    const bridge = getHuntianBridge();
-    try {
-      await getAgentRuntime().runTurn({
-        backend: 'catty',
-        chatSessionId: sessionId,
-        sendScopeKey,
-        userText: trimmed,
-        signal: abortController.signal,
-        currentSession,
-        assistantMsgId,
-        context,
-        attachments,
-        maxIterations,
-        bridge,
-        ui: uiCallbacks(),
-      });
-    } finally {
-      abortControllersRef.current.delete(sessionId);
-    }
-  }, [maxIterations, uiCallbacks]);
-
   const sendToHuntianAgent = useCallback(async (
     sessionId: string,
     sendScopeKey: string,
@@ -337,7 +275,6 @@ export function useAIChatStreaming({
     streamingSessionIds,
     setStreamingForScope,
     abortControllersRef,
-    sendToCattyAgent,
     sendToHuntianAgent,
     sendToExternalAgent,
     steerExternalAgent,

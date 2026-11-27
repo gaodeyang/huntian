@@ -372,8 +372,8 @@ test("buildSyncPayload includes AI configuration settings", () => {
   localStorage.setItem(storageKeys.STORAGE_KEY_AI_RESPONSE_IDLE_TIMEOUT, "600");
   localStorage.setItem(storageKeys.STORAGE_KEY_AI_MAX_ITERATIONS, "10");
   localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ codex: "gpt-test" }));
-  localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP, JSON.stringify({ catty: "openai-main" }));
-  localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_THINKING_MAP, JSON.stringify({ catty: "high" }));
+  localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP, JSON.stringify({ huntian: "openai-main" }));
+  localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_THINKING_MAP, JSON.stringify({ huntian: "high" }));
   localStorage.setItem(storageKeys.STORAGE_KEY_AI_WEB_SEARCH, JSON.stringify(webSearch));
   localStorage.setItem(storageKeys.STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION, "false");
 
@@ -394,8 +394,8 @@ test("buildSyncPayload includes AI configuration settings", () => {
     responseIdleTimeout: 600,
     maxIterations: 10,
     agentModelMap: { codex: "gpt-test" },
-    agentProviderMap: { catty: "openai-main" },
-    agentThinkingMap: { catty: "high" },
+    agentProviderMap: { huntian: "openai-main" },
+    agentThinkingMap: { huntian: "high" },
     webSearchConfig: webSearchWithoutKey,
     showTerminalSelectionAction: false,
   });
@@ -795,7 +795,8 @@ test("applySyncPayload restores AI configuration settings", async () => {
   assert.equal(localStorage.getItem(storageKeys.STORAGE_KEY_AI_RESPONSE_IDLE_TIMEOUT), "900");
   assert.equal(localStorage.getItem(storageKeys.STORAGE_KEY_AI_MAX_ITERATIONS), "5");
   assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_AGENT_MODEL_MAP)!), { claude: "claude-test" });
-  assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP)!), { catty: "anthropic-main" });
+  // The payload's legacy 'catty' key is normalized to the builtin id on import.
+  assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP)!), { huntian: "anthropic-main" });
   assert.deepEqual(JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_WEB_SEARCH)!), webSearch);
   assert.equal(localStorage.getItem(storageKeys.STORAGE_KEY_AI_SHOW_TERMINAL_SELECTION_ACTION), "false");
 });
@@ -974,8 +975,8 @@ test("applySyncPayload dispatches a same-window AI-state-changed event so the op
   };
   Object.defineProperty(globalThis, "window", { value: fakeWindow, configurable: true });
   try {
-    localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP, JSON.stringify({ catty: "deepseek-local" }));
-    localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ catty: "deepseek-v4-flash" }));
+    localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP, JSON.stringify({ huntian: "deepseek-local" }));
+    localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ huntian: "deepseek-v4-flash" }));
 
     const payload: SyncPayload = {
       hosts: [],
@@ -1004,16 +1005,16 @@ test("applySyncPayload dispatches a same-window AI-state-changed event so the op
 });
 
 test("applySyncPayload prunes per-agent bindings that reference providers absent from the synced set", async () => {
-  // Local state has Catty bound to a provider the incoming sync no longer
+  // Local state has the builtin agent bound to a provider the incoming sync no longer
   // ships — both the per-agent provider override and the saved model should
   // be cleared so we don't dispatch a ghost provider id (or its now-orphan
   // model name) to the wrong endpoint.
   localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP, JSON.stringify({
-    catty: "deepseek-local",
+    huntian: "deepseek-local",
     codex: "openai-main",
   }));
   localStorage.setItem(storageKeys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({
-    catty: "deepseek-v4-flash",
+    huntian: "deepseek-v4-flash",
     codex: "gpt-test",
   }));
 
@@ -1042,7 +1043,7 @@ test("applySyncPayload prunes per-agent bindings that reference providers absent
     JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_AGENT_PROVIDER_MAP)!),
     { codex: "openai-main" },
   );
-  // Catty's saved model belonged to the now-missing deepseek-local — drop it.
+  // The builtin agent's saved model belonged to the now-missing deepseek-local — drop it.
   // Codex's binding stays, so its saved model stays.
   assert.deepEqual(
     JSON.parse(localStorage.getItem(storageKeys.STORAGE_KEY_AI_AGENT_MODEL_MAP)!),

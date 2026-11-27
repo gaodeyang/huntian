@@ -107,7 +107,7 @@ async function main() {
     );
     await waitFor(
       () => sent.some((entry) => entry.channel === "huntian:data"
-        && String(entry.payload?.data).includes("MOSHCATTY_TEST_READY")),
+        && String(entry.payload?.data).includes("MOSHUNTIAN_TEST_READY")),
       "mosh-client output",
     );
 
@@ -123,7 +123,7 @@ async function main() {
     bridge.writeToSession(null, { sessionId, data: "hello-from-conpty\r" });
     await waitFor(
       () => sent.some((entry) => entry.channel === "huntian:data"
-        && String(entry.payload?.data).includes("MOSHCATTY_TEST_ECHO=hello-from-conpty")),
+        && String(entry.payload?.data).includes("MOSHUNTIAN_TEST_ECHO=hello-from-conpty")),
       "input routed to mosh-client",
     );
 

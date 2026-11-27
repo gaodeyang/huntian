@@ -94,7 +94,7 @@ function backendForSource(source: InteractionRequest['source']): AgentBackend {
       return 'external-sdk';
     default:
       // 'mcp' — matches approvalGate's non-codex backend fallback.
-      return 'catty';
+      return 'policy-ops';
   }
 }
 

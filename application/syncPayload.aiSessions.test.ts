@@ -32,7 +32,7 @@ const {
 const vault = { hosts: [], keys: [], identities: [], snippets: [], customGroups: [], knownHosts: [] };
 const remotePayload = (aiSessions: AISession[]): SyncPayload => ({ ...vault, aiSessions, syncedAt: 1 });
 const session = (): AISession => ({
-  id: 'chat', title: 'Chat', agentId: 'catty', scope: { type: 'global' }, createdAt: 1, updatedAt: 2,
+  id: 'chat', title: 'Chat', agentId: 'huntian', scope: { type: 'global' }, createdAt: 1, updatedAt: 2,
   messages: [{ id: 'message', role: 'user', content: 'Inspect', timestamp: 1, attachments: [{
     filename: 'terminal.log', mediaType: 'text/plain', terminalSelection: true,
     base64Data: 'cHJpdmF0ZQ==', previewText: 'private', filePath: '/private/device/file', lineCount: 1,

@@ -1519,7 +1519,7 @@ export function AppSideEffects() {
     const target = resolveAgentHostWorkspace(options?.workspaceId, activeTabStore.getActiveTabId(), workspaces.map(workspace => workspace.id));
     if (target.error) return { ok: false as const, error: target.error };
     // Silent sessions only apply to actual external MCP clients (chatSessionId
-    // equals the reserved external-MCP scope). The in-app Catty AI chat's
+    // equals the reserved external-MCP scope). The in-app AI chat's
     // host_open always opens a visible tab, as documented.
     const hidden = isExternalMcpCall && readExternalMcpSilentSessions();
     const sessionId = handleConnectToHost(host, true, hidden, target.workspaceId);

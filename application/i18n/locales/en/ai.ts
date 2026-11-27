@@ -393,7 +393,7 @@ export const enAiMessages: Messages = {
   // AI Default Agent
   'ai.defaultAgent': 'Default Agent',
   'ai.defaultAgent.description': 'Agent to use when starting a new AI session',
-  'ai.defaultAgent.catty': 'Huntian Agent (Built-in)',
+  'ai.defaultAgent.huntian': 'Huntian Agent (Built-in)',
   'ai.toolAccess.title': 'Tool Access',
   'ai.toolAccess.mode': 'Huntian Access Mode',
   'ai.toolAccess.description': 'Choose how external agents access Huntian sessions. MCP exposes the built-in server, while Skills + CLI points agents to the local Huntian skill and CLI commands.',

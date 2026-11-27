@@ -142,7 +142,7 @@ export interface AIDraft {
 }
 
 export interface AISessionContextCompaction {
-  /** Summary sent in place of the older conversation on later Catty turns. */
+  /** Summary sent in place of the older conversation on later agent turns. */
   summary: string;
   /** Number of persisted messages covered by the summary. */
   compactedMessageCount: number;
@@ -444,7 +444,7 @@ export const DEFAULT_AI_SETTINGS: AISettings = {
   globalPermissionMode: 'confirm',
   toolIntegrationMode: 'mcp',
   externalAgents: [],
-  defaultAgentId: 'catty',
+  defaultAgentId: 'huntian',
   commandBlocklist: [...DEFAULT_COMMAND_BLOCKLIST],
   commandTimeout: DEFAULT_COMMAND_TIMEOUT_SECONDS,
   responseIdleTimeout: DEFAULT_RESPONSE_IDLE_TIMEOUT_SECONDS,

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAgentStreamTimeouts } from './streamTimeouts';
-import { CATTY_APPROVAL_HARD_DEADLINE_MS } from '../shared/approvalConstants';
+import { AGENT_APPROVAL_HARD_DEADLINE_MS } from '../shared/approvalConstants';
 import {
   DEFAULT_RESPONSE_IDLE_TIMEOUT_SECONDS,
   MAX_RESPONSE_IDLE_TIMEOUT_SECONDS,
@@ -69,7 +69,7 @@ describe('buildAgentStreamTimeouts', () => {
 
   it('includes confirm-mode hard approval deadline in long command stream budgets', () => {
     const commandTimeoutMs = 60 * 1000;
-    const expectedMinimum = commandTimeoutMs + CATTY_APPROVAL_HARD_DEADLINE_MS + (90 * 1000);
+    const expectedMinimum = commandTimeoutMs + AGENT_APPROVAL_HARD_DEADLINE_MS + (90 * 1000);
     const timeouts = buildAgentStreamTimeouts({
       permissionMode: 'confirm',
       commandTimeoutMs,
@@ -83,7 +83,7 @@ describe('buildAgentStreamTimeouts', () => {
 
   it('scales the total stream budget for multi-step long command turns', () => {
     const commandTimeoutMs = 10 * 60 * 1000;
-    const singleStepBudgetMs = commandTimeoutMs + CATTY_APPROVAL_HARD_DEADLINE_MS + (90 * 1000);
+    const singleStepBudgetMs = commandTimeoutMs + AGENT_APPROVAL_HARD_DEADLINE_MS + (90 * 1000);
     const timeouts = buildAgentStreamTimeouts({
       permissionMode: 'confirm',
       commandTimeoutMs,

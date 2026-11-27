@@ -40,8 +40,8 @@ async function readEvents(f: ReturnType<typeof fixture>, started: PluginAgentHos
 }
 
 test('trusted runtime reuses actual AgentRuntime and projects bounded events without raw tool data', async (t) => {
-  const f = fixture(t, { backend: 'catty', run: async (input, context) => {
-    assert.equal(input.backend, 'catty'); if (input.backend !== 'catty') return;
+  const f = fixture(t, { backend: 'policy-ops', run: async (input, context) => {
+    assert.equal(input.backend, 'policy-ops'); if (input.backend !== 'policy-ops') return;
     assert.equal(input.context.scopeType, 'global'); assert.equal(input.context.agentKind, 'global'); assert.deepEqual(input.context.selectedUserSkillSlugs, []);
     context.emit({ id: 'delta', type: 'model_delta', text: 'Synthetic output' } as Parameters<typeof context.emit>[0]);
     context.emit({ id: 'tool', type: 'tool_call', toolName: 'terminal_execute', toolCallId: 't1', args: { command: 'DO_NOT_SERIALIZE_TOOL_ARGS' } } as Parameters<typeof context.emit>[0]);
@@ -137,7 +137,7 @@ test('plugin backend listing and current checks never invoke Claude native model
 
 test('cancelled start replies and runtime release abort exact turns, dropping late events', async (t) => {
   const entered = deferred(); const resume = deferred(); let signal: AbortSignal | undefined;
-  const f = fixture(t, { backend: 'catty', run: async (_input, context) => { signal = context.signal; entered.resolve(); await resume.promise; context.emit({ id: 'late', type: 'model_delta', text: 'LATE_TEXT' } as Parameters<typeof context.emit>[0]); } });
+  const f = fixture(t, { backend: 'policy-ops', run: async (_input, context) => { signal = context.signal; entered.resolve(); await resume.promise; context.emit({ id: 'late', type: 'model_delta', text: 'LATE_TEXT' } as Parameters<typeof context.emit>[0]); } });
   const requestId = crypto.randomUUID(); const result = await f.start(requestId); await entered.promise;
   f.runtime.cancelRequest(requestId, 'foreign-runtime'); assert.equal(signal?.aborted, false);
   f.runtime.cancelRequest(requestId, 'r1'); assert.equal(signal?.aborted, true); resume.resolve();
@@ -146,14 +146,14 @@ test('cancelled start replies and runtime release abort exact turns, dropping la
 
 test('release during backend preparation prevents a late AgentRuntime start', async (t) => {
   const entered = deferred(); const resume = deferred(); let starts = 0;
-  const f = fixture(t, { backend: 'catty', run: async () => { starts++; } }, async () => { entered.resolve(); await resume.promise; });
+  const f = fixture(t, { backend: 'policy-ops', run: async () => { starts++; } }, async () => { entered.resolve(); await resume.promise; });
   const pending = f.start(); const rejected = assert.rejects(pending); await entered.promise;
   f.runtime.releaseRuntime('r1'); resume.resolve(); await rejected; assert.equal(starts, 0);
 });
 
 test('host configuration changes abort a pending existing runtime turn and suppress late model text', async (t) => {
   const resume = deferred(); let signal: AbortSignal | undefined;
-  const f = fixture(t, { backend: 'catty', run: async (_input, context) => { signal = context.signal; await resume.promise;
+  const f = fixture(t, { backend: 'policy-ops', run: async (_input, context) => { signal = context.signal; await resume.promise;
     context.emit({ id: 'late', type: 'model_delta', text: 'LATE_MODEL_TEXT' } as Parameters<typeof context.emit>[0]); } });
   const started = await f.start(); f.modelTo('2'); f.runtime.invalidateConfiguration(); assert.equal(signal?.aborted, true);
   resume.resolve(); const value = await f.call('agent.next', started); assert.ok('event' in value);
@@ -162,7 +162,7 @@ test('host configuration changes abort a pending existing runtime turn and suppr
 
 test('Stop then Send waits for the actual runtime driver to unwind before starting replacement B', async (t) => {
   const resume = deferred(); t.after(resume.resolve); let starts = 0;
-  const f = fixture(t, { backend: 'catty', run: async (_input, context) => {
+  const f = fixture(t, { backend: 'policy-ops', run: async (_input, context) => {
     if (++starts === 1) await resume.promise;
     context.emit({ id: 'delta', type: 'model_delta', text: starts === 1 ? 'LATE_A' : 'Replacement B' } as Parameters<typeof context.emit>[0]);
   } });
@@ -179,7 +179,7 @@ test('Stop then Send waits for the actual runtime driver to unwind before starti
 
 for (const change of ['cancel', 'release', 'configuration'] as const) test(`replacement waiting for old runtime revalidates ${change} before starting`, async (t) => {
   const resume = deferred(); t.after(resume.resolve); let starts = 0;
-  const f = fixture(t, { backend: 'catty', run: async () => { starts++; await resume.promise; } });
+  const f = fixture(t, { backend: 'policy-ops', run: async () => { starts++; await resume.promise; } });
   const first = await f.start(); await f.call('agent.release', first);
   const caller = new AbortController(); const pending = f.start(undefined, caller.signal); const rejected = assert.rejects(pending);
   await new Promise<void>((resolve) => setImmediate(resolve));

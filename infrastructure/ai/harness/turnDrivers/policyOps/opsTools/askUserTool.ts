@@ -85,7 +85,7 @@ export interface CreateAskUserToolDeps {
   chatSessionId: string;
   turnId?: string;
   scope?: InteractionScope;
-  /** Injectable for tests (same pattern as requestApproval in cattyToolApproval). */
+  /** Injectable for tests (same injectable pattern as the approval gate). */
   requestInteraction?: typeof defaultRequestInteraction;
   /** Where deferred questions park until the next turn re-raises them (§4.6). */
   planStore?: OpsPlanStore;

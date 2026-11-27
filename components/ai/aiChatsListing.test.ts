@@ -27,7 +27,7 @@ function createSession(
   return {
     id,
     title: id,
-    agentId: 'catty',
+    agentId: 'huntian',
     scope: { type: 'workspace', targetId: 'ws-1' },
     messages: [],
     createdAt: 1_000,
@@ -65,7 +65,7 @@ test('/chats listing marks the live workspace chat, terminal chat and dangling c
   assert.equal(entries.length, 3);
 
   assert.equal(entries[0].isCurrent, true);
-  assert.equal(entries[0].agentLabel, 'Huntian Agent');
+  assert.equal(entries[0].agentLabel, '混天 huntian-AI');
   assert.equal(entries[0].scopeLabel, 'ai.chat.chatsScopeWorkspace: Web farm');
   assert.equal(entries[0].isDangling, false);
 
@@ -123,7 +123,7 @@ test('/chats note renders header, current marker and one line per chat', () => {
   assert.equal(lines[0], 'ai.chat.chatsHeader');
   // Three chat lines plus the dangling rebind hint.
   assert.equal(lines.length, 5);
-  assert.match(lines[1], /^• Fix deploy — Huntian Agent · /);
+  assert.match(lines[1], /^• Fix deploy — 混天 huntian-AI · /);
   assert.match(lines[2], /^ {2}Logs — Claude Code · /);
   assert.match(lines[3], /ai\.chat\.chatsScopeDangling/);
   assert.ok(!lines[3].startsWith('•'));
@@ -180,7 +180,7 @@ test('truncateChatTitle clamps long titles and keeps short ones intact', () => {
 });
 
 test('resolveChatAgentLabel resolves external agents and falls back to the raw id', () => {
-  assert.equal(resolveChatAgentLabel('catty', externalAgents), 'Huntian Agent');
+  assert.equal(resolveChatAgentLabel('huntian', externalAgents), '混天 huntian-AI');
   assert.equal(resolveChatAgentLabel('claude', externalAgents), 'Claude Code');
   assert.equal(resolveChatAgentLabel('mystery', externalAgents), 'mystery');
 });

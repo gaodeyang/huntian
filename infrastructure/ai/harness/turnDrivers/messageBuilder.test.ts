@@ -25,7 +25,7 @@ function buildHistory(messages: ChatMessage[]) {
 test('merged turns inside a summarized prefix are replayed instead of skipped', () => {
   const message = (id: string, timestamp: number): ChatMessage => ({ id, role: 'user', content: id, timestamp });
   const compacted: AISession = {
-    id: 'chat', title: 'Chat', agentId: 'catty', scope: { type: 'global' }, createdAt: 1, updatedAt: 4,
+    id: 'chat', title: 'Chat', agentId: 'huntian', scope: { type: 'global' }, createdAt: 1, updatedAt: 4,
     messages: [message('first', 1), message('summarized-second', 3), message('recent', 4)],
     contextCompaction: { summary: 'First and second', compactedMessageCount: 2 },
   };

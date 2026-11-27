@@ -36,7 +36,7 @@ const agents: ExternalAgentConfig[] = [
 ];
 
 test('canSendWithAgent allows Huntian Agent and enabled external agents', () => {
-  assert.equal(canSendWithAgent('catty', agents), true);
+  assert.equal(canSendWithAgent('huntian', agents), true);
   assert.equal(canSendWithAgent('enabled-agent', agents), true);
 });
 

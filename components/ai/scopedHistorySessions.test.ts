@@ -15,7 +15,7 @@ function createSession(
   return {
     id,
     title: id,
-    agentId: "catty",
+    agentId: "huntian",
     scope,
     messages: [],
     createdAt: updatedAt,

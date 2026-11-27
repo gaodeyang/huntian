@@ -10,7 +10,7 @@ function createSession(id: string, scope: AISession["scope"], externalSessionId?
   return {
     id,
     title: id,
-    agentId: "catty",
+    agentId: "huntian",
     scope,
     messages: [],
     externalSessionId,

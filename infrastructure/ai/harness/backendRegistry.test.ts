@@ -10,19 +10,18 @@ import {
 } from './backendRegistry';
 
 test('every backend has a descriptor with consistent identity', () => {
-  for (const backend of ['catty', 'policy-ops', 'external-sdk'] as const) {
+  for (const backend of ['policy-ops', 'external-sdk'] as const) {
     const descriptor = getBackendDescriptor(backend);
     assert.equal(descriptor.backend, backend);
   }
 });
 
-test('builtin agents resolve by agentId and keep the transitional order', () => {
-  assert.deepEqual(getBuiltinAgentIds(), ['catty', 'huntian']);
-  assert.equal(isBuiltinAgentId('catty'), true);
+test('the single builtin agent resolves by agentId', () => {
+  assert.deepEqual(getBuiltinAgentIds(), ['huntian']);
   assert.equal(isBuiltinAgentId('huntian'), true);
+  assert.equal(isBuiltinAgentId('catty'), false);
   assert.equal(isBuiltinAgentId('discovered_codex'), false);
   assert.equal(getDescriptorForAgentId('huntian')?.backend, 'policy-ops');
-  assert.equal(getDescriptorForAgentId('catty')?.backend, 'catty');
   assert.equal(getDescriptorForAgentId('nope'), undefined);
 });
 

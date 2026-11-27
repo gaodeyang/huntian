@@ -4,7 +4,6 @@ import {
 } from './codingCliProviderMatch';
 
 export type AgentIconKey =
-  | 'catty'
   | 'huntian'
   | 'copilot'
   | 'cursor'
@@ -34,11 +33,6 @@ export type AgentIconVisual = {
 };
 
 export const AGENT_ICON_VISUALS: Record<AgentIconKey, AgentIconVisual> = {
-  catty: {
-    src: '/ai/agents/catty.svg',
-    badgeClassName: 'border-violet-500/20 bg-violet-500/10',
-    imageClassName: 'object-contain dark:brightness-0 dark:invert opacity-90',
-  },
   huntian: {
     src: '/brand/mark.png',
     badgeClassName: 'border-violet-500/20 bg-violet-500/10',
@@ -164,7 +158,7 @@ export function resolveAgentIconKey(source: AgentIconSource | 'add-more'): Agent
   }
 
   if (source.type === 'builtin') {
-    return source.id === 'huntian' ? 'huntian' : 'catty';
+    return 'huntian';
   }
 
   const commandCandidates = [source.command, source.name, source.id].filter(

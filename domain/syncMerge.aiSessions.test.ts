@@ -30,7 +30,7 @@ function payload(overrides: Partial<SyncPayload> = {}): SyncPayload {
 
 const msg = (id: string, timestamp: number) => ({ id, role: "user" as const, content: id, timestamp });
 const session = (id: string, updatedAt: number, messages: Session['messages']) =>
-  ({ id, title: id, agentId: "catty", scope: { type: "global" }, messages, createdAt: 0, updatedAt }) as Session;
+  ({ id, title: id, agentId: "huntian", scope: { type: "global" }, messages, createdAt: 0, updatedAt }) as Session;
 
 test("ai sessions: union by session id", () => {
   const base = payload({ aiSessions: [session("s1", 100, [msg("m1", 10)])] });

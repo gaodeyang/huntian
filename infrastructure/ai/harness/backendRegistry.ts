@@ -2,7 +2,7 @@ import type { AgentBackend } from './types';
 
 /**
  * Data-driven description of each agent backend. Every hard-coded
- * `backend === 'catty'` style branch in the harness reads its behaviour from
+ * `backend === 'policy-ops'` style branch in the harness reads its behaviour from
  * this table instead, so adding a backend means adding a row, not a fork.
  */
 export interface BackendDescriptor {
@@ -28,19 +28,6 @@ export interface BackendDescriptor {
 }
 
 const DESCRIPTORS: Record<AgentBackend, BackendDescriptor> = {
-  catty: {
-    backend: 'catty',
-    agentId: 'catty',
-    displayName: 'Huntian Agent',
-    description: 'Built-in terminal assistant',
-    label: 'catty',
-    ownsModelCall: true,
-    supportsTools: true,
-    supportsApproval: true,
-    mergesUserGoal: true,
-    scopedSecretRedaction: true,
-    isExternalAgent: false,
-  },
   'policy-ops': {
     backend: 'policy-ops',
     agentId: 'huntian',
