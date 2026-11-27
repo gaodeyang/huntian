@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { generateText, streamText } from "ai";
-import { buildCattySdkMessages, createContinuationContext } from "./harness/turnDrivers/cattyMessageBuilder";
+import { buildAgentSdkMessages, createContinuationContext } from "./harness/turnDrivers/messageBuilder";
 import { ToolOutputStore } from "./harness/toolOutputStore";
 
 import { createModelFromConfig, resolveProviderEndpoint } from "./sdk/providers";
@@ -304,7 +304,7 @@ test("OpenAI Chat sends inline image attachments as data URLs through the bridge
   } });
 
   for (const [mediaType, base64Data] of [["image/png", "iVBORw0KGgo="], ["image/jpeg", "/9j/4A=="]]) {
-    const messages = buildCattySdkMessages({
+    const messages = buildAgentSdkMessages({
       allMessages: [], includeCurrentUserMessage: true, trimmed: "Read this image",
       attachments: [{ mediaType, base64Data }],
       continuationContext: createContinuationContext("p", "openai", "m", false),

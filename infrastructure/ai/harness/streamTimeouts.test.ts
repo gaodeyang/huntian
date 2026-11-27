@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCattyStreamTimeouts } from './streamTimeouts';
+import { buildAgentStreamTimeouts } from './streamTimeouts';
 import { CATTY_APPROVAL_HARD_DEADLINE_MS } from '../shared/approvalConstants';
 import {
   DEFAULT_RESPONSE_IDLE_TIMEOUT_SECONDS,
@@ -19,10 +19,10 @@ describe('normalizeResponseIdleTimeoutSeconds', () => {
   });
 });
 
-describe('buildCattyStreamTimeouts', () => {
+describe('buildAgentStreamTimeouts', () => {
   it('uses the configured response idle timeout for inactive model streams', () => {
     const responseIdleTimeoutMs = 12 * 60 * 1000;
-    const timeouts = buildCattyStreamTimeouts({ responseIdleTimeoutMs });
+    const timeouts = buildAgentStreamTimeouts({ responseIdleTimeoutMs });
 
     assert.equal(timeouts.chunkMs, responseIdleTimeoutMs);
     assert.ok(timeouts.stepMs > responseIdleTimeoutMs);
@@ -32,7 +32,7 @@ describe('buildCattyStreamTimeouts', () => {
 
   it('scales the total stream budget so every step can use the configured response wait', () => {
     const responseIdleTimeoutMs = 20 * 60 * 1000;
-    const timeouts = buildCattyStreamTimeouts({
+    const timeouts = buildAgentStreamTimeouts({
       responseIdleTimeoutMs,
       maxIterations: 3,
     });
@@ -43,7 +43,7 @@ describe('buildCattyStreamTimeouts', () => {
 
   it('keeps stream budgets from undercutting the configured command timeout', () => {
     const oneDayMs = 86_400 * 1000;
-    const timeouts = buildCattyStreamTimeouts({
+    const timeouts = buildAgentStreamTimeouts({
       commandTimeoutMs: oneDayMs,
     });
 
@@ -56,7 +56,7 @@ describe('buildCattyStreamTimeouts', () => {
   it('budgets sequential response waiting and command execution in each step', () => {
     const responseIdleTimeoutMs = 20 * 60 * 1000;
     const commandTimeoutMs = 10 * 60 * 1000;
-    const timeouts = buildCattyStreamTimeouts({
+    const timeouts = buildAgentStreamTimeouts({
       responseIdleTimeoutMs,
       commandTimeoutMs,
       maxIterations: 2,
@@ -70,7 +70,7 @@ describe('buildCattyStreamTimeouts', () => {
   it('includes confirm-mode hard approval deadline in long command stream budgets', () => {
     const commandTimeoutMs = 60 * 1000;
     const expectedMinimum = commandTimeoutMs + CATTY_APPROVAL_HARD_DEADLINE_MS + (90 * 1000);
-    const timeouts = buildCattyStreamTimeouts({
+    const timeouts = buildAgentStreamTimeouts({
       permissionMode: 'confirm',
       commandTimeoutMs,
     });
@@ -84,7 +84,7 @@ describe('buildCattyStreamTimeouts', () => {
   it('scales the total stream budget for multi-step long command turns', () => {
     const commandTimeoutMs = 10 * 60 * 1000;
     const singleStepBudgetMs = commandTimeoutMs + CATTY_APPROVAL_HARD_DEADLINE_MS + (90 * 1000);
-    const timeouts = buildCattyStreamTimeouts({
+    const timeouts = buildAgentStreamTimeouts({
       permissionMode: 'confirm',
       commandTimeoutMs,
       maxIterations: 2,
@@ -98,7 +98,7 @@ describe('buildCattyStreamTimeouts', () => {
   });
 
   it('omits total timeout when the multi-step budget exceeds timer limits', () => {
-    const timeouts = buildCattyStreamTimeouts({
+    const timeouts = buildAgentStreamTimeouts({
       commandTimeoutMs: 86_400 * 1000,
       maxIterations: 100,
     });

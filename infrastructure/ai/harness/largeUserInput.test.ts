@@ -3,9 +3,9 @@ import test from 'node:test';
 import { ToolOutputStore } from './toolOutputStore';
 import { fitLargeUserInputForModel } from './largeUserInput';
 import {
-  buildCattySdkMessages,
+  buildAgentSdkMessages,
   createContinuationContext,
-} from './turnDrivers/cattyMessageBuilder';
+} from './turnDrivers/messageBuilder';
 
 test('fitLargeUserInputForModel keeps both ends and stores the full prompt', () => {
   const store = new ToolOutputStore();
@@ -38,7 +38,7 @@ test('a large user message remains bounded with the same handle on the next turn
   const firstHandleId = firstTurnContent.match(/handleId=(tool-output-[A-Za-z0-9-]+)/)?.[1];
   assert.ok(firstHandleId);
 
-  const buildHistory = () => buildCattySdkMessages({
+  const buildHistory = () => buildAgentSdkMessages({
     allMessages: [{
       id: 'user-1',
       role: 'user',
@@ -67,7 +67,7 @@ test('a large user message remains bounded with the same handle on the next turn
 
 test('a persisted compaction boundary replaces older history with its summary', () => {
   const store = new ToolOutputStore();
-  const messages = buildCattySdkMessages({
+  const messages = buildAgentSdkMessages({
     allMessages: [
       { id: 'old-1', role: 'user', content: 'old secret question', timestamp: 1 },
       { id: 'old-2', role: 'assistant', content: 'old answer', timestamp: 2 },

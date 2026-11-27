@@ -17,18 +17,18 @@ import {
 } from '../../types';
 import {
   applyResponsesApiStatelessStoreOption,
-  buildCattyReasoningProviderOptions,
+  buildAgentReasoningProviderOptions,
   estimateReasoningOutputReserve,
-  resolveEffectiveCattyReasoningEffort,
-} from '../../cattyReasoning';
+  resolveEffectiveAgentReasoningEffort,
+} from '../../reasoning';
 import { createModelFromConfig } from '../../sdk/providers';
-import { createCattyToolsFromCatalog } from '../capabilityTools';
-import { createInitialCattyRuntimeContext } from '../cattyRuntimeContext';
+import { createAgentToolsFromCatalog } from '../capabilityTools';
+import { createInitialAgentRuntimeContext } from '../runtimeContext';
 import { prepareStepContext, extractLatestUserGoal } from '../contextManager';
 import {
-  compactCattyMessages,
-  prepareCattyMessagesForStream,
-} from '../cattyRuntime';
+  compactAgentMessages,
+  prepareAgentMessagesForStream,
+} from '../messageRuntime';
 import { computeTotalInputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../contextBudget';
 import { clearChatSessionCancelled } from '../agentStop';
 import { isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../errorClassifier';
@@ -38,11 +38,11 @@ import {
 } from '../anthropicThinkingBinding';
 import { getHuntianBridge, generateId, resolveUserSkillsContext } from '../../aiChatStreamingSupport';
 import {
-  buildCattySdkMessages,
+  buildAgentSdkMessages,
   collectOpenAIChatAssistantFieldsForMessages,
   collectPreservedTerminalWriteFingerprints,
   createContinuationContext,
-} from './cattyMessageBuilder';
+} from './messageBuilder';
 import { hadToolProgressBeforeRequestTooLarge, processCattyStream } from './cattyStreamProcessor';
 import type { CattyTurnInput, TurnDriver, TurnDriverContext } from './types';
 import { fitLargeUserInputForModel } from '../largeUserInput';
@@ -163,7 +163,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     workspaceId: context.scopeType === 'workspace' ? context.scopeTargetId : undefined,
     workspaceName: context.scopeType === 'workspace' ? context.scopeLabel : undefined,
   }));
-  const toolsBundle = createCattyToolsFromCatalog(
+  const toolsBundle = createAgentToolsFromCatalog(
     huntianBridge,
     getExecutorContext,
     context.commandBlocklist,
@@ -230,7 +230,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
       allMessages: import('../../types').ChatMessage[],
       includeCurrentUserMessage: boolean,
       sessionContextCompaction = currentSession?.contextCompaction,
-    ) => buildCattySdkMessages({
+    ) => buildAgentSdkMessages({
       allMessages,
       contextCompaction: sessionContextCompaction,
       includeCurrentUserMessage,
@@ -288,9 +288,9 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     const maxOutputTokens = context.activeProvider.advancedParams?.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     const reasoningProviderOptions = applyResponsesApiStatelessStoreOption(
       context.activeProvider,
-      buildCattyReasoningProviderOptions(
+      buildAgentReasoningProviderOptions(
         context.activeProvider,
-        resolveEffectiveCattyReasoningEffort(
+        resolveEffectiveAgentReasoningEffort(
           context.reasoningEffort,
           context.activeProvider?.advancedParams?.reasoningEffort,
         ),
@@ -304,7 +304,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     // carry tools, or the API rejects the turn with "The `content[].thinking`
     // in the thinking mode must be passed back to the API" (DeepSeek's
     // Anthropic-format endpoint is strict about this even for earlier turns).
-    // Keep the reasoning parts buildCattySdkMessages replayed instead of
+    // Keep the reasoning parts buildAgentSdkMessages replayed instead of
     // pruning them like generic Chat Completions histories.
     const preserveAnthropicThinkingReplay = resolveProviderStyle(context.activeProvider) === 'anthropic';
     // allowStripSignedThinking computed once above (DeepSeek must keep signed thinking).
@@ -323,7 +323,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     }, providerId);
 
     const prepareMessagesForStream = (messages: ModelMessage[]): ModelMessage[] => {
-      const pruned = prepareCattyMessagesForStream(messages, {
+      const pruned = prepareAgentMessagesForStream(messages, {
         preserveReasoning: preserveReasoningForStream,
       });
       continuationContext.openAIChatAssistantFields = collectOpenAIChatAssistantFieldsForMessages(
@@ -343,7 +343,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     ) => {
       const pendingHandles = ctx.toolOutputStore.listPendingHandles(sessionId);
       const sessionStateText = ctx.sessionStateStore.toReinjectionText(sessionId);
-      const result = await compactCattyMessages({
+      const result = await compactAgentMessages({
         messages,
         sessionId,
         chatSessionId: sessionId,
@@ -409,7 +409,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
 
     if (context.forceCompaction) {
       // Persist a tool-safe UI-message boundary and summarize only that head
-      // slice so the durable compact coordinate system matches buildCattySdkMessages.
+      // slice so the durable compact coordinate system matches buildAgentSdkMessages.
       const uiMessages = currentSession?.messages ?? [];
       const compactedMessageCount = findSafeChatMessageCompactionSplitIndex(
         uiMessages,
@@ -451,7 +451,7 @@ async function runCattyTurn(input: CattyTurnInput, ctx: TurnDriverContext): Prom
     messagesForStream = prepareMessagesForStream(messagesForStream);
     emitContextSnapshot(messagesForStream);
 
-    const runtimeContext = createInitialCattyRuntimeContext({
+    const runtimeContext = createInitialAgentRuntimeContext({
       agentKind: context.agentKind,
       delegated: context.delegated,
       chatSessionId: sessionId,

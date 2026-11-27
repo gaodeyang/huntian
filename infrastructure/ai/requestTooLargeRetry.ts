@@ -1,12 +1,12 @@
-export type CattyRequestTooLargeRetryError = Error & {
-  cattyHadToolProgress?: boolean;
+export type AgentRequestTooLargeRetryError = Error & {
+  agentHadToolProgress?: boolean;
   statusCode?: number;
   status?: number;
   responseBody?: string;
 };
 
-export type CattyAnthropicSignatureRetryError = Error & {
-  cattyHadToolProgress?: boolean;
+export type AgentAnthropicSignatureRetryError = Error & {
+  agentHadToolProgress?: boolean;
   statusCode?: number;
   status?: number;
   responseBody?: string;
@@ -26,15 +26,15 @@ function extractRetryMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function createCattyRequestTooLargeRetryError(
+export function createAgentRequestTooLargeRetryError(
   error: unknown,
   hadToolProgress: boolean,
-): CattyRequestTooLargeRetryError {
+): AgentRequestTooLargeRetryError {
   const message = extractRetryMessage(error, 'Request too large');
-  const retryError = new Error(message) as CattyRequestTooLargeRetryError;
-  retryError.name = 'CattyRequestTooLargeRetryError';
+  const retryError = new Error(message) as AgentRequestTooLargeRetryError;
+  retryError.name = 'AgentRequestTooLargeRetryError';
   retryError.cause = error;
-  retryError.cattyHadToolProgress = hadToolProgress;
+  retryError.agentHadToolProgress = hadToolProgress;
   retryError.statusCode = 413;
   if (error && typeof error === 'object') {
     const source = error as Record<string, unknown>;
@@ -49,15 +49,15 @@ export function createCattyRequestTooLargeRetryError(
  * can see prior tool progress, while keeping message/body/status intact for
  * `isInvalidAnthropicThinkingSignatureError`.
  */
-export function createCattyAnthropicSignatureRetryError(
+export function createAgentAnthropicSignatureRetryError(
   error: unknown,
   hadToolProgress: boolean,
-): CattyAnthropicSignatureRetryError {
+): AgentAnthropicSignatureRetryError {
   const message = extractRetryMessage(error, 'Invalid signature in thinking block');
-  const retryError = new Error(message) as CattyAnthropicSignatureRetryError;
-  retryError.name = 'CattyAnthropicSignatureRetryError';
+  const retryError = new Error(message) as AgentAnthropicSignatureRetryError;
+  retryError.name = 'AgentAnthropicSignatureRetryError';
   retryError.cause = error;
-  retryError.cattyHadToolProgress = hadToolProgress;
+  retryError.agentHadToolProgress = hadToolProgress;
   if (error && typeof error === 'object') {
     const source = error as Record<string, unknown>;
     if (typeof source.statusCode === 'number') retryError.statusCode = source.statusCode;
@@ -75,6 +75,6 @@ export function hadToolProgressBeforeRequestTooLarge(error: unknown): boolean {
   return !!(
     error &&
     typeof error === 'object' &&
-    (error as { cattyHadToolProgress?: boolean }).cattyHadToolProgress
+    (error as { agentHadToolProgress?: boolean }).agentHadToolProgress
   );
 }

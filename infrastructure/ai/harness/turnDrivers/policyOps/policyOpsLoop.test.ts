@@ -5,10 +5,10 @@ import type { LanguageModelV4StreamPart, LanguageModelV4Usage } from '@ai-sdk/pr
 
 import { runPolicyOpsLoop } from './policyOpsLoop';
 import type { PolicyOpsToolSpec, PolicyOpsToolsBundle } from './opsTools';
-import { createInitialCattyRuntimeContext } from '../../cattyRuntimeContext';
+import { createInitialAgentRuntimeContext } from '../../runtimeContext';
 import type { AgentEvent } from '../../types';
 import type { AIPermissionMode, ChatMessage } from '../../../types';
-import type { CattyToolContext } from '../../cattyRuntimeContext';
+import type { AgentToolContext } from '../../runtimeContext';
 import type { ModelMessage } from 'ai';
 import { createEquippedToolsController } from './opsTools/toolGroups';
 import { EMPTY_EXTERNAL_TOOL_SNAPSHOT } from '../../externalTools/types';
@@ -95,7 +95,7 @@ function makeBundle(
 ): PolicyOpsToolsBundle {
   return {
     tools: tools as unknown as PolicyOpsToolsBundle['tools'],
-    toolsContext: {} as Record<string, CattyToolContext>,
+    toolsContext: {} as Record<string, AgentToolContext>,
     specs,
     specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
     declarations: [],
@@ -193,7 +193,7 @@ async function runLoop(
     turnId: 'turn-1',
     assistantMsgId: overrides.assistantMsgId ?? 'assistant-1',
     permissionMode: overrides.permissionMode ?? 'auto',
-    runtimeContext: createInitialCattyRuntimeContext({
+    runtimeContext: createInitialAgentRuntimeContext({
       chatSessionId: 'chat-1',
       turnId: 'turn-1',
       permissionMode: overrides.permissionMode ?? 'auto',

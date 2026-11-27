@@ -12,7 +12,7 @@ import {
   prepareTurnContext,
 } from './contextManager';
 import type { CompactionTrace } from './types';
-import { buildCattyCompactionTimeout } from './streamTimeouts';
+import { buildAgentCompactionTimeout } from './streamTimeouts';
 import {
   COMPACTION_PROMPT_RESERVE,
   COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
@@ -26,7 +26,7 @@ import type { ToolOutputStore } from './toolOutputStore';
 import { storeCompactionArchive, storeCompactionArtifact } from './compactionArtifacts';
 import { globalTwoPassCompactionCache } from './twoPassCompaction';
 
-export interface CompactCattyMessagesInput {
+export interface CompactAgentMessagesInput {
   messages: ModelMessage[];
   sessionId: string;
   chatSessionId?: string;
@@ -53,7 +53,7 @@ export interface CompactCattyMessagesInput {
   };
 }
 
-export interface CompactCattyMessagesResult {
+export interface CompactAgentMessagesResult {
   messages: ModelMessage[];
   trace?: CompactionTrace;
   summary?: string;
@@ -68,9 +68,9 @@ export function buildCompactionFailureArchiveNotice(
     : undefined;
 }
 
-export async function compactCattyMessages(
-  input: CompactCattyMessagesInput,
-): Promise<CompactCattyMessagesResult> {
+export async function compactAgentMessages(
+  input: CompactAgentMessagesInput,
+): Promise<CompactAgentMessagesResult> {
   const contextWindow = resolveContextWindow({
     provider: input.provider,
     modelId: input.modelId,
@@ -117,7 +117,7 @@ export async function compactCattyMessages(
           abortSignal: input.abortSignal,
           maxOutputTokens: COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
           temperature: 0,
-          timeout: buildCattyCompactionTimeout(),
+          timeout: buildAgentCompactionTimeout(),
         });
         return result.text;
       },
@@ -180,7 +180,7 @@ export async function compactCattyMessages(
       abortSignal: input.abortSignal,
       maxOutputTokens: COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
       temperature: 0,
-      timeout: buildCattyCompactionTimeout(),
+      timeout: buildAgentCompactionTimeout(),
     });
     if (input.toolOutputStore && input.chatSessionId) {
       artifactHandleId = storeCompactionArtifact(
@@ -271,7 +271,7 @@ export async function compactCattyMessages(
   }
 }
 
-export function prepareCattyMessagesForStream(
+export function prepareAgentMessagesForStream(
   messages: ModelMessage[],
   options: { preserveReasoning?: boolean } = {},
 ): ModelMessage[] {
@@ -285,7 +285,7 @@ export function prepareCattyMessagesForStream(
   // standardizePrompt then throws "Invalid prompt: messages must not be empty"
   // (#4102). Refuse to hand an emptied list downstream when we still had input.
   if (pruned.length === 0 && messages.length > 0) {
-    console.warn('[Catty] prepareCattyMessagesForStream refused empty prune result (#4102)');
+    console.warn('[Catty] prepareAgentMessagesForStream refused empty prune result (#4102)');
     return messages;
   }
   return pruned;

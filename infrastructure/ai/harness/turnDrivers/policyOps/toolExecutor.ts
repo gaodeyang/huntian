@@ -15,7 +15,7 @@ import type { FlexibleSchema, ValidationResult } from '@ai-sdk/provider-utils';
 import type { JSONValue } from '@ai-sdk/provider';
 
 import type { AIPermissionMode } from '../../../types';
-import type { CattyToolContext } from '../../cattyRuntimeContext';
+import type { AgentToolContext } from '../../runtimeContext';
 import {
   formatToolErrorContent,
   isToolResultError,
@@ -122,7 +122,7 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
     try {
       let result = await (toolEntry.execute as (
         args: Record<string, unknown>,
-        options: { toolCallId: string; messages: ModelMessage[]; abortSignal?: AbortSignal; context: CattyToolContext },
+        options: { toolCallId: string; messages: ModelMessage[]; abortSignal?: AbortSignal; context: AgentToolContext },
       ) => Promise<unknown>)(validation.value as Record<string, unknown>, {
         toolCallId: call.toolCallId,
         messages: stepMessages,

@@ -91,7 +91,7 @@ export {
 } from './contextBudget';
 
 export { SessionStateStore, globalSessionStateStore } from './sessionState';
-export type { CattySessionState } from './sessionState';
+export type { AgentSessionState } from './sessionState';
 
 export { repairToolMessageIntegrity } from './toolMessageIntegrity';
 export { redactSecretsForModel } from './modelSecretRedaction';
@@ -127,22 +127,22 @@ export {
 export type { StreamEventContext } from './agentEventAdapter';
 
 export {
-  compactCattyMessages,
-  prepareCattyMessagesForStream,
-} from './cattyRuntime';
-export type { CompactCattyMessagesInput, CompactCattyMessagesResult } from './cattyRuntime';
+  compactAgentMessages,
+  prepareAgentMessagesForStream,
+} from './messageRuntime';
+export type { CompactAgentMessagesInput, CompactAgentMessagesResult } from './messageRuntime';
 
-export { createCattyToolsFromCatalog } from './capabilityTools';
-export type { CattyToolsBundle } from './capabilityTools';
+export { createAgentToolsFromCatalog } from './capabilityTools';
+export type { AgentToolsBundle } from './capabilityTools';
 
 export {
-  createInitialCattyRuntimeContext,
-  cattyRuntimeContextSchema,
-  cattyToolContextSchema,
-} from './cattyRuntimeContext';
-export type { CattyRuntimeContext, CattyToolContext } from './cattyRuntimeContext';
+  createInitialAgentRuntimeContext,
+  agentRuntimeContextSchema,
+  agentToolContextSchema,
+} from './runtimeContext';
+export type { AgentRuntimeContext, AgentToolContext } from './runtimeContext';
 
-export { buildCattyStreamTimeouts, buildCattyCompactionTimeout } from './streamTimeouts';
+export { buildAgentStreamTimeouts, buildAgentCompactionTimeout } from './streamTimeouts';
 export { buildCattyToolApproval } from './cattyToolApproval';
 
 export {

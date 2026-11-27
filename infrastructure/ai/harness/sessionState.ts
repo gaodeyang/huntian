@@ -16,7 +16,7 @@ export interface TerminalReadCursorState {
   endLine?: number;
 }
 
-export interface CattySessionState {
+export interface AgentSessionState {
   version: 1;
   userGoal?: string;
   decisions: string[];
@@ -29,7 +29,7 @@ export interface CattySessionState {
   updatedAt: number;
 }
 
-function emptyState(): CattySessionState {
+function emptyState(): AgentSessionState {
   return {
     version: 1,
     decisions: [],
@@ -67,9 +67,9 @@ function terminalJobDefinitelyGone(result: Record<string, unknown> | undefined, 
 }
 
 export class SessionStateStore {
-  private readonly bySession = new Map<string, CattySessionState>();
+  private readonly bySession = new Map<string, AgentSessionState>();
 
-  get(chatSessionId: string): CattySessionState {
+  get(chatSessionId: string): AgentSessionState {
     return this.bySession.get(chatSessionId) ?? emptyState();
   }
 

@@ -15,7 +15,7 @@ import { jsonSchema, tool } from 'ai';
 import type { JSONSchema7 } from 'json-schema';
 import type { LanguageModelV4FunctionTool } from '@ai-sdk/provider';
 
-import type { CattyToolsBundle } from '../../../capabilityTools';
+import type { AgentToolsBundle } from '../../../capabilityTools';
 import type { ExternalToolBinding } from '../../../externalTools/types';
 
 /**
@@ -37,12 +37,12 @@ export function toProviderInputSchema(inputSchema: unknown): JSONSchema7 {
 /** The callable tool entry for an external tool. */
 export function createExternalToolEntry(
   binding: ExternalToolBinding,
-): CattyToolsBundle['tools'][string] {
+): AgentToolsBundle['tools'][string] {
   return tool({
     description: binding.description,
     inputSchema: jsonSchema(toProviderInputSchema(binding.inputSchema)),
     execute: async (input: Record<string, unknown>) => binding.execute(input ?? {}),
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 /** The provider-layer declaration so the loop offers the tool to the model. */

@@ -4,9 +4,9 @@ import test from 'node:test';
 import type { AISession, ChatMessage } from '../infrastructure/ai/types.ts';
 import { ToolOutputStore } from '../infrastructure/ai/harness/toolOutputStore.ts';
 import {
-  buildCattySdkMessages,
+  buildAgentSdkMessages,
   createContinuationContext,
-} from '../infrastructure/ai/harness/turnDrivers/cattyMessageBuilder.ts';
+} from '../infrastructure/ai/harness/turnDrivers/messageBuilder.ts';
 import { stripAiSessionPayloadForSync } from './syncMerge.ts';
 import {
   buildUndoLastTurnBranch,
@@ -154,7 +154,7 @@ for (const field of ['attachments', 'images'] as const) {
     assert.equal(result.restored.text, 'Inspect the attachments');
     assert.deepEqual(result.restored.attachments.map((attachment) => attachment.vaultNoteId), ['note-1']);
 
-    const messages = buildCattySdkMessages({
+    const messages = buildAgentSdkMessages({
       allMessages: result.session.messages,
       includeCurrentUserMessage: true,
       trimmed: result.restored.text,

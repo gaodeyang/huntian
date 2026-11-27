@@ -1,13 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createCattyToolsFromCatalog,
+  createAgentToolsFromCatalog,
   resolveSessionQueueKeyForTests,
-  withCattyToolContext,
+  withAgentToolContext,
 } from './capabilityTools';
 import { ToolOutputStore } from './toolOutputStore';
 import { buildTerminalWriteFingerprint, ToolResultDedup } from './toolResultDedup';
-import { collectPreservedTerminalWriteFingerprints } from './turnDrivers/cattyMessageBuilder';
+import { collectPreservedTerminalWriteFingerprints } from './turnDrivers/messageBuilder';
 
 describe('capabilityTools session queue keys', () => {
   it('does not queue read-only harness tools behind terminal session writes', () => {
@@ -42,7 +42,7 @@ describe('capabilityTools result fitting', () => {
     const store = new ToolOutputStore();
     const partialOutput = `${'build output\n'.repeat(20_000)}FATAL_MID=E_CONN_RESET_7319`;
     const longError = `API_TOKEN=tok_live_1234567890 ${'diagnostic '.repeat(2_000)}`;
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {
         aiExec: async () => ({
           ok: false,
@@ -69,7 +69,7 @@ describe('capabilityTools result fitting', () => {
       store,
     );
 
-    const result = await withCattyToolContext(
+    const result = await withAgentToolContext(
       tools.terminal_execute,
       toolsContext.terminal_execute,
       'call-1',
@@ -94,7 +94,7 @@ describe('capabilityTools result fitting', () => {
   it('truncates large vault note content and stores the full note body behind a handle', async () => {
     const store = new ToolOutputStore();
     const body = `${'note line\n'.repeat(1000)}important ending`;
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {
         aiCapability: async () => ({
           ok: true,
@@ -113,7 +113,7 @@ describe('capabilityTools result fitting', () => {
       store,
     );
 
-    const result = await withCattyToolContext(
+    const result = await withAgentToolContext(
       tools.vault_notes_get,
       toolsContext.vault_notes_get,
       'call-1',
@@ -141,7 +141,7 @@ describe('capabilityTools result fitting', () => {
       capabilityId: 'vault.notes.get',
       content: body,
     });
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {},
       { sessions: [] },
       [],
@@ -151,7 +151,7 @@ describe('capabilityTools result fitting', () => {
       store,
     );
 
-    const result = await withCattyToolContext(
+    const result = await withAgentToolContext(
       tools.tool_output_read,
       toolsContext.tool_output_read,
       'call-1',
@@ -174,10 +174,10 @@ describe('capabilityTools result fitting', () => {
       capabilityId: 'terminal.execute',
       content: 'x'.repeat(50_000),
     });
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {}, { sessions: [] }, [], 'auto', undefined, 'chat-1', store, dedup,
     );
-    const reader = withCattyToolContext(tools.tool_output_read, toolsContext.tool_output_read);
+    const reader = withAgentToolContext(tools.tool_output_read, toolsContext.tool_output_read);
 
     const first = await reader.execute({ handleId: handle.id, mode: 'range', offset: 0, maxChars: 12_000 });
     const second = await reader.execute({ handleId: handle.id, mode: 'range', offset: 12_000, maxChars: 12_000 });
@@ -192,7 +192,7 @@ describe('capabilityTools result fitting', () => {
     let executions = 0;
     const dedup = new ToolResultDedup();
     dedup.beginTurn();
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {
         aiExec: async () => {
           executions += 1;
@@ -210,7 +210,7 @@ describe('capabilityTools result fitting', () => {
       },
       [], 'auto', undefined, 'chat-1', undefined, dedup,
     );
-    const execute = withCattyToolContext(tools.terminal_execute, toolsContext.terminal_execute);
+    const execute = withAgentToolContext(tools.terminal_execute, toolsContext.terminal_execute);
     await execute.execute({ sessionId: 'session-1', command: 'deploy production' });
     dedup.enableWriteReplay();
     const replay = await execute.execute({ sessionId: 'session-1', command: 'deploy production' }) as {
@@ -231,7 +231,7 @@ describe('capabilityTools result fitting', () => {
     let executions = 0;
     const dedup = new ToolResultDedup();
     dedup.beginTurn();
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {
         aiExec: async () => {
           executions += 1;
@@ -249,7 +249,7 @@ describe('capabilityTools result fitting', () => {
       },
       [], 'auto', undefined, 'chat-1', undefined, dedup,
     );
-    const execute = withCattyToolContext(tools.terminal_execute, toolsContext.terminal_execute);
+    const execute = withAgentToolContext(tools.terminal_execute, toolsContext.terminal_execute);
     const args = { sessionId: 'session-1', command: 'npm test' };
     await execute.execute(args);
     const retryHistory = [
@@ -313,7 +313,7 @@ describe('capabilityTools result fitting', () => {
   it('replays a started background job instead of starting it twice after retry compaction', async () => {
     let starts = 0;
     const dedup = new ToolResultDedup();
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       { aiCapability: async () => ({
         ok: true,
         jobId: `job-${++starts}`,
@@ -323,7 +323,7 @@ describe('capabilityTools result fitting', () => {
       }) },
       { sessions: [] }, [], 'auto', undefined, 'chat-start', undefined, dedup,
     );
-    const start = withCattyToolContext(tools.terminal_start, toolsContext.terminal_start);
+    const start = withAgentToolContext(tools.terminal_start, toolsContext.terminal_start);
     await start.execute({ sessionId: 'session-1', command: 'npm run build' });
     dedup.enableWriteReplay();
     const replay = await start.execute({ sessionId: 'session-1', command: 'npm run build' }) as {
@@ -350,7 +350,7 @@ describe('capabilityTools result fitting', () => {
 
 describe('capabilityTools terminal context reader', () => {
   it('reads terminal context from the only scoped terminal when sessionId is omitted', async () => {
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {},
       {
         sessions: [{
@@ -381,7 +381,7 @@ describe('capabilityTools terminal context reader', () => {
       'chat-1',
     );
 
-    const result = await withCattyToolContext(
+    const result = await withAgentToolContext(
       tools.terminal_read_context,
       toolsContext.terminal_read_context,
       'call-1',
@@ -397,7 +397,7 @@ describe('capabilityTools terminal context reader', () => {
   it('fits large terminal context reads through the shared tool output store', async () => {
     const store = new ToolOutputStore();
     const body = `${'terminal line output '.repeat(900)}important ending`;
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {},
       {
         sessions: [{
@@ -429,7 +429,7 @@ describe('capabilityTools terminal context reader', () => {
       store,
     );
 
-    const result = await withCattyToolContext(
+    const result = await withAgentToolContext(
       tools.terminal_read_context,
       toolsContext.terminal_read_context,
       'call-1',
@@ -450,7 +450,7 @@ describe('capabilityTools terminal context reader', () => {
   });
 
   it('asks for sessionId when multiple scoped terminals are available', async () => {
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {},
       {
         sessions: [
@@ -464,7 +464,7 @@ describe('capabilityTools terminal context reader', () => {
       'chat-1',
     );
 
-    const result = await withCattyToolContext(
+    const result = await withAgentToolContext(
       tools.terminal_read_context,
       toolsContext.terminal_read_context,
       'call-1',
@@ -478,7 +478,7 @@ describe('capabilityTools terminal context reader', () => {
   it('returns a small cached notice for an unchanged terminal context range', async () => {
     const dedup = new ToolResultDedup();
     dedup.beginTurn();
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {},
       {
         sessions: [{
@@ -510,7 +510,7 @@ describe('capabilityTools terminal context reader', () => {
       dedup,
     );
 
-    const reader = withCattyToolContext(
+    const reader = withAgentToolContext(
       tools.terminal_read_context,
       toolsContext.terminal_read_context,
     );
@@ -526,7 +526,7 @@ describe('capabilityTools terminal polling', () => {
   it('tags polled output handles with the owning terminal for close cleanup', async () => {
     const store = new ToolOutputStore();
     const dedup = new ToolResultDedup();
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {
         aiCapability: async (method: string) => method.includes('jobStart')
           ? { ok: true, jobId: 'job-owned', status: 'running', nextOffset: 0 }
@@ -534,9 +534,9 @@ describe('capabilityTools terminal polling', () => {
       },
       { sessions: [] }, [], 'auto', undefined, 'chat-owned', store, dedup,
     );
-    await withCattyToolContext(tools.terminal_start, toolsContext.terminal_start)
+    await withAgentToolContext(tools.terminal_start, toolsContext.terminal_start)
       .execute({ sessionId: 'session-owned', command: 'npm run dev' });
-    const result = await withCattyToolContext(tools.terminal_poll, toolsContext.terminal_poll)
+    const result = await withAgentToolContext(tools.terminal_poll, toolsContext.terminal_poll)
       .execute({ jobId: 'job-owned', offset: 0 }) as { output: string };
     const handleId = result.output.match(/handleId=(tool-output-[^\]\s]+)/)?.[1];
     assert.ok(handleId);
@@ -547,7 +547,7 @@ describe('capabilityTools terminal polling', () => {
   it('deduplicates an unchanged job output range', async () => {
     const dedup = new ToolResultDedup();
     dedup.beginTurn();
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {
         aiCapability: async () => ({
           ok: true,
@@ -569,7 +569,7 @@ describe('capabilityTools terminal polling', () => {
       dedup,
     );
 
-    const poll = withCattyToolContext(tools.terminal_poll, toolsContext.terminal_poll);
+    const poll = withAgentToolContext(tools.terminal_poll, toolsContext.terminal_poll);
     const first = await poll.execute({ jobId: 'job-1', offset: 0 });
     const second = await poll.execute({ jobId: 'job-1', offset: 0 });
 
@@ -580,7 +580,7 @@ describe('capabilityTools terminal polling', () => {
   it('bounds follow-style monitor output before it reaches the model', async () => {
     const store = new ToolOutputStore();
     const rawOutput = `${'x '.repeat(400)}\n${'log line\n'.repeat(500)}MONITOR_MIDDLE_EVIDENCE_7319\n${'tail line\n'.repeat(500)}`;
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {
         aiCapability: async () => ({
           ok: true,
@@ -598,7 +598,7 @@ describe('capabilityTools terminal polling', () => {
       'chat-monitor',
       store,
     );
-    const result = await withCattyToolContext(
+    const result = await withAgentToolContext(
       tools.terminal_poll,
       toolsContext.terminal_poll,
     ).execute({ jobId: 'monitor-job-unique', offset: 0 }) as { output: string };
@@ -615,7 +615,7 @@ describe('capabilityTools terminal polling', () => {
 
   it('does not count empty monitor polls as output bursts', async () => {
     let polls = 0;
-    const { tools, toolsContext } = createCattyToolsFromCatalog(
+    const { tools, toolsContext } = createAgentToolsFromCatalog(
       {
         aiCapability: async () => ({
           ok: true,
@@ -632,7 +632,7 @@ describe('capabilityTools terminal polling', () => {
       undefined,
       'chat-quiet-monitor',
     );
-    const poll = withCattyToolContext(tools.terminal_poll, toolsContext.terminal_poll);
+    const poll = withAgentToolContext(tools.terminal_poll, toolsContext.terminal_poll);
     for (let index = 0; index < 12; index += 1) {
       await poll.execute({ jobId: 'quiet-monitor-job', offset: 0 });
     }

@@ -19,7 +19,7 @@ import type { JSONSchema7 } from 'json-schema';
 import type { LanguageModelV4FunctionTool } from '@ai-sdk/provider';
 
 import { huntianBridge } from '../../../services/huntianBridge';
-import type { CattyToolsBundle } from '../capabilityTools';
+import type { AgentToolsBundle } from '../capabilityTools';
 
 export const MEMORY_PROPOSE_TOOL_NAME = 'memory_propose';
 export const MEMORY_UPDATE_TOOL_NAME = 'memory_update';
@@ -291,7 +291,7 @@ function sourceOf(deps: CreateMemoryToolsDeps) {
   };
 }
 
-export function createMemoryProposeTool(deps: CreateMemoryToolsDeps): CattyToolsBundle['tools'][string] {
+export function createMemoryProposeTool(deps: CreateMemoryToolsDeps): AgentToolsBundle['tools'][string] {
   return tool({
     description: MEMORY_PROPOSE_DESCRIPTION,
     inputSchema: jsonSchema<MemoryProposeInput>(MEMORY_PROPOSE_INPUT_SCHEMA),
@@ -336,7 +336,7 @@ export function createMemoryProposeTool(deps: CreateMemoryToolsDeps): CattyTools
       });
       return formatWriteResult(result, 'proposal');
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 export interface MemoryUpdateInput {
@@ -351,7 +351,7 @@ export interface MemoryUpdateInput {
   tags?: { hostIds?: string[]; hostnames?: string[]; capabilityIds?: string[] };
 }
 
-export function createMemoryUpdateTool(deps: CreateMemoryToolsDeps): CattyToolsBundle['tools'][string] {
+export function createMemoryUpdateTool(deps: CreateMemoryToolsDeps): AgentToolsBundle['tools'][string] {
   return tool({
     description: MEMORY_UPDATE_DESCRIPTION,
     inputSchema: jsonSchema<MemoryUpdateInput>(MEMORY_UPDATE_INPUT_SCHEMA),
@@ -372,7 +372,7 @@ export function createMemoryUpdateTool(deps: CreateMemoryToolsDeps): CattyToolsB
       });
       return formatWriteResult(result, 'update');
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 export interface MemoryRecallInput {
@@ -382,7 +382,7 @@ export interface MemoryRecallInput {
   topN?: number;
 }
 
-export function createMemoryRecallTool(deps: CreateMemoryToolsDeps): CattyToolsBundle['tools'][string] {
+export function createMemoryRecallTool(deps: CreateMemoryToolsDeps): AgentToolsBundle['tools'][string] {
   return tool({
     description: MEMORY_RECALL_DESCRIPTION,
     inputSchema: jsonSchema<MemoryRecallInput>(MEMORY_RECALL_INPUT_SCHEMA),
@@ -422,7 +422,7 @@ export function createMemoryRecallTool(deps: CreateMemoryToolsDeps): CattyToolsB
       });
       return formatRecallHits(entries, reason);
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 export interface SkillProposeInput {
@@ -432,7 +432,7 @@ export interface SkillProposeInput {
   description?: string;
 }
 
-export function createSkillProposeTool(deps: CreateMemoryToolsDeps): CattyToolsBundle['tools'][string] {
+export function createSkillProposeTool(deps: CreateMemoryToolsDeps): AgentToolsBundle['tools'][string] {
   void deps;
   return tool({
     description: SKILL_PROPOSE_DESCRIPTION,
@@ -455,7 +455,7 @@ export function createSkillProposeTool(deps: CreateMemoryToolsDeps): CattyToolsB
       }
       return `Skill proposal refused (${result.reason ?? 'invalid'}): ${result.message ?? 'check the slug and content.'}`;
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 /** Provider-layer declarations so the self-written loop offers all four tools. */

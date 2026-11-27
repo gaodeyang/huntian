@@ -15,7 +15,7 @@ import type { SubagentEvent } from '../../../subagent/types';
 import type { AgentEvent } from '../../../types';
 import type { PolicyOpsToolSpec, PolicyOpsToolsBundle } from '../opsTools';
 import { createEquippedToolsController } from './toolGroups';
-import type { CattyToolContext } from '../../../cattyRuntimeContext';
+import type { AgentToolContext } from '../../../runtimeContext';
 import { EMPTY_EXTERNAL_TOOL_SNAPSHOT } from '../../../externalTools/types';
 import { MiddlewareChain } from '../../../middleware/chain';
 import { createToolResultEvictionMiddleware } from '../../../middleware/toolResultEvictionMiddleware';
@@ -62,7 +62,7 @@ function parentBundle(): PolicyOpsToolsBundle {
   };
   return {
     tools: tools as unknown as PolicyOpsToolsBundle['tools'],
-    toolsContext: {} as Record<string, CattyToolContext>,
+    toolsContext: {} as Record<string, AgentToolContext>,
     specs,
     specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
     declarations: [],

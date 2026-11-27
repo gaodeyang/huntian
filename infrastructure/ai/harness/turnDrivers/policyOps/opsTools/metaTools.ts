@@ -17,7 +17,7 @@ import { jsonSchema, tool } from 'ai';
 import type { JSONSchema7 } from 'json-schema';
 import type { LanguageModelV4FunctionTool } from '@ai-sdk/provider';
 
-import type { CattyToolsBundle } from '../../../capabilityTools';
+import type { AgentToolsBundle } from '../../../capabilityTools';
 import {
   applyResetEquippedTools,
   describeEquippedTools,
@@ -94,7 +94,7 @@ export interface CreateMetaToolDeps {
 
 export function createResetEquippedToolsTool(
   deps: CreateMetaToolDeps,
-): CattyToolsBundle['tools'][string] {
+): AgentToolsBundle['tools'][string] {
   return tool({
     description: RESET_EQUIPPED_TOOLS_DESCRIPTION,
     inputSchema: jsonSchema<ResetEquippedToolsInput>(RESET_EQUIPPED_TOOLS_INPUT_SCHEMA),
@@ -108,17 +108,17 @@ export function createResetEquippedToolsTool(
         result.externalGroupIds,
       );
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 export function createListEquippedToolsTool(
   deps: CreateMetaToolDeps,
-): CattyToolsBundle['tools'][string] {
+): AgentToolsBundle['tools'][string] {
   return tool({
     description: LIST_EQUIPPED_TOOLS_DESCRIPTION,
     inputSchema: jsonSchema<Record<string, never>>(LIST_EQUIPPED_TOOLS_INPUT_SCHEMA),
     execute: async () => listEquippedToolsResultContent(deps.equipped.get()),
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 /** Provider-layer declarations so the self-written loop offers both tools. */

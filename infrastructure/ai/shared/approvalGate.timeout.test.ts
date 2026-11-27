@@ -11,7 +11,7 @@ import {
   resolveApproval,
   setupMcpApprovalBridge,
 } from './approvalGate';
-import { resolveCattyApprovalDeadlines } from './approvalConstants';
+import { resolveAgentApprovalDeadlines } from './approvalConstants';
 
 function stubNow(startMs: number): { advance: (deltaMs: number) => void; restore: () => void } {
   const realNow = Date.now;
@@ -27,18 +27,18 @@ function stubNow(startMs: number): { advance: (deltaMs: number) => void; restore
   };
 }
 
-test('resolveCattyApprovalDeadlines keeps hard deadline >= idle and 3x by default', () => {
-  assert.deepEqual(resolveCattyApprovalDeadlines(100), { idleMs: 100, hardDeadlineMs: 300 });
-  assert.deepEqual(resolveCattyApprovalDeadlines(5 * 60 * 1000), {
+test('resolveAgentApprovalDeadlines keeps hard deadline >= idle and 3x by default', () => {
+  assert.deepEqual(resolveAgentApprovalDeadlines(100), { idleMs: 100, hardDeadlineMs: 300 });
+  assert.deepEqual(resolveAgentApprovalDeadlines(5 * 60 * 1000), {
     idleMs: 5 * 60 * 1000,
     hardDeadlineMs: 15 * 60 * 1000,
   });
   // Cap at 30m when 3× would exceed, unless idle itself is larger.
-  assert.deepEqual(resolveCattyApprovalDeadlines(20 * 60 * 1000), {
+  assert.deepEqual(resolveAgentApprovalDeadlines(20 * 60 * 1000), {
     idleMs: 20 * 60 * 1000,
     hardDeadlineMs: 30 * 60 * 1000,
   });
-  assert.deepEqual(resolveCattyApprovalDeadlines(40 * 60 * 1000), {
+  assert.deepEqual(resolveAgentApprovalDeadlines(40 * 60 * 1000), {
     idleMs: 40 * 60 * 1000,
     hardDeadlineMs: 40 * 60 * 1000,
   });

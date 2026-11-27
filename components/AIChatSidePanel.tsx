@@ -955,7 +955,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const effectiveActiveProvider = isBuiltinAgentId(currentAgentId) ? builtinAgentProvider : activeProvider;
   const effectiveActiveModelId = isBuiltinAgentId(currentAgentId) ? builtinAgentModelId : activeModelId;
 
-  const cattyConfiguredProviders = useMemo(
+  const agentConfiguredProviders = useMemo(
     () => (isBuiltinAgentId(currentAgentId) ? providers : []),
     [currentAgentId, providers],
   );
@@ -1495,8 +1495,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     applySdkRuntimeModelCatalog,
   ]);
 
-  const selectedCattyThinking = agentThinkingMap[currentAgentId] ?? agentThinkingMap.catty;
-  const handleCattyThinkingSelect = useCallback((level: string) => {
+  const selectedAgentThinking = agentThinkingMap[currentAgentId] ?? agentThinkingMap.catty;
+  const handleAgentThinkingSelect = useCallback((level: string) => {
     setAgentThinking(currentAgentId, level);
   }, [setAgentThinking, currentAgentId]);
 
@@ -1822,7 +1822,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         await sendToBuiltinAgent(sessionId, sendScopeKey, modelPrompt, abortController, currentSession ?? undefined, assistantMsgId, {
           activeProvider: sendActiveProvider,
           activeModelId: sendActiveModelId,
-          reasoningEffort: selectedCattyThinking,
+          reasoningEffort: selectedAgentThinking,
           scopeType,
           scopeTargetId,
           scopeLabel,
@@ -1847,7 +1847,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     }
   }, [
     validateNoteMentions, loadCodexConfigModel,
-    isStreaming, isUndoingLastTurn, activeProvider, effectiveActiveProvider, effectiveActiveModelId, selectedCattyThinking, scopeKey, currentAgentId,
+    isStreaming, isUndoingLastTurn, activeProvider, effectiveActiveProvider, effectiveActiveModelId, selectedAgentThinking, scopeKey, currentAgentId,
     activeModelId, externalAgents,
     createSession, addMessageToSession, updateMessageById, updateLastMessage,
     setStreamingForScope,
@@ -1890,7 +1890,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         {
           activeProvider: effectiveActiveProvider,
           activeModelId: effectiveActiveModelId,
-          reasoningEffort: selectedCattyThinking,
+          reasoningEffort: selectedAgentThinking,
           scopeType,
           scopeTargetId,
           scopeLabel,
@@ -1926,7 +1926,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     currentAgentId,
     effectiveActiveModelId,
     effectiveActiveProvider,
-    selectedCattyThinking,
+    selectedAgentThinking,
     globalPermissionMode,
     isStreaming,
     scopeKey,
@@ -1984,7 +1984,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         {
           activeProvider: effectiveActiveProvider,
           activeModelId: effectiveActiveModelId,
-          reasoningEffort: selectedCattyThinking,
+          reasoningEffort: selectedAgentThinking,
           scopeType,
           scopeTargetId,
           scopeLabel,
@@ -2029,7 +2029,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     scopeLabel,
     scopeTargetId,
     scopeType,
-    selectedCattyThinking,
+    selectedAgentThinking,
     sendToHuntianAgent,
     setStreamingForScope,
     t,
@@ -2335,12 +2335,12 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         allowCustomModelEntry={allowCustomModelEntry}
         selectedAgentModel={selectedAgentModel}
         handleAgentModelSelect={handleAgentModelSelect}
-        cattyConfiguredProviders={cattyConfiguredProviders}
+        agentConfiguredProviders={agentConfiguredProviders}
         effectiveActiveProvider={effectiveActiveProvider}
         effectiveActiveModelId={effectiveActiveModelId}
         handleAgentProviderModelSelect={handleAgentProviderModelSelect}
-        selectedCattyThinking={selectedCattyThinking}
-        handleCattyThinkingSelect={handleCattyThinkingSelect}
+        selectedAgentThinking={selectedAgentThinking}
+        handleAgentThinkingSelect={handleAgentThinkingSelect}
         files={files}
         addFiles={addFiles}
         removeFile={removeFile}

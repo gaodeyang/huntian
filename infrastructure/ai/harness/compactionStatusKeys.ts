@@ -5,5 +5,5 @@ export const CATTY_COMPACTION_STATUS_KEYS = {
   retry: 'ai.chat.compactionRetry',
 } as const;
 
-export type CattyCompactionStatusKey =
+export type AgentCompactionStatusKey =
   typeof CATTY_COMPACTION_STATUS_KEYS[keyof typeof CATTY_COMPACTION_STATUS_KEYS];

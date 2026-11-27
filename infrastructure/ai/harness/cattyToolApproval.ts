@@ -4,7 +4,7 @@ import { requestApproval as defaultRequestApproval } from '../shared/approvalGat
 import { resolveCapabilityId } from './permissionGrants';
 import cattyToolSpecs from './generated/cattyToolSpecs.json';
 
-type CattyToolPolicySpec = {
+type AgentToolPolicySpec = {
   toolName: string;
   capabilityId: string;
   policy: {
@@ -14,8 +14,8 @@ type CattyToolPolicySpec = {
   };
 };
 
-const policyByToolName = new Map<string, CattyToolPolicySpec>(
-  (cattyToolSpecs as CattyToolPolicySpec[]).map((spec) => [spec.toolName, spec]),
+const policyByToolName = new Map<string, AgentToolPolicySpec>(
+  (cattyToolSpecs as AgentToolPolicySpec[]).map((spec) => [spec.toolName, spec]),
 );
 
 function needsUserApproval(
@@ -32,7 +32,7 @@ export function buildCattyToolApproval(input: {
   permissionMode: AIPermissionMode;
   chatSessionId?: string;
   requestApproval?: typeof defaultRequestApproval;
-}): ToolApprovalConfiguration<Record<string, never>, import('./cattyRuntimeContext').CattyRuntimeContext> {
+}): ToolApprovalConfiguration<Record<string, never>, import('./runtimeContext').AgentRuntimeContext> {
   const { permissionMode, chatSessionId, requestApproval = defaultRequestApproval } = input;
 
   return async ({ toolCall }) => {

@@ -2,16 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ToolOutputStore } from '../toolOutputStore';
 import {
-  buildCattySdkMessages,
+  buildAgentSdkMessages,
   createContinuationContext,
-} from './cattyMessageBuilder';
+} from './messageBuilder';
 import type { ChatMessage } from '../../types';
-import { prepareCattyMessagesForStream } from '../cattyRuntime';
+import { prepareAgentMessagesForStream } from '../messageRuntime';
 import { mergeAiSessionLists } from '../../../../domain/syncMerge';
 import type { AISession } from '../../types';
 
 function buildHistory(messages: ChatMessage[]) {
-  return buildCattySdkMessages({
+  return buildAgentSdkMessages({
     allMessages: messages,
     includeCurrentUserMessage: false,
     trimmed: '',
@@ -31,7 +31,7 @@ test('merged turns inside a summarized prefix are replayed instead of skipped', 
   };
   const incoming = { ...compacted, updatedAt: 2, messages: [message('first', 1), message('remote-added', 2)] };
   const [merged] = mergeAiSessionLists([compacted], [incoming]);
-  const replay = buildCattySdkMessages({
+  const replay = buildAgentSdkMessages({
     allMessages: merged.messages, contextCompaction: merged.contextCompaction,
     includeCurrentUserMessage: false, trimmed: '',
     continuationContext: createContinuationContext('provider-1', 'openai', 'model-1', true),
@@ -142,7 +142,7 @@ test('an unreplayable reasoning item discards the whole tool-call exchange from 
   assert.equal(sdkMessages[0].content, 'Running it.');
   assert.equal(sdkMessages[1].content, 'All done.');
 
-  const chatMessages = buildCattySdkMessages({
+  const chatMessages = buildAgentSdkMessages({
     allMessages: messages,
     includeCurrentUserMessage: false,
     trimmed: '',
@@ -181,7 +181,7 @@ test('a Responses model switch discards a reasoning-backed tool exchange from th
       toolResults: [{ toolCallId: 'call-1', content: 'output' }],
     },
   ];
-  const buildForModel = (usesOpenAIResponses: boolean) => buildCattySdkMessages({
+  const buildForModel = (usesOpenAIResponses: boolean) => buildAgentSdkMessages({
     allMessages: messages,
     includeCurrentUserMessage: false,
     trimmed: '',
@@ -231,7 +231,7 @@ test('a Responses provider switch keeps a non-OpenAI reasoning tool exchange', (
     },
   ];
 
-  const sdkMessages = buildCattySdkMessages({
+  const sdkMessages = buildAgentSdkMessages({
     allMessages: messages,
     includeCurrentUserMessage: false,
     trimmed: '',
@@ -276,7 +276,7 @@ test('metadata-free Responses reasoning discards its paired tool exchange', () =
   const responsesMessages = buildHistory(messages);
   assert.deepEqual(responsesMessages, [{ role: 'assistant', content: 'Running it.' }]);
 
-  const responsesAfterModelSwitch = buildCattySdkMessages({
+  const responsesAfterModelSwitch = buildAgentSdkMessages({
     allMessages: messages,
     includeCurrentUserMessage: false,
     trimmed: '',
@@ -290,7 +290,7 @@ test('metadata-free Responses reasoning discards its paired tool exchange', () =
     [{ role: 'assistant', content: 'Running it.' }],
   );
 
-  const chatMessages = buildCattySdkMessages({
+  const chatMessages = buildAgentSdkMessages({
     allMessages: messages,
     includeCurrentUserMessage: false,
     trimmed: '',
@@ -327,7 +327,7 @@ test('same-provider Chat to Responses switches keep the generic tool exchange', 
   ];
 
   for (const modelId of ['model-1', 'model-2']) {
-    const responsesMessages = buildCattySdkMessages({
+    const responsesMessages = buildAgentSdkMessages({
       allMessages: messages,
       includeCurrentUserMessage: false,
       trimmed: '',
@@ -349,7 +349,7 @@ test('same-provider Chat to Responses switches keep the generic tool exchange', 
 });
 
 test('a durable summary survives when storage trimming shifts its boundary to zero', () => {
-  const sdkMessages = buildCattySdkMessages({
+  const sdkMessages = buildAgentSdkMessages({
     allMessages: [{
       id: 'recent-user',
       role: 'user',
@@ -446,7 +446,7 @@ test('final Responses preparation preserves encrypted reasoning for a tool excha
   ];
 
   const built = buildHistory(messages);
-  const prepared = prepareCattyMessagesForStream(built, { preserveReasoning: true });
+  const prepared = prepareAgentMessagesForStream(built, { preserveReasoning: true });
   const assistantContent = prepared[0].content;
   assert.ok(Array.isArray(assistantContent));
   const reasoning = assistantContent.find(part => part.type === 'reasoning');
@@ -455,7 +455,7 @@ test('final Responses preparation preserves encrypted reasoning for a tool excha
     reasoningEncryptedContent: 'enc-abc',
   });
 
-  const defaultPrepared = prepareCattyMessagesForStream(built);
+  const defaultPrepared = prepareAgentMessagesForStream(built);
   const defaultAssistantContent = defaultPrepared[0].content;
   assert.ok(Array.isArray(defaultAssistantContent));
   assert.equal(defaultAssistantContent.some(part => part.type === 'reasoning'), false);
@@ -639,7 +639,7 @@ test('Anthropic-format signed thinking survives build and stream preparation', (
     },
   ];
 
-  const built = buildCattySdkMessages({
+  const built = buildAgentSdkMessages({
     allMessages: messages,
     includeCurrentUserMessage: false,
     trimmed: '',
@@ -648,7 +648,7 @@ test('Anthropic-format signed thinking survives build and stream preparation', (
     toolOutputStore: new ToolOutputStore(),
     fieldsByMessage: new Map(),
   });
-  const prepared = prepareCattyMessagesForStream(built, { preserveReasoning: true });
+  const prepared = prepareAgentMessagesForStream(built, { preserveReasoning: true });
 
   const toolExchangeContent = prepared[0].content;
   assert.ok(Array.isArray(toolExchangeContent));
@@ -710,7 +710,7 @@ test('durable summary skips Anthropic signed thinking on the retained tail (#407
     },
   ];
 
-  const built = buildCattySdkMessages({
+  const built = buildAgentSdkMessages({
     allMessages: messages,
     contextCompaction: {
       summary: 'Earlier work finished.',
@@ -787,7 +787,7 @@ test('durable summary keeps Anthropic signed thinking for DeepSeek (#4074 P2)', 
     },
   ];
 
-  const built = buildCattySdkMessages({
+  const built = buildAgentSdkMessages({
     allMessages: messages,
     contextCompaction: {
       summary: 'Earlier work finished.',
@@ -820,7 +820,7 @@ test('durable summary keeps Anthropic signed thinking for DeepSeek (#4074 P2)', 
 });
 
 
-test('prepareCattyMessagesForStream does not return [] when prune empties reasoning-only history (#4102)', () => {
+test('prepareAgentMessagesForStream does not return [] when prune empties reasoning-only history (#4102)', () => {
   const reasoningOnly = [
     {
       role: 'assistant' as const,
@@ -831,7 +831,7 @@ test('prepareCattyMessagesForStream does not return [] when prune empties reason
       content: [{ type: 'reasoning' as const, text: 'then run it' }],
     },
   ];
-  const prepared = prepareCattyMessagesForStream(reasoningOnly);
+  const prepared = prepareAgentMessagesForStream(reasoningOnly);
   assert.ok(prepared.length > 0, 'must not hand AI SDK an empty messages array');
   assert.equal(prepared.length, reasoningOnly.length);
   assert.equal(
@@ -841,7 +841,7 @@ test('prepareCattyMessagesForStream does not return [] when prune empties reason
   );
 });
 
-test('prepareCattyMessagesForStream still strips reasoning when other content remains (#4102)', () => {
+test('prepareAgentMessagesForStream still strips reasoning when other content remains (#4102)', () => {
   const mixed = [
     { role: 'user' as const, content: 'ping www.baidu.com -c 4' },
     {
@@ -858,7 +858,7 @@ test('prepareCattyMessagesForStream still strips reasoning when other content re
       ],
     },
   ];
-  const prepared = prepareCattyMessagesForStream(mixed);
+  const prepared = prepareAgentMessagesForStream(mixed);
   assert.equal(prepared.length, 2);
   assert.equal(prepared[0].role, 'user');
   const assistantContent = prepared[1].content;
@@ -868,6 +868,6 @@ test('prepareCattyMessagesForStream still strips reasoning when other content re
   assert.equal(assistantContent.some((part) => part.type === 'tool-call'), true);
 });
 
-test('prepareCattyMessagesForStream leaves a true empty input empty', () => {
-  assert.deepEqual(prepareCattyMessagesForStream([]), []);
+test('prepareAgentMessagesForStream leaves a true empty input empty', () => {
+  assert.deepEqual(prepareAgentMessagesForStream([]), []);
 });

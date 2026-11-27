@@ -19,7 +19,7 @@ import { createSubagentEventBus } from './subagentEventBus';
 import type { SubagentEvent } from './types';
 import type { PolicyOpsToolSpec, PolicyOpsToolsBundle } from '../turnDrivers/policyOps/opsTools';
 import { createEquippedToolsController } from '../turnDrivers/policyOps/opsTools/toolGroups';
-import type { CattyToolContext } from '../cattyRuntimeContext';
+import type { AgentToolContext } from '../runtimeContext';
 import { EMPTY_EXTERNAL_TOOL_SNAPSHOT } from '../externalTools/types';
 
 // --- helpers ---------------------------------------------------------------
@@ -63,7 +63,7 @@ function makeBundle(
 ): PolicyOpsToolsBundle {
   return {
     tools: tools as unknown as PolicyOpsToolsBundle['tools'],
-    toolsContext: {} as Record<string, CattyToolContext>,
+    toolsContext: {} as Record<string, AgentToolContext>,
     specs,
     specByToolName: new Map(specs.map(spec => [spec.toolName, spec])),
     declarations: [],

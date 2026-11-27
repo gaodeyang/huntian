@@ -2,19 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  createCattyAnthropicSignatureRetryError,
-  createCattyRequestTooLargeRetryError,
+  createAgentAnthropicSignatureRetryError,
+  createAgentRequestTooLargeRetryError,
   hadToolProgressBeforeRequestTooLarge,
-} from "./cattyRequestTooLargeRetry.ts";
+} from "./requestTooLargeRetry.ts";
 import { isInvalidAnthropicThinkingSignatureError } from "./errorClassifier.ts";
 
-test("createCattyRequestTooLargeRetryError marks 413 retry errors after tool progress", () => {
+test("createAgentRequestTooLargeRetryError marks 413 retry errors after tool progress", () => {
   const source = Object.assign(new Error("HTTP 413 Request Entity Too Large"), {
     status: 413,
     responseBody: "<html>too large</html>",
   });
 
-  const retryError = createCattyRequestTooLargeRetryError(source, true);
+  const retryError = createAgentRequestTooLargeRetryError(source, true);
 
   assert.equal(retryError.statusCode, 413);
   assert.equal(retryError.status, 413);
@@ -24,13 +24,13 @@ test("createCattyRequestTooLargeRetryError marks 413 retry errors after tool pro
 });
 
 test("hadToolProgressBeforeRequestTooLarge is false when no tool progress was recorded", () => {
-  const retryError = createCattyRequestTooLargeRetryError("HTTP 413", false);
+  const retryError = createAgentRequestTooLargeRetryError("HTTP 413", false);
 
   assert.equal(hadToolProgressBeforeRequestTooLarge(retryError), false);
   assert.equal(hadToolProgressBeforeRequestTooLarge(new Error("HTTP 413")), false);
 });
 
-test("createCattyAnthropicSignatureRetryError preserves classifier fields and tool progress", () => {
+test("createAgentAnthropicSignatureRetryError preserves classifier fields and tool progress", () => {
   const source = Object.assign(
     new Error("Invalid signature in thinking block. The block is bound to a different conversation."),
     {
@@ -43,7 +43,7 @@ test("createCattyAnthropicSignatureRetryError preserves classifier fields and to
     },
   );
 
-  const retryError = createCattyAnthropicSignatureRetryError(source, true);
+  const retryError = createAgentAnthropicSignatureRetryError(source, true);
 
   assert.equal(retryError.statusCode, 400);
   assert.equal(retryError.responseBody, source.responseBody);
@@ -52,8 +52,8 @@ test("createCattyAnthropicSignatureRetryError preserves classifier fields and to
   assert.equal(isInvalidAnthropicThinkingSignatureError(retryError), true);
 });
 
-test("createCattyAnthropicSignatureRetryError defaults status 400 and no progress", () => {
-  const retryError = createCattyAnthropicSignatureRetryError(
+test("createAgentAnthropicSignatureRetryError defaults status 400 and no progress", () => {
+  const retryError = createAgentAnthropicSignatureRetryError(
     "Invalid signature in thinking block. The block is bound to a different conversation.",
     false,
   );
@@ -63,14 +63,14 @@ test("createCattyAnthropicSignatureRetryError defaults status 400 and no progres
   assert.equal(isInvalidAnthropicThinkingSignatureError(retryError), true);
 });
 
-test("createCattyAnthropicSignatureRetryError preserves plain-object SSE signature message", () => {
+test("createAgentAnthropicSignatureRetryError preserves plain-object SSE signature message", () => {
   const source = {
     type: "invalid_request_error",
     message: "Invalid signature in thinking block",
     status: 400,
   };
 
-  const retryError = createCattyAnthropicSignatureRetryError(source, false);
+  const retryError = createAgentAnthropicSignatureRetryError(source, false);
 
   assert.equal(retryError.message, "Invalid signature in thinking block");
   assert.notEqual(retryError.message, "[object Object]");
@@ -80,14 +80,14 @@ test("createCattyAnthropicSignatureRetryError preserves plain-object SSE signatu
   assert.equal(isInvalidAnthropicThinkingSignatureError(retryError), true);
 });
 
-test("createCattyAnthropicSignatureRetryError preserves plain-object message with statusCode", () => {
+test("createAgentAnthropicSignatureRetryError preserves plain-object message with statusCode", () => {
   const source = {
     type: "invalid_request_error",
     message: "Invalid signature in thinking block. The block is bound to a different conversation.",
     statusCode: 400,
   };
 
-  const retryError = createCattyAnthropicSignatureRetryError(source, true);
+  const retryError = createAgentAnthropicSignatureRetryError(source, true);
 
   assert.equal(
     retryError.message,

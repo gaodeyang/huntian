@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ConfiguredPluginAgentBackends, getConfiguredCattyAgentModel, prepareConfiguredCattyAgentModel } from './configuredBackends';
+import { ConfiguredPluginAgentBackends, getConfiguredAgentModel, prepareConfiguredAgentModel } from './configuredBackends';
 import * as keys from '../../config/storageKeys';
 
 const config = { id: 'synthetic', name: 'Synthetic', providerId: 'custom' as const, enabled: true, defaultModel: 'fixture', apiKey: 'FIXTURE_ONLY_MARKER' };
@@ -19,9 +19,9 @@ test('Catty backend follows existing Agent overrides and syncs host configuratio
   t.after(() => { for (const [key, descriptor] of [['localStorage', old], ['window', windowOld]] as const) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key);
   } });
-  const selected = getConfiguredCattyAgentModel()!; assert.equal(selected.config.id, 'override'); assert.equal(selected.config.defaultModel, 'agent-specific');
-  await prepareConfiguredCattyAgentModel(selected.revision); assert.equal(syncs, 1);
-  values.set(keys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ catty: 'changed' })); await assert.rejects(prepareConfiguredCattyAgentModel(selected.revision));
+  const selected = getConfiguredAgentModel()!; assert.equal(selected.config.id, 'override'); assert.equal(selected.config.defaultModel, 'agent-specific');
+  await prepareConfiguredAgentModel(selected.revision); assert.equal(syncs, 1);
+  values.set(keys.STORAGE_KEY_AI_AGENT_MODEL_MAP, JSON.stringify({ catty: 'changed' })); await assert.rejects(prepareConfiguredAgentModel(selected.revision));
   assert.equal(syncs, 1);
 });
 

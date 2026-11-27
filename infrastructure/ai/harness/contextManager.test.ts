@@ -4,7 +4,7 @@ import type { ModelMessage } from 'ai';
 import { prepareTurnContext, prepareStepContext } from './contextManager.ts';
 import { TraceStore } from './traceStore.ts';
 import { ToolOutputStore } from './toolOutputStore.ts';
-import { createInitialCattyRuntimeContext } from './cattyRuntimeContext.ts';
+import { createInitialAgentRuntimeContext } from './runtimeContext.ts';
 
 test('normal turn and step preparation preserve exact user literals alongside noisy tool output', async () => {
   const literal = "printf '%s\\n' 'CANONICAL_GUI_" + 'x'.repeat(1200) + "_END'";
@@ -170,7 +170,7 @@ test('prepareStepContext preserves prior notices and appends only newly availabl
     capabilityId: 'sftp.read',
     content: 'large payload',
   });
-  const runtimeContext = createInitialCattyRuntimeContext({
+  const runtimeContext = createInitialAgentRuntimeContext({
     chatSessionId: 'chat-4',
     turnId: 'turn-1',
     permissionMode: 'confirm',
@@ -228,7 +228,7 @@ test('prepareStepContext emits step compaction trace when over budget', async ()
     reservedTokens: 500,
     maxOutputTokens: 512,
     providerId: 'anthropic',
-    runtimeContext: createInitialCattyRuntimeContext({
+    runtimeContext: createInitialAgentRuntimeContext({
       chatSessionId: 'chat-5',
       turnId: 'turn-2',
       permissionMode: 'confirm',
@@ -265,7 +265,7 @@ test('prepareStepContext retains handle notice after step budget guard', async (
     reservedTokens: 500,
     maxOutputTokens: 512,
     toolOutputStore: store,
-    runtimeContext: createInitialCattyRuntimeContext({
+    runtimeContext: createInitialAgentRuntimeContext({
       chatSessionId: 'chat-handle',
       turnId: 'turn-handle',
       permissionMode: 'confirm',
@@ -315,7 +315,7 @@ test('prepareStepContext never leaves orphan results from a parallel tool batch'
     contextWindow: 8_000,
     reservedTokens: 500,
     maxOutputTokens: 512,
-    runtimeContext: createInitialCattyRuntimeContext({
+    runtimeContext: createInitialAgentRuntimeContext({
       chatSessionId: 'chat-parallel',
       turnId: 'turn-parallel',
       permissionMode: 'confirm',

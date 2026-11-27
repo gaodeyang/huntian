@@ -3,20 +3,20 @@ import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { classifyError, isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../errorClassifier';
 import { isSdkStreamStateError } from '../../shared/streamStateErrors';
 import {
-  createCattyAnthropicSignatureRetryError,
-  createCattyRequestTooLargeRetryError,
+  createAgentAnthropicSignatureRetryError,
+  createAgentRequestTooLargeRetryError,
   hadToolProgressBeforeRequestTooLarge,
-} from '../../cattyRequestTooLargeRetry';
+} from '../../requestTooLargeRetry';
 import { mapCattyStreamChunkToAgentEvents } from '../agentEventAdapter';
 import type { AgentEvent } from '../types';
 import { resolveProviderStyle, type ProviderAdvancedParams } from '../../types';
-import type { CattyReasoningProviderOptions } from '../../cattyReasoning';
+import type { AgentReasoningProviderOptions } from '../../reasoning';
 import { resolveProviderEndpoint } from '../../sdk/providers';
-import type { CattyToolsBundle } from '../capabilityTools';
+import type { AgentToolsBundle } from '../capabilityTools';
 import { buildCattyToolApproval } from '../cattyToolApproval';
-import type { CattyRuntimeContext } from '../cattyRuntimeContext';
-import { buildCattyStreamTimeouts } from '../streamTimeouts';
-import { createCattyPromptCache } from '../cattyPromptCache';
+import type { AgentRuntimeContext } from '../runtimeContext';
+import { buildAgentStreamTimeouts } from '../streamTimeouts';
+import { createAgentPromptCache } from '../promptCache';
 import {
   extractProviderContinuationFromRawChunk,
   mergeProviderContinuation,
@@ -29,7 +29,7 @@ import {
   generateId,
   isToolResultError,
   resolveStreamChunkToolCallId,
-  type CattyProviderContinuationContext,
+  type AgentProviderContinuationContext,
   type ErrorChunk,
   type RawChunk,
   type ReasoningChunk,
@@ -43,7 +43,7 @@ import {
 } from '../../aiChatStreamingSupport';
 import type { ChatMessage, ProviderConfig } from '../../types';
 
-export type CattyModel = LanguageModelV4;
+export type AgentModel = LanguageModelV4;
 
 export interface CattyStreamUiSink {
   addMessageToSession: (sessionId: string, message: ChatMessage) => void;
@@ -52,27 +52,27 @@ export interface CattyStreamUiSink {
 
 export interface ProcessCattyStreamInput {
   streamSessionId: string;
-  model: CattyModel;
+  model: AgentModel;
   providerConfig?: ProviderConfig;
   systemPrompt: string;
-  toolsBundle: CattyToolsBundle;
+  toolsBundle: AgentToolsBundle;
   sdkMessages: ModelMessage[];
   signal: AbortSignal;
   currentAssistantMsgId: string;
   maxIterations: number;
   advancedParams?: ProviderAdvancedParams;
-  reasoningProviderOptions?: CattyReasoningProviderOptions;
-  continuationContext?: CattyProviderContinuationContext;
+  reasoningProviderOptions?: AgentReasoningProviderOptions;
+  continuationContext?: AgentProviderContinuationContext;
   turnId?: string;
   commandTimeoutMs?: number;
   responseIdleTimeoutMs?: number;
-  runtimeContext: CattyRuntimeContext;
+  runtimeContext: AgentRuntimeContext;
   onAgentEvent?: (event: AgentEvent) => void;
   prepareStep?: (args: {
     stepNumber: number;
     messages: ModelMessage[];
-    runtimeContext: CattyRuntimeContext;
-  }) => Promise<{ messages: ModelMessage[]; runtimeContext?: CattyRuntimeContext } | undefined>;
+    runtimeContext: AgentRuntimeContext;
+  }) => Promise<{ messages: ModelMessage[]; runtimeContext?: AgentRuntimeContext } | undefined>;
   ui: CattyStreamUiSink;
 }
 
@@ -139,7 +139,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
   const endpoint = input.providerConfig
     ? resolveProviderEndpoint(input.providerConfig, resolveProviderStyle(input.providerConfig), undefined)
     : undefined;
-  const promptCache = createCattyPromptCache(systemPrompt, model.provider, endpoint);
+  const promptCache = createAgentPromptCache(systemPrompt, model.provider, endpoint);
 
   const result = streamText({
     model,
@@ -155,7 +155,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
     stopWhen: isStepCount(maxIterations),
     abortSignal: signal,
     include: { rawChunks: true },
-    timeout: buildCattyStreamTimeouts({
+    timeout: buildAgentStreamTimeouts({
       permissionMode: runtimeContext.permissionMode,
       commandTimeoutMs,
       responseIdleTimeoutMs,
@@ -226,7 +226,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
         const prepared = await prepareStep?.({
           stepNumber,
           messages,
-          runtimeContext: stepRuntimeContext as CattyRuntimeContext,
+          runtimeContext: stepRuntimeContext as AgentRuntimeContext,
         });
         if (prepared?.runtimeContext) {
           runtimeContext = prepared.runtimeContext;
@@ -369,10 +369,10 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
         readResult = await reader.read();
       } catch (readErr) {
         if (isRequestTooLargeError(readErr)) {
-          throw createCattyRequestTooLargeRetryError(readErr, hadToolProgress);
+          throw createAgentRequestTooLargeRetryError(readErr, hadToolProgress);
         }
         if (isInvalidAnthropicThinkingSignatureError(readErr)) {
-          throw createCattyAnthropicSignatureRetryError(readErr, hadToolProgress);
+          throw createAgentAnthropicSignatureRetryError(readErr, hadToolProgress);
         }
         throw readErr;
       }
@@ -536,7 +536,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
           if (isRequestTooLargeError(typedChunk.error)) {
             cancelPendingFlush();
             flushText();
-            throw createCattyRequestTooLargeRetryError(
+            throw createAgentRequestTooLargeRetryError(
               typedChunk.error,
               hadToolProgress,
             );
@@ -546,7 +546,7 @@ export async function processCattyStream(input: ProcessCattyStreamInput): Promis
             // as a terminal error message the way other stream errors are.
             cancelPendingFlush();
             flushText();
-            throw createCattyAnthropicSignatureRetryError(
+            throw createAgentAnthropicSignatureRetryError(
               typedChunk.error,
               hadToolProgress,
             );

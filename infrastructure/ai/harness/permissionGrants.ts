@@ -37,7 +37,7 @@ function ruleMatchesCapability(rule: PermissionGrantRule, ctx: PermissionGrantMa
     && ruleMatchesTarget(rule, ctx);
 }
 
-type CattyToolSpecRef = {
+type AgentToolSpecRef = {
   capabilityId: string;
   toolName: string;
   rpcMethod: string | null;
@@ -50,7 +50,7 @@ type CattyToolSpecRef = {
 const TOOL_NAME_TO_CAPABILITY = new Map<string, string>();
 const RPC_METHOD_TO_CAPABILITY = new Map<string, string>();
 
-for (const spec of cattyToolSpecs as CattyToolSpecRef[]) {
+for (const spec of cattyToolSpecs as AgentToolSpecRef[]) {
   TOOL_NAME_TO_CAPABILITY.set(spec.toolName, spec.capabilityId);
   if (spec.rpcMethod) {
     RPC_METHOD_TO_CAPABILITY.set(spec.rpcMethod, spec.capabilityId);
@@ -224,7 +224,7 @@ const COMMAND_GRANT_CAPABILITIES = new Set([
 
 const GRANTABLE_CAPABILITY_IDS: readonly string[] = Object.freeze(
   [...new Set(
-    (cattyToolSpecs as CattyToolSpecRef[])
+    (cattyToolSpecs as AgentToolSpecRef[])
       .filter((spec) => spec.policy?.write && !spec.policy?.bypassesApproval)
       .map((spec) => spec.capabilityId),
   )].sort(),

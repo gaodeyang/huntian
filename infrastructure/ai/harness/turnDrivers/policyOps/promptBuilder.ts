@@ -11,7 +11,7 @@ export interface HuntianSystemPromptContext {
   equippedGroups?: Array<{ id: string; label: string; capabilityCount: number }>;
 }
 
-/** Boundary the prompt-cache splitter looks for; keep in sync with createCattyPromptCache. */
+/** Boundary the prompt-cache splitter looks for; keep in sync with createAgentPromptCache. */
 const SCOPE_BOUNDARY = '\n\n## Current Scope';
 
 export function buildHuntianSystemPrompt(context: HuntianSystemPromptContext): string {

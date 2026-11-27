@@ -15,34 +15,34 @@ import {
 } from '../../../types';
 import {
   applyResponsesApiStatelessStoreOption,
-  buildCattyReasoningProviderOptions,
+  buildAgentReasoningProviderOptions,
   estimateReasoningOutputReserve,
-  resolveEffectiveCattyReasoningEffort,
-} from '../../../cattyReasoning';
+  resolveEffectiveAgentReasoningEffort,
+} from '../../../reasoning';
 import { createModelFromConfig, resolveProviderEndpoint } from '../../../sdk/providers';
 import type { ExecutorContext } from '../../../agentBridge';
 import type { SharedV4ProviderOptions } from '@ai-sdk/provider';
-import { createInitialCattyRuntimeContext } from '../../cattyRuntimeContext';
+import { createInitialAgentRuntimeContext } from '../../runtimeContext';
 import { prepareStepContext, extractLatestUserGoal } from '../../contextManager';
 import {
-  compactCattyMessages,
-  prepareCattyMessagesForStream,
-} from '../../cattyRuntime';
+  compactAgentMessages,
+  prepareAgentMessagesForStream,
+} from '../../messageRuntime';
 import { computeTotalInputTokens, DEFAULT_MAX_OUTPUT_TOKENS } from '../../contextBudget';
 import { clearChatSessionCancelled } from '../../agentStop';
 import { isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../../errorClassifier';
-import { hadToolProgressBeforeRequestTooLarge } from '../../../cattyRequestTooLargeRetry';
+import { hadToolProgressBeforeRequestTooLarge } from '../../../requestTooLargeRetry';
 import {
   providerAllowsAnthropicSignedThinkingRemoval,
   stripAnthropicSignedReasoningParts,
 } from '../../anthropicThinkingBinding';
 import { getHuntianBridge, generateId, resolveUserSkillsContext } from '../../../aiChatStreamingSupport';
 import {
-  buildCattySdkMessages,
+  buildAgentSdkMessages,
   collectOpenAIChatAssistantFieldsForMessages,
   collectPreservedTerminalWriteFingerprints,
   createContinuationContext,
-} from '../cattyMessageBuilder';
+} from '../messageBuilder';
 import { fitLargeUserInputForModel } from '../../largeUserInput';
 import { buildPromptContextSnapshot } from '../../promptContextSnapshot';
 import {
@@ -51,7 +51,7 @@ import {
   redactOpenAIChatAssistantFields,
   type ModelPrivacyBridge,
 } from '../../modelPrivacy';
-import { createCattyPromptCache } from '../../cattyPromptCache';
+import { createAgentPromptCache } from '../../promptCache';
 import { getBackendDescriptor } from '../../backendRegistry';
 import { MiddlewareChain } from '../../middleware/chain';
 import { createPermissionMiddleware } from '../../middleware/permissionMiddleware';
@@ -547,7 +547,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       allMessages: import('../../../types').ChatMessage[],
       includeCurrentUserMessage: boolean,
       sessionContextCompaction = currentSession?.contextCompaction,
-    ) => buildCattySdkMessages({
+    ) => buildAgentSdkMessages({
       allMessages,
       contextCompaction: sessionContextCompaction,
       includeCurrentUserMessage,
@@ -645,9 +645,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     const maxOutputTokens = context.activeProvider.advancedParams?.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     const reasoningProviderOptions = applyResponsesApiStatelessStoreOption(
       context.activeProvider,
-      buildCattyReasoningProviderOptions(
+      buildAgentReasoningProviderOptions(
         context.activeProvider,
-        resolveEffectiveCattyReasoningEffort(
+        resolveEffectiveAgentReasoningEffort(
           context.reasoningEffort,
           context.activeProvider?.advancedParams?.reasoningEffort,
         ),
@@ -670,7 +670,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     }, providerId);
 
     const prepareMessagesForStream = (messages: ModelMessage[]): ModelMessage[] => {
-      const pruned = prepareCattyMessagesForStream(messages, {
+      const pruned = prepareAgentMessagesForStream(messages, {
         preserveReasoning: preserveReasoningForStream,
       });
       continuationContext.openAIChatAssistantFields = collectOpenAIChatAssistantFieldsForMessages(
@@ -690,7 +690,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     ) => {
       const pendingHandles = ctx.toolOutputStore.listPendingHandles(sessionId);
       const sessionStateText = ctx.sessionStateStore.toReinjectionText(sessionId);
-      return compactCattyMessages({
+      return compactAgentMessages({
         messages,
         sessionId,
         chatSessionId: sessionId,
@@ -802,7 +802,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     reissueParkedQuestions(sessionId, userNotices);
     emitContextSnapshot(messagesForStream);
 
-    const runtimeContext = createInitialCattyRuntimeContext({
+    const runtimeContext = createInitialAgentRuntimeContext({
       agentKind: context.agentKind,
       chatSessionId: sessionId,
       turnId: ctx.turnId,
@@ -820,7 +820,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       resolveProviderStyle(context.activeProvider),
       undefined,
     );
-    const promptCache = createCattyPromptCache(systemPrompt, model.provider, endpoint);
+    const promptCache = createAgentPromptCache(systemPrompt, model.provider, endpoint);
 
     const advancedParams = context.activeProvider?.advancedParams;
     const runLoop = (streamMessages: ModelMessage[], streamAssistantMsgId: string) => runPolicyOpsLoop({

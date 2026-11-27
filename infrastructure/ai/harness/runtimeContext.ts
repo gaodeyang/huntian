@@ -8,7 +8,7 @@ import type { CompactionTrace } from './types';
 import type { AgentKind } from '../agentKinds';
 import type { PromptContextSnapshot } from './promptContextSnapshot';
 
-export const cattyRuntimeContextSchema = z.object({
+export const agentRuntimeContextSchema = z.object({
   chatSessionId: z.string(),
   turnId: z.string(),
   agentKind: z.enum(['sidebar', 'global']),
@@ -24,9 +24,9 @@ export const cattyRuntimeContextSchema = z.object({
   promptContext: z.custom<PromptContextSnapshot>().optional(),
 });
 
-export type CattyRuntimeContext = z.infer<typeof cattyRuntimeContextSchema>;
+export type AgentRuntimeContext = z.infer<typeof agentRuntimeContextSchema>;
 
-export const cattyToolContextSchema = z.object({
+export const agentToolContextSchema = z.object({
   bridge: z.custom<HuntianBridge>(),
   chatSessionId: z.string().optional(),
   permissionMode: z.enum(['observer', 'confirm', 'auto']),
@@ -37,9 +37,9 @@ export const cattyToolContextSchema = z.object({
   toolResultDedup: z.custom<ToolResultDedup>().optional(),
 });
 
-export type CattyToolContext = z.infer<typeof cattyToolContextSchema>;
+export type AgentToolContext = z.infer<typeof agentToolContextSchema>;
 
-export function createInitialCattyRuntimeContext(input: {
+export function createInitialAgentRuntimeContext(input: {
   chatSessionId: string;
   turnId: string;
   agentKind?: AgentKind;
@@ -51,7 +51,7 @@ export function createInitialCattyRuntimeContext(input: {
   delegated?: boolean;
   scopeLabel?: string;
   promptContext?: PromptContextSnapshot;
-}): CattyRuntimeContext {
+}): AgentRuntimeContext {
   return {
     chatSessionId: input.chatSessionId,
     turnId: input.turnId,
@@ -67,7 +67,7 @@ export function createInitialCattyRuntimeContext(input: {
   };
 }
 
-export function toolDepsFromContext(context: CattyToolContext): import('../shared/toolExecutors').ToolDeps {
+export function toolDepsFromContext(context: AgentToolContext): import('../shared/toolExecutors').ToolDeps {
   return {
     bridge: context.bridge,
     context: context.getExecutorContext,

@@ -4,9 +4,9 @@ import type { WebSearchConfig, AIPermissionMode } from '../../../types';
 import type { ExecutorContext, HuntianBridge } from '../../../agentBridge';
 import type { AgentKind } from '../../../agentKinds';
 import {
-  createCattyToolsFromCatalog,
-  type CattyToolSpec,
-  type CattyToolsBundle,
+  createAgentToolsFromCatalog,
+  type AgentToolSpec,
+  type AgentToolsBundle,
   type FieldShape,
 } from '../../capabilityTools';
 import type { ToolOutputStore } from '../../toolOutputStore';
@@ -72,9 +72,9 @@ import {
   type ExternalToolSnapshot,
 } from '../../externalTools/types';
 
-export type PolicyOpsToolSpec = CattyToolSpec;
+export type PolicyOpsToolSpec = AgentToolSpec;
 
-export interface PolicyOpsToolsBundle extends CattyToolsBundle {
+export interface PolicyOpsToolsBundle extends AgentToolsBundle {
   specs: PolicyOpsToolSpec[];
   specByToolName: Map<string, PolicyOpsToolSpec>;
   /** Provider-layer tool declarations for LanguageModelV4CallOptions.tools. */
@@ -88,7 +88,7 @@ export interface PolicyOpsToolsBundle extends CattyToolsBundle {
    */
   buildDeclarations(): LanguageModelV4FunctionTool[];
   /** The callable tool map for the CURRENT equipped set. */
-  buildTools(): Record<string, CattyToolsBundle['tools'][string]>;
+  buildTools(): Record<string, AgentToolsBundle['tools'][string]>;
   /** The tool exists (catalog capability or harness meta tool). */
   isKnownTool(toolName: string): boolean;
   /** The tool is callable right now. */
@@ -117,7 +117,7 @@ export interface PolicyOpsToolsBundle extends CattyToolsBundle {
 
 export interface HarnessToolRegistration {
   name: string;
-  tool: CattyToolsBundle['tools'][string];
+  tool: AgentToolsBundle['tools'][string];
   declaration: LanguageModelV4FunctionTool;
 }
 
@@ -196,7 +196,7 @@ export interface CreatePolicyOpsToolsInput {
 }
 
 export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): PolicyOpsToolsBundle {
-  const bundle = createCattyToolsFromCatalog(
+  const bundle = createAgentToolsFromCatalog(
     input.bridge,
     input.getExecutorContext,
     input.commandBlocklist,
@@ -260,7 +260,7 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   const memoryRecall = memoryDeps ? createMemoryRecallTool(memoryDeps) : undefined;
   const skillPropose = memoryDeps ? createSkillProposeTool(memoryDeps) : undefined;
 
-  const metaTools: Record<string, CattyToolsBundle['tools'][string]> = {
+  const metaTools: Record<string, AgentToolsBundle['tools'][string]> = {
     [ASK_USER_TOOL_NAME]: askUser,
     [RESET_EQUIPPED_TOOLS_NAME]: resetEquipped,
     [LIST_EQUIPPED_TOOLS_NAME]: listEquipped,
@@ -283,7 +283,7 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   // The external tool entries are built once and reused: they are pure
   // wrappers around a binding, and rebuilding them per step would hand the
   // model a different object identity for the same tool every step.
-  const externalEntries = new Map<string, CattyToolsBundle['tools'][string]>();
+  const externalEntries = new Map<string, AgentToolsBundle['tools'][string]>();
 
   /**
    * The current external pool. The external groups are synced into the
@@ -298,7 +298,7 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
 
   const externalEntryFor = (
     binding: ExternalToolBinding,
-  ): CattyToolsBundle['tools'][string] => {
+  ): AgentToolsBundle['tools'][string] => {
     const existing = externalEntries.get(binding.name);
     if (existing) return existing;
     const entry = createExternalToolEntry(binding);
@@ -306,9 +306,9 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     return entry;
   };
 
-  const buildTools = (): Record<string, CattyToolsBundle['tools'][string]> => {
+  const buildTools = (): Record<string, AgentToolsBundle['tools'][string]> => {
     const current = equipped.get();
-    const active: Record<string, CattyToolsBundle['tools'][string]> = { ...metaTools };
+    const active: Record<string, AgentToolsBundle['tools'][string]> = { ...metaTools };
     for (const [toolName, toolEntry] of Object.entries(catalogTools)) {
       const capabilityId = capabilityByToolName.get(toolName);
       if (capabilityId === undefined) continue;

@@ -219,7 +219,7 @@ export interface DefaultTargetSessionHint extends TerminalSessionInfo {
   source: 'scope-target' | 'only-connected-in-scope';
 }
 
-export interface CattyProviderContinuationContext {
+export interface AgentProviderContinuationContext {
   source: ProviderContinuationSource;
   usesOpenAIResponses: boolean;
   openAIChatAssistantFields: Array<OpenAIChatAssistantFields | undefined>;

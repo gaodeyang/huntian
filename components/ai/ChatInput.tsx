@@ -13,9 +13,9 @@ import {
   type ComposerModelPrefs,
 } from '../../infrastructure/ai/composerPicker';
 import {
-  cattyReasoningLevelsForSelection,
-  resolveVisibleCattyThinkingLevel,
-} from '../../infrastructure/ai/cattyReasoning';
+  agentReasoningLevelsForSelection,
+  resolveVisibleAgentThinkingLevel,
+} from '../../infrastructure/ai/reasoning';
 import {
   readComposerModelPrefs,
   rememberComposerRecentModel,
@@ -1073,7 +1073,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const thinkingLevels = useMemo(
     () => (
       hasProviderSwitcher && onThinkingLevelChange
-        ? cattyReasoningLevelsForSelection(
+        ? agentReasoningLevelsForSelection(
           selectedSwitcherProvider,
           providerSwitcher?.selectedModelId,
         )
@@ -1092,7 +1092,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     : selectedPresetThinking;
   const visibleThinking = hasProviderSwitcher
     ? (selectedThinking
-      ? resolveVisibleCattyThinkingLevel(thinkingLevels, selectedThinking)
+      ? resolveVisibleAgentThinkingLevel(thinkingLevels, selectedThinking)
       : undefined)
     : selectedThinking;
 
@@ -1101,7 +1101,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     if (!thinkingLevels.length) return;
     if (!thinkingLevel) return;
     if (thinkingLevels.includes(thinkingLevel)) return;
-    const next = resolveVisibleCattyThinkingLevel(thinkingLevels, thinkingLevel);
+    const next = resolveVisibleAgentThinkingLevel(thinkingLevels, thinkingLevel);
     if (next && next !== thinkingLevel) onThinkingLevelChange(next);
   }, [
     hasProviderSwitcher,

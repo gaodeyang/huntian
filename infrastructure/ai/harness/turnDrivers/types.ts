@@ -230,6 +230,6 @@ export interface PrepareStepContextInput {
   maxOutputTokens?: number;
   protectRecentMessages?: number;
   toolOutputStore?: ToolOutputStore;
-  runtimeContext: import('../cattyRuntimeContext').CattyRuntimeContext;
+  runtimeContext: import('../runtimeContext').AgentRuntimeContext;
   onEvent?: AgentEventListener;
 }

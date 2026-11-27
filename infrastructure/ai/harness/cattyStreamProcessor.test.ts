@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { processCattyStream, shouldEmitAgentEventsForStreamChunk } from './turnDrivers/cattyStreamProcessor';
-import { createInitialCattyRuntimeContext } from './cattyRuntimeContext';
+import { createInitialAgentRuntimeContext } from './runtimeContext';
 import type { ChatMessage } from '../types';
 
 describe('shouldEmitAgentEventsForStreamChunk', () => {
@@ -95,7 +95,7 @@ describe('processCattyStream reasoning continuation', () => {
       signal: new AbortController().signal,
       currentAssistantMsgId: 'assistant-1',
       maxIterations: 1,
-      runtimeContext: createInitialCattyRuntimeContext({
+      runtimeContext: createInitialAgentRuntimeContext({
         chatSessionId: 'session-1',
         turnId: 'turn-1',
         permissionMode: 'auto',

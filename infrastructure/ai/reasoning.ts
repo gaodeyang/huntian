@@ -20,7 +20,7 @@ const LEVELS_LOW_HIGH = ['low', 'high'] as const;
 const LEVELS_MINIMAL_LOW_MEDIUM_HIGH = ['minimal', 'low', 'medium', 'high'] as const;
 const LEVELS_MINIMAL_HIGH = ['minimal', 'high'] as const;
 
-export type CattyReasoningProviderOptions = Record<string, Record<string, unknown>>;
+export type AgentReasoningProviderOptions = Record<string, Record<string, unknown>>;
 
 /**
  * Effective reasoning effort for a turn: the composer thinking chip wins when
@@ -29,7 +29,7 @@ export type CattyReasoningProviderOptions = Record<string, Record<string, unknow
  * dropped so the request body stays untouched (avoids 400s on models that do
  * not accept reasoning_effort).
  */
-export function resolveEffectiveCattyReasoningEffort(
+export function resolveEffectiveAgentReasoningEffort(
   chipEffort: string | null | undefined,
   providerDefaultEffort: string | null | undefined,
 ): string | undefined {
@@ -42,7 +42,7 @@ export function resolveEffectiveCattyReasoningEffort(
 
 /** Extra completion tokens the SDK will add on top of maxTokens for thinking. */
 export function estimateReasoningOutputReserve(
-  options: CattyReasoningProviderOptions | undefined,
+  options: AgentReasoningProviderOptions | undefined,
 ): number {
   if (!options) return 0;
   const anthropicThinking = options.anthropic?.thinking as { budgetTokens?: unknown } | undefined;
@@ -86,8 +86,8 @@ const REASONING_ENCRYPTED_CONTENT_INCLUDE = 'reasoning.encrypted_content';
 
 export function applyResponsesApiStatelessStoreOption(
   provider: Pick<ProviderConfig, 'openaiApi' | 'providerId' | 'style'> | null | undefined,
-  options: CattyReasoningProviderOptions | undefined,
-): CattyReasoningProviderOptions | undefined {
+  options: AgentReasoningProviderOptions | undefined,
+): AgentReasoningProviderOptions | undefined {
   if (!provider || resolveProviderStyle(provider) !== 'openai') return options;
   if (resolveOpenAIApi(provider) !== 'responses') return options;
   const openaiOptions: Record<string, unknown> = {
@@ -104,18 +104,18 @@ export function applyResponsesApiStatelessStoreOption(
   };
 }
 
-export function buildCattyReasoningProviderOptions(
+export function buildAgentReasoningProviderOptions(
   provider: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi'> | null | undefined,
   effort: string | null | undefined,
   modelId?: string,
-): CattyReasoningProviderOptions | undefined {
+): AgentReasoningProviderOptions | undefined {
   if (!provider) return undefined;
   const rawEffort = typeof effort === 'string' ? effort.trim() : '';
   if (!rawEffort) return undefined;
   const style: ProviderStyle = resolveProviderStyle(provider);
-  const advertised = cattyReasoningLevelsForSelection(provider, modelId);
+  const advertised = agentReasoningLevelsForSelection(provider, modelId);
   const resolved = advertised.length
-    ? resolveVisibleCattyThinkingLevel(advertised, rawEffort)
+    ? resolveVisibleAgentThinkingLevel(advertised, rawEffort)
     : rawEffort;
   if (!resolved) return undefined;
 
@@ -247,7 +247,7 @@ export function openaiModelLikelySupportsReasoning(modelId: string): boolean {
 }
 
 /** Levels shown on the Catty thinking chip, or empty when the model cannot take them. */
-export function cattyReasoningLevelsForSelection(
+export function agentReasoningLevelsForSelection(
   provider: Pick<ProviderConfig, 'providerId' | 'style' | 'advancedParams' | 'openaiApi'> | null | undefined,
   modelId?: string,
 ): readonly string[] {
@@ -283,7 +283,7 @@ export function cattyReasoningLevelsForSelection(
  * Missing mid-levels prefer the next higher advertised value (Gemini 3 Pro medium → high)
  * so the chip, persisted pref, and request payload stay aligned.
  */
-export function resolveVisibleCattyThinkingLevel(
+export function resolveVisibleAgentThinkingLevel(
   levels: readonly string[],
   selected: string | undefined,
 ): string | undefined {

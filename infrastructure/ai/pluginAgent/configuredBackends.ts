@@ -7,11 +7,11 @@ import type { ExternalAgentConfig, ProviderConfig } from '../types';
 import { huntianBridge } from '../../services/huntianBridge';
 
 const externalKinds = ['claude', 'codex', 'copilot', 'cursor', 'codebuddy', 'opencode', 'grok', 'mimo'] as const;
-type Model = ReturnType<typeof getConfiguredCattyAgentModel>;
+type Model = ReturnType<typeof getConfiguredAgentModel>;
 
 // Match the existing Catty Agent's host-owned provider/model override settings.
 // The plain model-invocation broker intentionally keeps its own existing choice.
-export function getConfiguredCattyAgentModel() {
+export function getConfiguredAgentModel() {
   const providers = localStorageAdapter.read<ProviderConfig[]>(STORAGE_KEY_AI_PROVIDERS) ?? [];
   const providerMap = localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_PROVIDER_MAP) ?? {};
   const modelMap = localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_MODEL_MAP) ?? {};
@@ -25,12 +25,12 @@ export function getConfiguredCattyAgentModel() {
   return { config, label: `${config.name} · ${model}`.slice(0, 160), revision: JSON.stringify(config) };
 }
 
-export async function prepareConfiguredCattyAgentModel(revision: string) {
+export async function prepareConfiguredAgentModel(revision: string) {
   const providers = localStorageAdapter.read<ProviderConfig[]>(STORAGE_KEY_AI_PROVIDERS) ?? [];
-  if (getConfiguredCattyAgentModel()?.revision !== revision) throw Error('Selected Agent configuration changed');
+  if (getConfiguredAgentModel()?.revision !== revision) throw Error('Selected Agent configuration changed');
   const bridge = huntianBridge.require();
   if (!bridge.aiSyncProviders || !(await bridge.aiSyncProviders(providers)).ok
-    || getConfiguredCattyAgentModel()?.revision !== revision) throw Error('Host Agent provider configuration is unavailable');
+    || getConfiguredAgentModel()?.revision !== revision) throw Error('Host Agent provider configuration is unavailable');
 }
 export interface ConfiguredAgentBackend {
   descriptor: PluginAgentHostBackend;
@@ -56,7 +56,7 @@ export class ConfiguredPluginAgentBackends {
     clock?: () => number;
   } = {}) {}
   private now() { return (this.options.clock ?? Date.now)(); }
-  private model() { return (this.options.getModel ?? getConfiguredCattyAgentModel)(); }
+  private model() { return (this.options.getModel ?? getConfiguredAgentModel)(); }
   private external() { return (this.options.getExternal ?? (() => localStorageAdapter.read<ExternalAgentConfig[]>(STORAGE_KEY_AI_EXTERNAL_AGENTS) ?? []))(); }
   private externalModel(id: string) { return (this.options.getExternalModel ?? ((key) =>
     localStorageAdapter.read<Record<string, string>>(STORAGE_KEY_AI_AGENT_MODEL_MAP)?.[key]))(id)?.trim() || undefined; }
@@ -80,7 +80,7 @@ export class ConfiguredPluginAgentBackends {
     if (selected) {
       add('catty', `Catty · ${selected.label}`, 'supported', 'ready', { provider: structuredClone(selected.config),
         isCurrent: () => this.model()?.revision === selected.revision,
-        prepare: () => (this.options.prepareModel ?? prepareConfiguredCattyAgentModel)(selected.revision) }, selected.revision);
+        prepare: () => (this.options.prepareModel ?? prepareConfiguredAgentModel)(selected.revision) }, selected.revision);
     } else add('catty', 'Catty', 'unavailable', 'not-configured', { isCurrent: () => false, prepare: async () => {} });
     const configured = this.external();
     for (const kind of externalKinds) {

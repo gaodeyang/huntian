@@ -28,7 +28,7 @@ import { generateId } from '../../../../aiChatStreamingSupport';
 import { requestInteraction as defaultRequestInteraction } from '../../../../shared/interaction/gate';
 import type { InteractionScope } from '../../../../shared/interaction/types';
 import type { AgentEvent } from '../../../types';
-import type { CattyToolsBundle } from '../../../capabilityTools';
+import type { AgentToolsBundle } from '../../../capabilityTools';
 import {
   globalOpsPlanStore,
   type OpsPlan,
@@ -342,7 +342,7 @@ async function approveAndExecute(
   return `${outcome.summary}\n\nNothing was executed. The plan stays awaiting approval; execution begins once the user approves it. Continue with work that does not depend on it.`;
 }
 
-export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundle['tools'][string] {
+export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundle['tools'][string] {
   const store = deps.planStore ?? globalOpsPlanStore;
   const auditRecord = createAuditRecorder(deps);
 
@@ -409,7 +409,7 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundl
         abortSignal: options.abortSignal,
       });
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 /** Provider-layer declaration so the self-written loop offers plan_propose to the model. */
@@ -440,7 +440,7 @@ export function resumableSteps(plan: OpsPlan): PlanStep[] {
   return plan.steps.filter(step => step.status === 'failed' || step.status === 'skipped');
 }
 
-export function createPlanResumeTool(deps: CreatePlanToolDeps): CattyToolsBundle['tools'][string] {
+export function createPlanResumeTool(deps: CreatePlanToolDeps): AgentToolsBundle['tools'][string] {
   const store = deps.planStore ?? globalOpsPlanStore;
   const auditRecord = createAuditRecorder(deps);
 
@@ -490,7 +490,7 @@ export function createPlanResumeTool(deps: CreatePlanToolDeps): CattyToolsBundle
         abortSignal: options.abortSignal,
       });
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 /** Provider-layer declaration so the self-written loop offers plan_resume to the model. */

@@ -18,10 +18,10 @@ import { fitTerminalExecuteResultForModel } from './terminalCompression';
 import { fitLargeToolResultForModel } from './toolResultFitting';
 import { formatMessagesForCompaction } from '../contextCompaction';
 import { pruneStaleToolContext } from './staleContextPruner';
-import { compactCattyMessages } from './cattyRuntime';
+import { compactAgentMessages } from './messageRuntime';
 import { createBridgeFetchForSDK, createModelFromConfig } from '../sdk/providers';
 import { getOpenAIChatAssistantFieldsForHistoryMessage } from '../providerContinuation';
-import { createCattyToolsFromCatalog } from './capabilityTools';
+import { createAgentToolsFromCatalog } from './capabilityTools';
 import { buildCattyToolApproval } from './cattyToolApproval';
 import { reserveSessionSlot } from '../shared/sessionExecutionQueue';
 
@@ -293,7 +293,7 @@ test('policy changes while restored tool arguments await approval prevent execut
   const { privacy, bridge, service, chatSessionId } = await fixture(t);
   const token = await privacy.transform('redact', ADDRESS);
   let calls = 0;
-  const bundle = createCattyToolsFromCatalog({
+  const bundle = createAgentToolsFromCatalog({
     ...bridge,
     aiExec: async () => { calls++; return { ok: true }; },
     aiCapability: async () => { calls++; return { ok: true }; },
@@ -351,7 +351,7 @@ test('policy changes while restored tool arguments await approval prevent execut
 test('queued catalog calls recheck the pinned privacy policy after their slot becomes ready', async (t) => {
   const { bridge, service, chatSessionId } = await fixture(t);
   let calls = 0;
-  const bundle = createCattyToolsFromCatalog({
+  const bundle = createAgentToolsFromCatalog({
     ...bridge,
     aiExec: async () => { calls++; return { ok: true }; },
     aiCapability: async () => { calls++; return { ok: true }; },
@@ -390,7 +390,7 @@ test('generate path used by compaction redacts requests and restores returned su
       };
     },
   });
-  const compacted = await compactCattyMessages({
+  const compacted = await compactAgentMessages({
     messages: [
       { role: 'user', content: 'password=synth-compaction-secret' },
       { role: 'assistant', content: 'Noted' },

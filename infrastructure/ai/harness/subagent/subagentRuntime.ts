@@ -3,10 +3,10 @@ import type { LanguageModelV4, LanguageModelV4FunctionTool } from '@ai-sdk/provi
 
 import type { AgentEvent } from '../types';
 import type { AIPermissionMode } from '../../types';
-import type { CattyToolsBundle } from '../capabilityTools';
+import type { AgentToolsBundle } from '../capabilityTools';
 import type { InteractionScope } from '../../shared/interaction/types';
 import { requestInteraction as defaultRequestInteraction } from '../../shared/interaction/gate';
-import { createInitialCattyRuntimeContext } from '../cattyRuntimeContext';
+import { createInitialAgentRuntimeContext } from '../runtimeContext';
 import { createAuditMiddleware } from '../middleware/auditMiddleware';
 import { createPermissionMiddleware } from '../middleware/permissionMiddleware';
 import { createToolResultEvictionMiddleware } from '../middleware/toolResultEvictionMiddleware';
@@ -79,7 +79,7 @@ export function createSubagentRegistry(chatSessionId: string): SubagentRegistry 
 
 export interface SubagentToolRegistration {
   name: string;
-  tool: CattyToolsBundle['tools'][string];
+  tool: AgentToolsBundle['tools'][string];
   declaration: LanguageModelV4FunctionTool;
 }
 
@@ -88,7 +88,7 @@ export interface CreateSubagentBundleOptions {
   /** The capability ids the child may call. */
   allowedCapabilityIds: readonly string[];
   /** The child's own ask_user — badged and routed to the parent chat. */
-  askUserTool: CattyToolsBundle['tools'][string];
+  askUserTool: AgentToolsBundle['tools'][string];
   /** Present when the child may spawn children of its own. */
   spawnTool?: SubagentToolRegistration;
 }
@@ -101,7 +101,7 @@ export interface CreateSubagentBundleOptions {
  */
 export function createSubagentBundle(options: CreateSubagentBundleOptions): PolicyOpsToolsBundle {
   const allowed = new Set(options.allowedCapabilityIds);
-  const metaTools: Record<string, CattyToolsBundle['tools'][string]> = {
+  const metaTools: Record<string, AgentToolsBundle['tools'][string]> = {
     [ASK_USER_TOOL_NAME]: options.askUserTool,
   };
   if (options.spawnTool) metaTools[AGENT_SPAWN_TOOL_NAME] = options.spawnTool.tool;
@@ -116,8 +116,8 @@ export function createSubagentBundle(options: CreateSubagentBundleOptions): Poli
   const externalBindings = (): ExternalToolBinding[] =>
     options.parentBundle.externalTools().bindings.filter(binding => allowed.has(binding.capabilityId));
 
-  const buildTools = (): Record<string, CattyToolsBundle['tools'][string]> => {
-    const active: Record<string, CattyToolsBundle['tools'][string]> = { ...metaTools };
+  const buildTools = (): Record<string, AgentToolsBundle['tools'][string]> => {
+    const active: Record<string, AgentToolsBundle['tools'][string]> = { ...metaTools };
     for (const [toolName, toolEntry] of Object.entries(options.parentBundle.buildTools())) {
       const catalogCapabilityId = options.parentBundle.specByToolName.get(toolName)?.capabilityId;
       if (catalogCapabilityId !== undefined) {
@@ -403,7 +403,7 @@ export async function runSubagent(input: SubagentRunInput): Promise<SubagentRunR
     }
   };
 
-  const runtimeContext = createInitialCattyRuntimeContext({
+  const runtimeContext = createInitialAgentRuntimeContext({
     chatSessionId: input.chatSessionId,
     turnId: input.turnId,
     providerId: input.providerId,

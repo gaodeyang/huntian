@@ -21,7 +21,7 @@ export const MCP_APPROVAL_TIMEOUT_MS = 110 * 1000;
  * hardDeadlineMs is always >= idleMs and capped by the 30m global max when
  * the 3× multiplier would exceed it (unless idle itself is larger).
  */
-export function resolveCattyApprovalDeadlines(timeoutMs: number = CATTY_APPROVAL_TIMEOUT_MS): {
+export function resolveAgentApprovalDeadlines(timeoutMs: number = CATTY_APPROVAL_TIMEOUT_MS): {
   idleMs: number;
   hardDeadlineMs: number;
 } {

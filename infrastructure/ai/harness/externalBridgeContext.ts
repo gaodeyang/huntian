@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../types';
 import type { ExternalBridgeHistoryMessage } from './types';
-import { buildHistoricalToolResultReplayText, buildHistoricalUserReplayContent } from '../../../components/ai/cattyHistoryReplay';
+import { buildHistoricalToolResultReplayText, buildHistoricalUserReplayContent } from '../../../components/ai/historyReplay';
 import { formatVaultNoteReferences, isVaultNoteAttachment } from '../../../application/state/vaultNoteAttachment';
 
 type ExternalAgentHistoryMessage = ExternalBridgeHistoryMessage;

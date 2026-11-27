@@ -10,7 +10,7 @@ import {
   buildHistoricalToolReplayMaps,
   buildHistoricalToolResultReplayText,
   buildHistoricalUserReplayContent,
-} from '../../../../components/ai/cattyHistoryReplay';
+} from '../../../../components/ai/historyReplay';
 import {
   buildPromptWithTerminalSelectionAttachments,
   isInlineTextAttachment,
@@ -25,7 +25,7 @@ import {
 import {
   toAssistantModelContent,
   type AssistantContentPart,
-  type CattyProviderContinuationContext,
+  type AgentProviderContinuationContext,
 } from '../../aiChatStreamingSupport';
 import { redactSecretsForModel, redactSecretsInValueForModel } from '../modelSecretRedaction';
 import { fitLargeUserInputForModel } from '../largeUserInput';
@@ -192,13 +192,13 @@ export function collectOpenAIChatAssistantFieldsForMessages(
   return fields;
 }
 
-export interface BuildCattySdkMessagesInput {
+export interface BuildAgentSdkMessagesInput {
   allMessages: ChatMessage[];
   contextCompaction?: AISessionContextCompaction;
   includeCurrentUserMessage: boolean;
   trimmed: string;
   attachments?: ChatMessageAttachment[];
-  continuationContext: CattyProviderContinuationContext;
+  continuationContext: AgentProviderContinuationContext;
   chatSessionId: string;
   toolOutputStore: ToolOutputStore;
   fieldsByMessage: Map<ModelMessage, OpenAIChatAssistantFields | undefined>;
@@ -210,7 +210,7 @@ export interface BuildCattySdkMessagesInput {
   allowStripAnthropicSignedThinking?: boolean;
 }
 
-export function buildCattySdkMessages(input: BuildCattySdkMessagesInput): ModelMessage[] {
+export function buildAgentSdkMessages(input: BuildAgentSdkMessagesInput): ModelMessage[] {
   const {
     allMessages,
     contextCompaction,
@@ -499,7 +499,7 @@ export function createContinuationContext(
   providerType: string,
   modelId: string,
   usesOpenAIResponses = false,
-): CattyProviderContinuationContext {
+): AgentProviderContinuationContext {
   return {
     source: {
       providerConfigId,
@@ -511,4 +511,4 @@ export function createContinuationContext(
   };
 }
 
-export type { CattyProviderContinuationContext, ProviderContinuation };
+export type { AgentProviderContinuationContext, ProviderContinuation };

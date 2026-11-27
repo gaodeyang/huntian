@@ -7,7 +7,7 @@ import {
   providerModelCacheKey,
   resolveProviderDiscoveryBaseURL,
   seedProviderModelCatalog,
-} from './cattyProviderModels';
+} from './providerModels';
 import type { ProviderConfig } from './types';
 
 const provider: ProviderConfig = {

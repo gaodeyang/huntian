@@ -101,12 +101,12 @@ interface AIChatPanelContentProps {
   allowCustomModelEntry?: boolean;
   selectedAgentModel: string;
   handleAgentModelSelect: (modelId: string) => void;
-  cattyConfiguredProviders: ProviderConfig[];
+  agentConfiguredProviders: ProviderConfig[];
   effectiveActiveProvider?: ProviderConfig;
   effectiveActiveModelId?: string;
   handleAgentProviderModelSelect: (providerId: string, modelId: string, contextWindow?: number) => void;
-  selectedCattyThinking?: string;
-  handleCattyThinkingSelect?: (level: string) => void;
+  selectedAgentThinking?: string;
+  handleAgentThinkingSelect?: (level: string) => void;
   files: UploadedFile[];
   addFiles: (inputFiles: File[]) => Promise<void>;
   removeFile: (fileId: string) => void;
@@ -191,12 +191,12 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   allowCustomModelEntry = true,
   selectedAgentModel,
   handleAgentModelSelect,
-  cattyConfiguredProviders,
+  agentConfiguredProviders,
   effectiveActiveProvider,
   effectiveActiveModelId,
   handleAgentProviderModelSelect,
-  selectedCattyThinking,
-  handleCattyThinkingSelect,
+  selectedAgentThinking,
+  handleAgentThinkingSelect,
   files,
   addFiles,
   removeFile,
@@ -230,9 +230,9 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   );
   const providerSwitcher = React.useMemo(
     () => (
-      isBuiltinAgentId(currentAgentId) && cattyConfiguredProviders.length > 0
+      isBuiltinAgentId(currentAgentId) && agentConfiguredProviders.length > 0
         ? {
-            providers: cattyConfiguredProviders,
+            providers: agentConfiguredProviders,
             selectedProviderId: effectiveActiveProvider?.id,
             selectedModelId: effectiveActiveModelId || undefined,
             onSelect: handleAgentProviderModelSelect,
@@ -240,7 +240,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
         : undefined
     ),
     [
-      cattyConfiguredProviders,
+      agentConfiguredProviders,
       currentAgentId,
       effectiveActiveModelId,
       effectiveActiveProvider?.id,
@@ -476,8 +476,8 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                   onModelSelect={handleAgentModelSelect}
                   providerSwitcher={providerSwitcher}
                   pickerScope={currentAgentId}
-                  thinkingLevel={isBuiltinAgentId(currentAgentId) ? selectedCattyThinking : undefined}
-                  onThinkingLevelChange={isBuiltinAgentId(currentAgentId) ? handleCattyThinkingSelect : undefined}
+                  thinkingLevel={isBuiltinAgentId(currentAgentId) ? selectedAgentThinking : undefined}
+                  onThinkingLevelChange={isBuiltinAgentId(currentAgentId) ? handleAgentThinkingSelect : undefined}
                   files={files}
                   onAddFiles={addFiles}
                   onRemoveFile={removeFile}

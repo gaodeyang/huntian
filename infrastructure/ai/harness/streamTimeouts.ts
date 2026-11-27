@@ -8,7 +8,7 @@ const NINETY_SECONDS_MS = 90 * 1000;
 const COMPACTION_TIMEOUT_MS = 90 * 1000;
 const MAX_ABORT_TIMEOUT_MS = 2_147_483_647;
 
-export interface BuildCattyStreamTimeoutsInput {
+export interface BuildAgentStreamTimeoutsInput {
   permissionMode?: AIPermissionMode;
   commandTimeoutMs?: number;
   responseIdleTimeoutMs?: number;
@@ -16,8 +16,8 @@ export interface BuildCattyStreamTimeoutsInput {
 }
 
 /** v7 streamText timeout profile for Catty multi-step agent turns. */
-export function buildCattyStreamTimeouts(
-  input: BuildCattyStreamTimeoutsInput = {},
+export function buildAgentStreamTimeouts(
+  input: BuildAgentStreamTimeoutsInput = {},
 ) {
   // Budget the hard approval deadline so a mid-review re-arm is not cut off by toolMs.
   const approvalBudgetMs = input.permissionMode === 'confirm' ? CATTY_APPROVAL_HARD_DEADLINE_MS : 0;
@@ -49,6 +49,6 @@ export function buildCattyStreamTimeouts(
 }
 
 /** Shorter timeout for LLM compaction summarize calls. */
-export function buildCattyCompactionTimeout() {
+export function buildAgentCompactionTimeout() {
   return COMPACTION_TIMEOUT_MS;
 }

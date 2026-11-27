@@ -10,13 +10,13 @@ import type { ProviderOptions } from '@ai-sdk/provider-utils';
 
 import type { AgentEvent } from '../../types';
 import type { AIPermissionMode, ChatMessage } from '../../../types';
-import type { CattyRuntimeContext } from '../../cattyRuntimeContext';
+import type { AgentRuntimeContext } from '../../runtimeContext';
 import type { TurnDriverContext, TurnUiCallbacks } from '../types';
 import { classifyError, isInvalidAnthropicThinkingSignatureError, isRequestTooLargeError } from '../../../errorClassifier';
 import {
-  createCattyAnthropicSignatureRetryError,
-  createCattyRequestTooLargeRetryError,
-} from '../../../cattyRequestTooLargeRetry';
+  createAgentAnthropicSignatureRetryError,
+  createAgentRequestTooLargeRetryError,
+} from '../../../requestTooLargeRetry';
 import {
   extractProviderContinuationFromRawChunk,
   mergeProviderContinuation,
@@ -26,7 +26,7 @@ import {
 } from '../../../providerContinuation';
 import {
   generateId,
-  type CattyProviderContinuationContext,
+  type AgentProviderContinuationContext,
 } from '../../../aiChatStreamingSupport';
 import { requestApproval as defaultRequestApproval } from '../../../shared/approvalGate';
 import { previewToolResult } from '../../toolResultDedup';
@@ -54,7 +54,7 @@ export interface PolicyOpsLoopInput {
   turnId: string;
   assistantMsgId: string;
   permissionMode: AIPermissionMode;
-  runtimeContext: CattyRuntimeContext;
+  runtimeContext: AgentRuntimeContext;
   callOptions?: {
     maxOutputTokens?: number;
     temperature?: number;
@@ -68,9 +68,9 @@ export interface PolicyOpsLoopInput {
   prepareStep?: (args: {
     stepNumber: number;
     messages: ModelMessage[];
-    runtimeContext: CattyRuntimeContext;
-  }) => Promise<{ messages: ModelMessage[]; runtimeContext?: CattyRuntimeContext } | undefined>;
-  continuationContext?: CattyProviderContinuationContext;
+    runtimeContext: AgentRuntimeContext;
+  }) => Promise<{ messages: ModelMessage[]; runtimeContext?: AgentRuntimeContext } | undefined>;
+  continuationContext?: AgentProviderContinuationContext;
   /** Injectable for tests; defaults to the shared approval gate. */
   requestApproval?: typeof defaultRequestApproval;
   /** Middleware chain hooks; defaults to permission + tool-result eviction. */
@@ -598,10 +598,10 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
               flushText();
               const err = part.error;
               if (isRequestTooLargeError(err)) {
-                throw createCattyRequestTooLargeRetryError(err, hadToolProgress);
+                throw createAgentRequestTooLargeRetryError(err, hadToolProgress);
               }
               if (isInvalidAnthropicThinkingSignatureError(err)) {
-                throw createCattyAnthropicSignatureRetryError(err, hadToolProgress);
+                throw createAgentAnthropicSignatureRetryError(err, hadToolProgress);
               }
               const classified = classifyError(err);
               emit({
@@ -643,10 +643,10 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
         flushText();
         reader.releaseLock();
         if (isRequestTooLargeError(readErr)) {
-          throw createCattyRequestTooLargeRetryError(readErr, hadToolProgress);
+          throw createAgentRequestTooLargeRetryError(readErr, hadToolProgress);
         }
         if (isInvalidAnthropicThinkingSignatureError(readErr)) {
-          throw createCattyAnthropicSignatureRetryError(readErr, hadToolProgress);
+          throw createAgentAnthropicSignatureRetryError(readErr, hadToolProgress);
         }
         throw readErr;
       } finally {

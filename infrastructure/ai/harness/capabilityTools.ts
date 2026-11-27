@@ -35,10 +35,10 @@ import {
 import cattyToolSpecs from './generated/cattyToolSpecs.json';
 import globalAgentToolSpecs from './generated/globalAgentToolSpecs.json';
 import {
-  cattyToolContextSchema,
+  agentToolContextSchema,
   toolDepsFromContext,
-  type CattyToolContext,
-} from './cattyRuntimeContext';
+  type AgentToolContext,
+} from './runtimeContext';
 
 export type FieldShape = {
   type: string;
@@ -46,7 +46,7 @@ export type FieldShape = {
   description?: string;
 };
 
-export type CattyToolSpec = {
+export type AgentToolSpec = {
   capabilityId: string;
   toolName: string;
   rpcMethod: string | null;
@@ -60,11 +60,11 @@ export type CattyToolSpec = {
   };
 };
 
-export type CattyToolsBundle = {
+export type AgentToolsBundle = {
   tools: Record<string, ReturnType<typeof tool>>;
-  toolsContext: Record<string, CattyToolContext>;
+  toolsContext: Record<string, AgentToolContext>;
   /** Catalog specs behind the selected tools; absent in hand-built test bundles. */
-  specs?: CattyToolSpec[];
+  specs?: AgentToolSpec[];
 };
 
 function buildZodObject(shape: Record<string, FieldShape>): z.ZodObject<Record<string, z.ZodTypeAny>> {
@@ -138,7 +138,7 @@ function applyToolDedup(
 
 function fitCapabilityResultForModel(
   result: unknown,
-  spec: CattyToolSpec,
+  spec: AgentToolSpec,
   chatSessionId?: string,
   toolOutputStore?: ToolOutputStore,
   args?: Record<string, unknown>,
@@ -200,7 +200,7 @@ export function applyMonitorStopResult(
 
 interface LocalExecutionContext {
   deps: ToolDeps;
-  spec: CattyToolSpec;
+  spec: AgentToolSpec;
   args: Record<string, unknown>;
   toolOutputStore?: ToolOutputStore;
   toolResultDedup?: ToolResultDedup;
@@ -367,7 +367,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
 }
 
 function resolveSessionQueueKey(
-  spec: CattyToolSpec,
+  spec: AgentToolSpec,
   args: Record<string, unknown>,
   chatSessionId?: string,
 ): string | null {
@@ -383,22 +383,22 @@ function resolveSessionQueueKey(
 }
 
 export function resolveSessionQueueKeyForTests(
-  spec: Pick<CattyToolSpec, 'capabilityId' | 'toolName' | 'policy'>,
+  spec: Pick<AgentToolSpec, 'capabilityId' | 'toolName' | 'policy'>,
   args: Record<string, unknown>,
   chatSessionId?: string,
 ): string | null {
-  return resolveSessionQueueKey(spec as CattyToolSpec, args, chatSessionId);
+  return resolveSessionQueueKey(spec as AgentToolSpec, args, chatSessionId);
 }
 
-function createCatalogTool(spec: CattyToolSpec) {
+function createCatalogTool(spec: AgentToolSpec) {
   const inputSchema = buildZodObject(spec.inputShape);
 
   return tool({
     description: spec.description,
     inputSchema,
-    contextSchema: cattyToolContextSchema,
+    contextSchema: agentToolContextSchema,
     execute: async (args, { toolCallId: _toolCallId, abortSignal, context }) => {
-      const toolContext = context as CattyToolContext;
+      const toolContext = context as AgentToolContext;
       const deps = toolDepsFromContext(toolContext);
       const { toolOutputStore, toolResultDedup } = toolContext;
 
@@ -710,7 +710,7 @@ function createCatalogTool(spec: CattyToolSpec) {
   });
 }
 
-export function buildCattyToolContext(input: {
+export function buildAgentToolContext(input: {
   bridge: HuntianBridge;
   context: ToolDeps['context'];
   commandBlocklist?: string[];
@@ -719,7 +719,7 @@ export function buildCattyToolContext(input: {
   chatSessionId?: string;
   toolOutputStore?: ToolOutputStore;
   toolResultDedup?: ToolResultDedup;
-}): CattyToolContext {
+}): AgentToolContext {
   return {
     bridge: input.bridge,
     chatSessionId: input.chatSessionId,
@@ -734,7 +734,7 @@ export function buildCattyToolContext(input: {
   };
 }
 
-export function createCattyToolsFromCatalog(
+export function createAgentToolsFromCatalog(
   bridge: HuntianBridge,
   context: ToolDeps['context'],
   commandBlocklist?: string[],
@@ -744,8 +744,8 @@ export function createCattyToolsFromCatalog(
   toolOutputStore?: ToolOutputStore,
   toolResultDedup?: ToolResultDedup,
   selection?: { agentKind?: import('../agentKinds').AgentKind; allowedCapabilityIds?: readonly string[] },
-): CattyToolsBundle {
-  const sharedContext = buildCattyToolContext({
+): AgentToolsBundle {
+  const sharedContext = buildAgentToolContext({
     bridge,
     context,
     commandBlocklist,
@@ -757,12 +757,12 @@ export function createCattyToolsFromCatalog(
   });
 
   const catalogTools: Record<string, ReturnType<typeof tool>> = {};
-  const toolsContext: Record<string, CattyToolContext> = {};
-  const specs: CattyToolSpec[] = [];
+  const toolsContext: Record<string, AgentToolContext> = {};
+  const specs: AgentToolSpec[] = [];
 
   const selectedSpecs = selection?.agentKind === 'global' ? globalAgentToolSpecs : cattyToolSpecs;
   const allowed = selection?.allowedCapabilityIds ? new Set(selection.allowedCapabilityIds) : null;
-  for (const rawSpec of selectedSpecs as CattyToolSpec[]) {
+  for (const rawSpec of selectedSpecs as AgentToolSpec[]) {
     if (allowed && !allowed.has(rawSpec.capabilityId)) continue;
     if (rawSpec.capabilityId === 'harness.web.search' && !isWebSearchReady(webSearchConfig)) {
       continue;
@@ -776,9 +776,9 @@ export function createCattyToolsFromCatalog(
 }
 
 /** Test helper: attach shared context when calling tool.execute directly. */
-export function withCattyToolContext<T extends { execute: (...args: never[]) => unknown }>(
+export function withAgentToolContext<T extends { execute: (...args: never[]) => unknown }>(
   toolInstance: T,
-  context: CattyToolContext,
+  context: AgentToolContext,
   toolCallId = 'test-call',
 ): T {
   const original = toolInstance.execute.bind(toolInstance);

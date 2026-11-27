@@ -19,7 +19,7 @@ import type { LanguageModelV4FunctionTool } from '@ai-sdk/provider';
 
 import { huntianBridge } from '../../../../../services/huntianBridge';
 import { generateId } from '../../../../aiChatStreamingSupport';
-import type { CattyToolsBundle } from '../../../capabilityTools';
+import type { AgentToolsBundle } from '../../../capabilityTools';
 
 export const TODO_WRITE_TOOL_NAME = 'todo_write';
 export const TODO_READ_TOOL_NAME = 'todo_read';
@@ -215,7 +215,7 @@ export interface CreateTodoToolDeps {
   now?: () => number;
 }
 
-export function createTodoWriteTool(deps: CreateTodoToolDeps): CattyToolsBundle['tools'][string] {
+export function createTodoWriteTool(deps: CreateTodoToolDeps): AgentToolsBundle['tools'][string] {
   const now = deps.now ?? Date.now;
   return tool({
     description: TODO_WRITE_DESCRIPTION,
@@ -239,10 +239,10 @@ export function createTodoWriteTool(deps: CreateTodoToolDeps): CattyToolsBundle[
       const done = next.items.filter(item => item.status === 'done').length;
       return `Todo list saved (${done}/${next.items.length} done):\n${formatTodoList(next)}`;
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
-export function createTodoReadTool(deps: CreateTodoToolDeps): CattyToolsBundle['tools'][string] {
+export function createTodoReadTool(deps: CreateTodoToolDeps): AgentToolsBundle['tools'][string] {
   return tool({
     description: TODO_READ_DESCRIPTION,
     inputSchema: jsonSchema<Record<string, never>>(TODO_READ_INPUT_SCHEMA),
@@ -252,7 +252,7 @@ export function createTodoReadTool(deps: CreateTodoToolDeps): CattyToolsBundle['
       const list = normalizeTodoList(raw);
       return formatTodoList(list);
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 /** Provider-layer declarations so the self-written loop offers both tools. */

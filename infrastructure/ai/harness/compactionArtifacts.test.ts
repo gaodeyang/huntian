@@ -4,7 +4,7 @@ import type { ModelMessage } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { ToolOutputStore } from './toolOutputStore';
 import { storeCompactionArchive, storeCompactionArtifact } from './compactionArtifacts';
-import { buildCompactionFailureArchiveNotice, compactCattyMessages } from './cattyRuntime';
+import { buildCompactionFailureArchiveNotice, compactAgentMessages } from './messageRuntime';
 
 test('compaction artifacts retain exact searchable history and summary output', () => {
   const store = new ToolOutputStore();
@@ -69,7 +69,7 @@ test('compaction archive preserves tool evidence from before stale-result prunin
     }),
   });
 
-  const result = await compactCattyMessages({
+  const result = await compactAgentMessages({
     messages,
     sessionId: 'chat-archive',
     chatSessionId: 'chat-archive',

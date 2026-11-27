@@ -8,7 +8,7 @@ import {
   filterComposerModels,
   mergeComposerModels,
   modelPresetsContainId,
-  normalizeCattyReasoningLevel,
+  normalizeAgentReasoningLevel,
   parseComposerModelPrefs,
   resolveComposerCustomModelIds,
   resolveComposerEnterModelId,
@@ -19,10 +19,10 @@ import {
   upsertComposerPrefFront,
 } from './composerPicker';
 
-test('normalizeCattyReasoningLevel falls back to off', () => {
-  assert.equal(normalizeCattyReasoningLevel('high'), 'high');
-  assert.equal(normalizeCattyReasoningLevel('nope'), 'off');
-  assert.equal(normalizeCattyReasoningLevel(undefined), 'off');
+test('normalizeAgentReasoningLevel falls back to off', () => {
+  assert.equal(normalizeAgentReasoningLevel('high'), 'high');
+  assert.equal(normalizeAgentReasoningLevel('nope'), 'off');
+  assert.equal(normalizeAgentReasoningLevel(undefined), 'off');
 });
 
 test('resolveComposerEnterModelId prefers exact id, then the visible custom row', () => {

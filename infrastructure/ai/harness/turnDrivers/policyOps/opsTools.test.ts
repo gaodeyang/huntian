@@ -88,7 +88,7 @@ test('system prompt keeps the prompt-cache scope boundary', () => {
     permissionMode: 'auto',
     webSearchEnabled: true,
   });
-  // createCattyPromptCache splits on this exact boundary; drifting breaks the cache.
+  // createAgentPromptCache splits on this exact boundary; drifting breaks the cache.
   assert.ok(prompt.includes('\n\n## Current Scope'));
   assert.ok(prompt.includes('workspace **infra**'));
   assert.ok(prompt.includes('`sess-1`'));

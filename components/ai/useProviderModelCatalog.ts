@@ -4,7 +4,7 @@ import {
   providerModelCacheKey,
   readCachedProviderModelCatalog,
   seedProviderModelCatalog,
-} from '../../infrastructure/ai/cattyProviderModels';
+} from '../../infrastructure/ai/providerModels';
 import type { ComposerPickerModel } from '../../infrastructure/ai/composerPicker';
 import type { ProviderConfig } from '../../infrastructure/ai/types';
 import { getFetchBridge } from '../settings/tabs/ai/types';

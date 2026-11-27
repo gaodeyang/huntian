@@ -3,16 +3,16 @@ import test from "node:test";
 import { buildExternalBridgeContextMessages } from "../../infrastructure/ai/harness/externalBridgeContext.ts";
 import { ToolOutputStore } from "../../infrastructure/ai/harness/toolOutputStore.ts";
 import {
-  buildCattySdkMessages,
+  buildAgentSdkMessages,
   createContinuationContext,
-} from "../../infrastructure/ai/harness/turnDrivers/cattyMessageBuilder.ts";
+} from "../../infrastructure/ai/harness/turnDrivers/messageBuilder.ts";
 
 import type { ChatMessageAttachment, ToolCall, ToolResult } from "../../infrastructure/ai/types.ts";
 import {
   buildHistoricalToolReplayMaps,
   buildHistoricalToolResultReplayText,
   buildHistoricalUserReplayContent,
-} from "./cattyHistoryReplay.ts";
+} from "./historyReplay.ts";
 import type { ChatMessage } from "../../infrastructure/ai/types.ts";
 
 test("buildHistoricalUserReplayContent replaces historical image data with a placeholder", () => {
@@ -247,7 +247,7 @@ for (const field of ["attachments", "images"] as const) {
       id: "restored-user", role: "user", content: "Inspect these files", timestamp: 1,
       [field]: attachments,
     }];
-    const catty = buildCattySdkMessages({
+    const catty = buildAgentSdkMessages({
       allMessages: messages,
       includeCurrentUserMessage: true,
       trimmed: "Please continue",

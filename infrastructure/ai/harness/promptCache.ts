@@ -4,7 +4,7 @@ import type { ProviderConfig } from '../types';
 const CACHE_CONTROL = { type: 'ephemeral' } as const;
 
 /** Native Anthropic needs explicit breakpoints; implicit-cache protocols stay untouched. */
-export function createCattyPromptCache(
+export function createAgentPromptCache(
   systemPrompt: string,
   provider: string,
   endpoint?: Pick<ProviderConfig, 'baseURL'>,

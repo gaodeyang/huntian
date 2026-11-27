@@ -288,7 +288,7 @@ test('Huntian Agent composer exposes a provider switcher without a mixed thinkin
   const source = readFileSync(new URL('./ChatInput.tsx', import.meta.url), 'utf8');
   assert.match(source, /ComposerModelPicker/);
   assert.match(source, /ComposerThinkingChip/);
-  assert.match(source, /cattyReasoningLevelsForSelection/);
+  assert.match(source, /agentReasoningLevelsForSelection/);
   assert.match(source, /if \(!thinkingLevel\) return;/);
   assert.doesNotMatch(source, /showThinkingLevels/);
 });

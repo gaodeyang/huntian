@@ -11,7 +11,7 @@
 import { jsonSchema, tool } from 'ai';
 import type { JSONSchema7 } from 'json-schema';
 import type { LanguageModelV4FunctionTool } from '@ai-sdk/provider';
-import type { CattyToolsBundle } from '../../../capabilityTools';
+import type { AgentToolsBundle } from '../../../capabilityTools';
 import { requestInteraction as defaultRequestInteraction } from '../../../../shared/interaction/gate';
 import type {
   InteractionAnswer,
@@ -118,7 +118,7 @@ export function askUserResultContent(answer: InteractionAnswer): string {
   }
 }
 
-export function createAskUserTool(deps: CreateAskUserToolDeps): CattyToolsBundle['tools'][string] {
+export function createAskUserTool(deps: CreateAskUserToolDeps): AgentToolsBundle['tools'][string] {
   const requestInteraction = deps.requestInteraction ?? defaultRequestInteraction;
   // The bundle record's value type is `ReturnType<typeof tool>`, which resolves
   // to an uninhabited generic; every concrete tool needs this widening cast
@@ -167,7 +167,7 @@ export function createAskUserTool(deps: CreateAskUserToolDeps): CattyToolsBundle
       }
       return askUserResultContent(answer);
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 }
 
 /** Provider-layer declaration so the self-written loop offers ask_user to the model. */

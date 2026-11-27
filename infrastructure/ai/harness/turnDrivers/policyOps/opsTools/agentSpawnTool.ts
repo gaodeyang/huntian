@@ -16,7 +16,7 @@ import type { LanguageModelV4, LanguageModelV4FunctionTool } from '@ai-sdk/provi
 
 import type { AgentEvent } from '../../../types';
 import type { AIPermissionMode } from '../../../../types';
-import type { CattyToolsBundle } from '../../../capabilityTools';
+import type { AgentToolsBundle } from '../../../capabilityTools';
 import type { InteractionScope } from '../../../../shared/interaction/types';
 import { requestInteraction as defaultRequestInteraction } from '../../../../shared/interaction/gate';
 import type { AuditSink } from '../../../policy/auditLog';
@@ -281,7 +281,7 @@ export function createAgentSpawnTool(deps: CreateAgentSpawnToolDeps): SubagentTo
         deps.registry.release(subagentId);
       }
     },
-  }) as CattyToolsBundle['tools'][string];
+  }) as AgentToolsBundle['tools'][string];
 
   return { name: AGENT_SPAWN_TOOL_NAME, tool: spawnTool, declaration: agentSpawnDeclaration() };
 }
