@@ -1,12 +1,20 @@
 import { requestApproval as defaultRequestApproval } from '../../shared/approvalGate';
 import {
   toPermissionMode,
+  type PermissionDecision,
   type PermissionEngine,
   type PermissionMode,
 } from '../policy/permissionEngine';
 import type { AgentBackend } from '../types';
 import type { AIPermissionMode } from '../../types';
-import type { ActingOutcome, MiddlewareBase } from './types';
+import type { ActingContext, ActingOutcome, MiddlewareBase } from './types';
+
+/** One fired event per final decision — the audit trail's 'permission-decision'. */
+export interface PermissionDecisionEvent {
+  decision: PermissionDecision;
+  /** Present when the decision was ASK and the approval gate resolved. */
+  approval?: 'approved' | 'denied';
+}
 
 export interface PermissionMiddlewareOptions {
   engine: PermissionEngine;
@@ -14,6 +22,8 @@ export interface PermissionMiddlewareOptions {
   /** Injectable for tests; defaults to the shared approval gate. */
   requestApproval?: typeof defaultRequestApproval;
   backend?: AgentBackend;
+  /** Audit hook: fires for every final decision (allow, deny, ask resolution). */
+  onDecision?: (ctx: ActingContext, event: PermissionDecisionEvent) => void;
 }
 
 function denial(reason: string): ActingOutcome {
@@ -59,6 +69,7 @@ export function createPermissionMiddleware(options: PermissionMiddlewareOptions)
       }, mode);
 
       if (decision.behavior === 'deny') {
+        options.onDecision?.(ctx, { decision });
         return denial(decision.reason);
       }
 
@@ -73,9 +84,12 @@ export function createPermissionMiddleware(options: PermissionMiddlewareOptions)
           backend,
           ...(decision.source === 'self-check' ? [{ skipGrantCheck: true } as const] : []),
         );
+        options.onDecision?.(ctx, { decision, approval: approved ? 'approved' : 'denied' });
         if (!approved) return denial('User denied tool execution.');
+        return next();
       }
 
+      options.onDecision?.(ctx, { decision });
       return next();
     },
   };

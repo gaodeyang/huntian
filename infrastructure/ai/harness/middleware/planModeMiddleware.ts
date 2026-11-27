@@ -13,7 +13,7 @@ import {
   type OpsPlanStore,
   type PlanStatus,
 } from '../policy/planStore';
-import type { ActingOutcome, MiddlewareBase } from './types';
+import type { ActingContext, ActingOutcome, MiddlewareBase } from './types';
 
 /** Harness-local meta tools that must keep working while a plan is live. */
 export const PLAN_MODE_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
@@ -41,6 +41,8 @@ function denial(reason: string): ActingOutcome {
 
 export interface PlanModeMiddlewareOptions {
   planStore?: OpsPlanStore;
+  /** Audit hook: fires whenever a direct write is gated by a live plan. */
+  onDenial?: (ctx: ActingContext, reason: string) => void;
 }
 
 export function createPlanModeMiddleware(options: PlanModeMiddlewareOptions = {}): MiddlewareBase {
@@ -56,11 +58,11 @@ export function createPlanModeMiddleware(options: PlanModeMiddlewareOptions = {}
       if (PLAN_MODE_EXEMPT_TOOLS.has(ctx.call.toolName)) return next();
       const plan = store.get(ctx.chatSessionId);
       if (!plan || !GATED_STATUSES.has(plan.status)) return next();
-      return denial(
-        `Plan mode: plan ${plan.id} is ${plan.status}. Write operations execute only as`
+      const reason = `Plan mode: plan ${plan.id} is ${plan.status}. Write operations execute only as`
         + ' approved plan steps through the plan scheduler — do not call write tools directly'
-        + ' while a plan is active.',
-      );
+        + ' while a plan is active.';
+      options.onDenial?.(ctx, reason);
+      return denial(reason);
     },
   };
 }

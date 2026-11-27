@@ -29,12 +29,14 @@ import {
   type OpsPlanStore,
   type PlanStep,
 } from '../../../policy/planStore';
-import { requestPlanApproval } from '../../../policy/planApproval';
+import { requestPlanApproval, type PlanApprovalEvent } from '../../../policy/planApproval';
 import type { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
+import type { AuditInput, AuditSink } from '../../../policy/auditLog';
 import {
   executePlan,
   planItems,
   type StepSessionResolution,
+  type WaveStepEvent,
 } from '../../../orchestration/waveScheduler';
 import type { ToolRunner } from '../toolExecutor';
 
@@ -172,6 +174,8 @@ export interface PlanExecutionDeps {
   resolveSession?: (host: string, step: PlanStep) => Promise<StepSessionResolution>;
   /** Injects a user-role message at the next step boundary (plan rejection notice). */
   pushUserNotice?: (text: string) => void;
+  /** Durable audit sink (spec.md §3.1); the driver passes the global log. */
+  audit?: AuditSink;
 }
 
 export interface CreatePlanToolDeps extends PlanExecutionDeps {
@@ -190,6 +194,13 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundl
   const store = deps.planStore ?? globalOpsPlanStore;
   const requestInteraction = deps.requestInteraction ?? defaultRequestInteraction;
   const maxApprovalRounds = deps.maxApprovalRounds ?? 3;
+  const audit = deps.audit;
+  const auditRecord = (input: AuditInput) => {
+    audit?.record(deps.chatSessionId, {
+      ...(deps.turnId ? { turnId: deps.turnId } : {}),
+      ...input,
+    });
+  };
 
   const emitPlanSnapshot = (plan: OpsPlan, status: 'running' | 'completed') => {
     deps.emit({
@@ -248,6 +259,12 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundl
       };
       store.set(plan);
       emitPlanSnapshot(plan, 'running');
+      auditRecord({
+        kind: 'plan',
+        planId: plan.id,
+        status: plan.status,
+        message: `Plan proposed: ${plan.goal} (${plan.steps.length} step(s))`,
+      });
 
       // Approval cycle: an answered round that leaves the plan
       // `awaiting_approval` (edited steps went back to pending) re-raises the
@@ -256,6 +273,28 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundl
         planStore: store,
         ...(deps.grants ? { grants: deps.grants } : {}),
         requestInteraction,
+        ...(audit
+          ? {
+            onEvent: (event: PlanApprovalEvent) => {
+              if (event.type === 'approval') {
+                auditRecord({
+                  kind: 'approval',
+                  planId: event.planId,
+                  ...(event.stepId ? { stepId: event.stepId } : {}),
+                  ...(event.decision ? { status: event.decision } : {}),
+                  message: `Plan approval decision: ${event.decision ?? 'none'}`,
+                });
+              } else {
+                auditRecord({
+                  kind: 'plan',
+                  planId: event.planId,
+                  ...(event.status ? { status: event.status } : {}),
+                  ...(event.summary ? { message: event.summary } : {}),
+                });
+              }
+            },
+          }
+          : {}),
       };
       const approvalOptions = {
         ...(deps.turnId ? { turnId: deps.turnId } : {}),
@@ -288,6 +327,28 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): CattyToolsBundl
           signal: options.abortSignal ?? new AbortController().signal,
           planStore: store,
           ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
+          ...(audit
+            ? {
+              onStepEvent: (event: WaveStepEvent) => {
+                auditRecord(event.type === 'step-start'
+                  ? {
+                    kind: 'step-start',
+                    planId: event.planId,
+                    stepId: event.stepId,
+                    ...(event.title ? { message: event.title } : {}),
+                    ...(event.capabilityId ? { capabilityId: event.capabilityId } : {}),
+                  }
+                  : {
+                    kind: 'step-end',
+                    planId: event.planId,
+                    stepId: event.stepId,
+                    ...(event.status ? { status: event.status } : {}),
+                    ...(event.reason ? { message: event.reason } : {}),
+                    ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+                  });
+              },
+            }
+            : {}),
         });
         emitPlanSnapshot(store.getById(final.id) ?? final, result.status === 'completed' ? 'completed' : 'running');
         return `${outcome.summary}\n\n${result.summary}`;

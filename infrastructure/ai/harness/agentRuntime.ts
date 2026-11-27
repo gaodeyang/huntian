@@ -14,6 +14,7 @@ import type {
 import { globalTwoPassCompactionCache } from './twoPassCompaction';
 import { globalOpsPlanStore } from './policy/planStore';
 import { getGlobalPlanPersistence } from './policy/planPersistence';
+import { getGlobalAuditLog } from './policy/auditLog';
 import { redactSecretsForModel, redactSecretsInValueForModel, setReversibleModelPrivacy } from './modelSecretRedaction';
 import { globalTerminalMonitorGuard } from './terminalMonitorGuard';
 import { getBackendDescriptor } from './backendRegistry';
@@ -85,8 +86,10 @@ export class AgentRuntime {
     // notification cannot re-create deferred.json on its way out.
     getGlobalPlanPersistence()?.forgetSession(chatSessionId);
     globalOpsPlanStore.clear(chatSessionId);
+    // Drops the in-memory ring after draining pending records — the ndjson
+    // under memory/audit/ deliberately survives (huntianAgent.md §sessions).
+    getGlobalAuditLog()?.clear(chatSessionId);
     // Chat GC = delete sessions/<id>/ (plan, deferred, todo, tool spills).
-    // The audit log under memory/audit/ deliberately survives (huntianAgent.md).
     void huntianBridge.get()?.huntianSessionDelete?.(chatSessionId).catch(() => {});
   }
 

@@ -34,6 +34,21 @@ export interface StepSessionResolution {
   error?: string;
 }
 
+/** Step-boundary sink — the driver maps these onto audit records (spec.md §3.1). */
+export interface WaveStepEvent {
+  type: 'step-start' | 'step-end';
+  planId: string;
+  stepId: string;
+  title?: string;
+  hosts?: string[];
+  capabilityId?: string;
+  /** step-end only: the terminal status the step landed on. */
+  status?: 'done' | 'failed' | 'skipped';
+  /** step-end only: failure/skip reason. */
+  reason?: string;
+  durationMs?: number;
+}
+
 export interface WaveSchedulerDeps {
   runner: ToolRunner;
   /** Conversation context handed to tool executors (same as the loop's step messages). */
@@ -49,6 +64,8 @@ export interface WaveSchedulerDeps {
    * else start one from vault credentials (driver-provided, spec.md §3.1).
    */
   resolveSession?: (host: string, step: PlanStep) => Promise<StepSessionResolution>;
+  /** Optional audit sink for step boundaries (start/end, duration, reason). */
+  onStepEvent?: (event: WaveStepEvent) => void;
 }
 
 export interface WaveSchedulerResult {
@@ -146,15 +163,39 @@ export async function executePlan(
     } as AgentEvent);
   };
 
+  /** Set when the step-start event fired; step-end durations derive from it. */
+  let currentStepStartedAt: number | undefined;
+
+  const endStep = (
+    stepId: string,
+    status: 'done' | 'failed' | 'skipped',
+    reason?: string,
+    withDuration = true,
+  ) => {
+    deps.onStepEvent?.({
+      type: 'step-end',
+      planId,
+      stepId,
+      status,
+      ...(reason ? { reason } : {}),
+      ...(withDuration && currentStepStartedAt !== undefined
+        ? { durationMs: Date.now() - currentStepStartedAt }
+        : {}),
+    });
+  };
+
   /** Failure cascade (spec.md §3.1): dependents are skipped, the plan pauses. */
   const markFailed = (stepId: string, reason: string) => {
     failed.push({ stepId, reason });
     store.setStepStatus(planId, stepId, 'failed', reason);
+    endStep(stepId, 'failed', reason);
     const current = store.getById(planId);
     if (current) {
       for (const dependent of store.dependentsOf(current, stepId)) {
         if (dependent.status === 'done' || dependent.status === 'failed') continue;
-        store.setStepStatus(planId, dependent.id, 'skipped', `Dependency ${stepId} failed.`);
+        const skipReason = `Dependency ${stepId} failed.`;
+        store.setStepStatus(planId, dependent.id, 'skipped', skipReason);
+        endStep(dependent.id, 'skipped', skipReason, false);
         skipped.push(dependent.id);
       }
     }
@@ -164,6 +205,7 @@ export async function executePlan(
 
   const order = topologicalOrder(initial.steps);
   for (const step of order) {
+    currentStepStartedAt = undefined;
     if (deps.signal.aborted) {
       aborted = true;
       break;
@@ -184,6 +226,15 @@ export async function executePlan(
 
     store.setStepStatus(planId, live.id, 'running');
     emitUpdate(live.id, 'running');
+    deps.onStepEvent?.({
+      type: 'step-start',
+      planId,
+      stepId: live.id,
+      title: live.title,
+      hosts: [...live.hosts],
+      ...(live.invocation ? { capabilityId: live.invocation.capabilityId } : {}),
+    });
+    currentStepStartedAt = Date.now();
 
     if (!live.invocation) {
       markFailed(live.id, 'Step has no frozen invocation.');
@@ -233,6 +284,7 @@ export async function executePlan(
       break;
     }
     store.setStepStatus(planId, live.id, 'done');
+    endStep(live.id, 'done');
     done.push(live.id);
     emitUpdate(live.id, 'completed');
   }

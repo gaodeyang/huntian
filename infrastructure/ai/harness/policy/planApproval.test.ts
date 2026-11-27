@@ -6,6 +6,7 @@ import {
   buildPlanApprovalRequest,
   requestPlanApproval,
   toPlanStepViews,
+  type PlanApprovalEvent,
 } from './planApproval';
 import {
   OpsPlanStore,
@@ -258,4 +259,44 @@ test('requestPlanApproval for a missing plan never raises a card', async () => {
   });
   assert.equal(gate.requests.length, 0);
   assert.equal(outcome.status, 'cancelled');
+});
+
+// --- audit event sink ----------------------------------------------------------------
+
+test('onEvent reports one approval per decision plus the net plan transition', async () => {
+  const { store, grants } = setup([makeStep('s1'), makeStep('s2', { dependsOn: ['s1'] })]);
+  const events: PlanApprovalEvent[] = [];
+
+  await applyPlanAnswer('plan-1', answered('int-1', {
+    decisions: { s1: 'approved', s2: 'rejected' },
+  }), { planStore: store, grants, onEvent: event => events.push(event) });
+
+  // Partial approval keeps the plan executable for the surviving steps —
+  // only an all-rejected plan transitions to 'rejected'.
+  assert.deepEqual(
+    events.map(event => [event.type, event.stepId ?? event.status, event.decision ?? '']),
+    [
+      ['approval', 's1', 'approved'],
+      ['approval', 's2', 'rejected'],
+      ['plan', 'approved', ''],
+    ],
+  );
+  assert.match(events[2].summary!, /1 approved, 1 rejected/);
+});
+
+test('onEvent reports a non-answered outcome as a plan transition only', async () => {
+  const { store, grants } = setup([makeStep('s1')]);
+  const events: PlanApprovalEvent[] = [];
+
+  await applyPlanAnswer('plan-1', {
+    interactionId: 'int-1',
+    status: 'deferred',
+    answeredAt: 2,
+  }, { planStore: store, grants, onEvent: event => events.push(event) });
+
+  assert.equal(events.length, 1);
+  assert.deepEqual(
+    { type: events[0].type, status: events[0].status },
+    { type: 'plan', status: 'deferred' },
+  );
 });

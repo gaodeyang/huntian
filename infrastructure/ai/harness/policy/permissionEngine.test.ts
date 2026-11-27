@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createPermissionMiddleware } from '../middleware/permissionMiddleware';
+import {
+  createPermissionMiddleware,
+  type PermissionDecisionEvent,
+} from '../middleware/permissionMiddleware';
 import type { ActingContext, ActingOutcome } from '../middleware/types';
 import {
   setActivePermissionGrants,
@@ -543,4 +546,78 @@ test('the per-call permissionMode overrides the middleware default', async () =>
   );
   assert.equal(outcome.output.type, 'execution-denied');
   assert.equal(outcome.preview, 'Observer mode blocks write operations.');
+});
+
+// --- onDecision audit hook ------------------------------------------------------
+
+test('onDecision fires once per call for deny, approved ask and allow', async () => {
+  setActivePermissionGrants([]);
+  try {
+    const engine = new PermissionEngine({
+      rules: [
+        {
+          id: 'deny-exec',
+          behavior: 'deny',
+          capabilityId: 'terminal.execute',
+          commandPattern: 'systemctl *',
+          reason: 'Restarts are forbidden by policy.',
+        },
+        { id: 'ask-put', behavior: 'ask', capabilityId: 'sftp.put' },
+      ],
+    });
+    const seen: Array<PermissionDecisionEvent & { chatSessionId: string }> = [];
+    const middleware = createPermissionMiddleware({
+      engine,
+      permissionMode: 'confirm',
+      requestApproval: recordingApproval(true).fn,
+      onDecision: (ctx, event) => { seen.push({ ...event, chatSessionId: ctx.chatSessionId }); },
+    });
+
+    // DENY by rule.
+    await middleware.onActing!(actingContext(), async () => sentinel);
+    // ASK resolved as approved.
+    await middleware.onActing!(
+      actingContext(
+        {},
+        { toolCallId: 'call-2', toolName: 'sftp_put', capabilityId: 'sftp.put', args: { path: '/tmp/x' }, policy: { write: true } },
+      ),
+      async () => sentinel,
+    );
+    // ALLOW by mode default.
+    await middleware.onActing!(
+      actingContext(
+        { permissionMode: 'bypass' },
+        { toolCallId: 'call-3', toolName: 'demo_read', capabilityId: 'demo.read', args: {} },
+      ),
+      async () => sentinel,
+    );
+
+    assert.deepEqual(seen.map(event => event.decision.behavior), ['deny', 'ask', 'allow']);
+    assert.equal(seen[0].decision.ruleId, 'deny-exec');
+    assert.equal(seen[0].approval, undefined);
+    assert.equal(seen[1].approval, 'approved');
+    assert.equal(seen[2].decision.source, 'mode');
+    assert.ok(seen.every(event => event.chatSessionId === 'chat-1'));
+  } finally {
+    setActivePermissionGrants([]);
+  }
+});
+
+test('onDecision reports a denied approval before the synthetic refusal', async () => {
+  setActivePermissionGrants([]);
+  const engine = new PermissionEngine({
+    rules: [{ id: 'ask-exec', behavior: 'ask', capabilityId: 'terminal.execute' }],
+  });
+  const seen: PermissionDecisionEvent[] = [];
+  const middleware = createPermissionMiddleware({
+    engine,
+    permissionMode: 'confirm',
+    requestApproval: recordingApproval(false).fn,
+    onDecision: (_ctx, event) => { seen.push(event); },
+  });
+  const outcome = await middleware.onActing!(actingContext(), async () => sentinel);
+  assert.equal(outcome.output.type, 'execution-denied');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].decision.behavior, 'ask');
+  assert.equal(seen[0].approval, 'denied');
 });

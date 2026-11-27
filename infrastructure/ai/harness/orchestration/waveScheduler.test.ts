@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { executePlan, topologicalOrder } from './waveScheduler';
-import type { StepSessionResolution, WaveSchedulerDeps } from './waveScheduler';
+import type { StepSessionResolution, WaveSchedulerDeps, WaveStepEvent } from './waveScheduler';
 import { OpsPlanStore, invocationHash, type OpsPlan, type PlanStep } from '../policy/planStore';
 import type { AgentEvent } from '../types';
 import type { ActingOutcome } from '../middleware/types';
@@ -319,4 +319,41 @@ test('plan_update events carry per-step identity and status', async () => {
     ['s1', 'done', undefined],
     ['s2', 'done', ['s1']],
   ]);
+});
+
+// --- audit step-event sink -----------------------------------------------------------
+
+test('onStepEvent observes start/end boundaries and the failure cascade', async () => {
+  const { runner } = fakeRunner({
+    outcomeFor: call => (call.plan?.stepId === 's2' ? errOutcome('boom') : okOutcome()),
+  });
+  const stepEvents: WaveStepEvent[] = [];
+  const { deps } = setup(planOf([
+    makeStep('s1'),
+    makeStep('s2', { dependsOn: ['s1'] }),
+    makeStep('s3', { dependsOn: ['s2'] }),
+  ]), { runner, onStepEvent: event => stepEvents.push(event) });
+
+  await executePlan('plan-1', deps);
+
+  assert.deepEqual(
+    stepEvents.map(event => `${event.type}:${event.stepId}${event.status ? `:${event.status}` : ''}`),
+    [
+      'step-start:s1',
+      'step-end:s1:done',
+      'step-start:s2',
+      'step-end:s2:failed',
+      'step-end:s3:skipped',
+    ],
+  );
+  const start = stepEvents[0];
+  assert.equal(start.planId, 'plan-1');
+  assert.equal(start.title, 'Step s1');
+  assert.deepEqual(start.hosts, ['10.0.0.1']);
+  assert.equal(start.capabilityId, 'terminal.execute');
+  assert.equal(typeof stepEvents[1].durationMs, 'number');
+  assert.equal(stepEvents[3].reason, 'boom');
+  assert.equal(stepEvents[4].reason, 'Dependency s2 failed.');
+  // A skipped dependent never ran — it must not carry the failed step's duration.
+  assert.equal(stepEvents[4].durationMs, undefined);
 });

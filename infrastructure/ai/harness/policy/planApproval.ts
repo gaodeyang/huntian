@@ -28,11 +28,26 @@ import {
 } from './planStore';
 import type { InMemoryPlanGrantStore } from './permissionEngine';
 
+/** Approval-transition sink — the driver maps these onto audit records. */
+export interface PlanApprovalEvent {
+  /** 'approval' = one per-step decision; 'plan' = the batch's net outcome. */
+  type: 'approval' | 'plan';
+  planId: string;
+  stepId?: string;
+  /** approval events: the user's per-step decision. */
+  decision?: 'approved' | 'rejected' | 'edited';
+  /** plan events: resulting plan status, or the non-answered interaction status. */
+  status?: string;
+  summary?: string;
+}
+
 export interface PlanApprovalDeps {
   planStore?: OpsPlanStore;
   grants?: InMemoryPlanGrantStore;
   /** Injectable for tests (same pattern as askUserTool). */
   requestInteraction?: typeof defaultRequestInteraction;
+  /** Optional audit sink for approval decisions and plan transitions. */
+  onEvent?: (event: PlanApprovalEvent) => void;
 }
 
 export interface PlanApprovalOptions {
@@ -153,11 +168,13 @@ export async function applyPlanAnswer(
       timeout: `Approval of plan ${planId} timed out; it remains awaiting approval.`,
       cancelled: `Approval of plan ${planId} was cancelled because the turn is stopping.`,
     };
+    const summary = byStatus[answer.status] ?? `Plan ${planId} was not approved.`;
+    deps.onEvent?.({ type: 'plan', planId, status: answer.status, summary });
     return {
       status: answer.status,
       plan,
       contradictions: [],
-      summary: byStatus[answer.status] ?? `Plan ${planId} was not approved.`,
+      summary,
     };
   }
 
@@ -187,6 +204,9 @@ export async function applyPlanAnswer(
   const decisions = answer.decisions ?? {};
   const contradictions = store.detectContradictions(planId, decisions);
   store.applyDecisions(planId, decisions);
+  for (const [stepId, decision] of Object.entries(decisions)) {
+    deps.onEvent?.({ type: 'approval', planId, stepId, decision });
+  }
 
   // 3. Issue one-shot grants for every approved frozen invocation.
   const updated = store.getById(planId);
@@ -201,11 +221,13 @@ export async function applyPlanAnswer(
     }
   }
 
+  const summary = updated ? summarize(updated) : `Plan ${planId} was removed during approval.`;
+  deps.onEvent?.({ type: 'plan', planId, status: updated?.status ?? 'removed', summary });
   return {
     status: 'answered',
     plan: updated,
     contradictions,
-    summary: updated ? summarize(updated) : `Plan ${planId} was removed during approval.`,
+    summary,
   };
 }
 

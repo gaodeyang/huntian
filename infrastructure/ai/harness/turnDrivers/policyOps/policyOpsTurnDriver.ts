@@ -57,9 +57,12 @@ import { MiddlewareChain } from '../../middleware/chain';
 import { createPermissionMiddleware } from '../../middleware/permissionMiddleware';
 import { createToolResultEvictionMiddleware } from '../../middleware/toolResultEvictionMiddleware';
 import { createPlanModeMiddleware } from '../../middleware/planModeMiddleware';
+import { createAuditMiddleware } from '../../middleware/auditMiddleware';
 import { PermissionEngine } from '../../policy/permissionEngine';
 import { globalOpsPlanStore, sharedPlanGrantStore } from '../../policy/planStore';
 import { initGlobalPlanPersistence } from '../../policy/planPersistence';
+import { initGlobalAuditLog } from '../../policy/auditLog';
+import type { ActingContext } from '../../middleware/types';
 import { requestInteraction } from '../../../shared/interaction/gate';
 import type { StepSessionResolution } from '../../orchestration/waveScheduler';
 import type { MiddlewareBase } from '../../middleware/types';
@@ -203,6 +206,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // Idempotent: hydrates plans + parked questions from disk before the turn
   // reads the store (spec.md §3 — plans survive restarts).
   await initGlobalPlanPersistence();
+  // Durable execution audit (spec.md §3.1); undefined without the preload
+  // surface, in which case the turn simply runs without audit records.
+  const auditLog = initGlobalAuditLog();
   if (huntianBridge.aiMcpUpdateSessions) {
     // The bridge surface requires hostId; harness session info keeps it optional.
     await huntianBridge.aiMcpUpdateSessions(
@@ -260,6 +266,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       emit: event => ctx.emit(event),
       permissionMode: effectivePermissionMode,
       pushUserNotice: text => userNotices.push(text),
+      ...(auditLog ? { audit: auditLog } : {}),
       // v1 session acquisition (spec.md §3.1): bind the step to an already-open
       // session for the host; starting one from vault credentials arrives with
       // the data home (Phase 10). No match is a STEP failure, never a plan abort.
@@ -284,15 +291,57 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // HuntianAgent/policy/rules.json arrives with the data home (Phase 10);
   // until then the engine runs on the shipped builtin rules.
   const permissionEngine = new PermissionEngine({ planGrants: sharedPlanGrantStore });
+  // Shared identity fields for permission-decision audit records (spec.md §11:
+  // the export must show the decision behind every call).
+  const auditCallBase = (ctx: ActingContext) => ({
+    turnId: ctx.turnId,
+    capabilityId: ctx.call.capabilityId,
+    toolName: ctx.call.toolName,
+    toolCallId: ctx.call.toolCallId,
+    ...(ctx.call.plan ? { planId: ctx.call.plan.planId, stepId: ctx.call.plan.stepId } : {}),
+    ...(ctx.call.target ? { target: ctx.call.target } : {}),
+  });
   const middleware: MiddlewareBase[] = [
     createPermissionMiddleware({
       engine: permissionEngine,
       permissionMode: effectivePermissionMode,
+      ...(auditLog
+        ? {
+          onDecision: (ctx, event) => {
+            auditLog.record(sessionId, {
+              ...auditCallBase(ctx),
+              kind: 'permission-decision',
+              decision: {
+                behavior: event.decision.behavior,
+                ...(event.decision.ruleId ? { ruleId: event.decision.ruleId } : {}),
+                source: event.decision.source,
+                reason: event.decision.reason,
+                ...(event.approval ? { approval: event.approval } : {}),
+              },
+            });
+          },
+        }
+        : {}),
     }),
     createToolResultEvictionMiddleware(),
-    // Registered last = outermost in onActing: the plan-mode denial must
+    // Outside the permission middleware in onActing: the plan-mode denial must
     // short-circuit before the permission engine spends grants or raises cards.
-    createPlanModeMiddleware(),
+    createPlanModeMiddleware({
+      ...(auditLog
+        ? {
+          onDenial: (ctx, reason) => {
+            auditLog.record(sessionId, {
+              ...auditCallBase(ctx),
+              kind: 'permission-decision',
+              decision: { behavior: 'deny', source: 'plan-mode', reason },
+            });
+          },
+        }
+        : {}),
+    }),
+    // Registered last = outermost: the audit middleware observes every call,
+    // including the ones the middlewares above deny inside it (spec.md §3.1).
+    ...(auditLog ? [createAuditMiddleware({ audit: auditLog })] : []),
   ];
   const middlewareChain = new MiddlewareChain(middleware);
   const resolveTarget = (args: Record<string, unknown>) => {
@@ -787,11 +836,20 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     }
   } catch (err) {
     console.error('[huntian-AI] turn error:', err);
+    auditLog?.record(sessionId, {
+      kind: 'error',
+      turnId: ctx.turnId,
+      isError: true,
+      message: err instanceof Error ? err.message : String(err),
+    });
     ui.reportStreamError(sessionId, signal, err);
   } finally {
     ui.updateLastMessage(sessionId, msg => msg.statusText ? { ...msg, statusText: '' } : msg);
     ui.setStreamingForScope(sessionId, false);
     context.autoTitleSession(sessionId, context.titleText ?? trimmed);
+    // The turn's audit records are durably appended before it counts as over
+    // (huntianAgent.md §sessions — the audit is the replayable source).
+    await auditLog?.flush(sessionId).catch(() => {});
   }
 }
 
