@@ -54,6 +54,8 @@ const CHANNELS = Object.freeze({
   contributionIcon: "huntian:plugins:contribution-icon",
   contributionsChanged: "huntian:plugins:contributions-changed",
   executeCommand: "huntian:plugins:execute-command",
+  tools: "huntian:plugins:tools",
+  toolInvoke: "huntian:plugins:tool-invoke",
   updateSetting: "huntian:plugins:update-setting",
   resetSetting: "huntian:plugins:reset-setting",
   setEnvironment: "huntian:plugins:set-environment",
@@ -813,6 +815,14 @@ function registerPluginBridge(ipcMain, options) {
       source: "renderer",
       context: payload?.context,
     });
+  });
+  handlePassive(CHANNELS.tools, [], async (_activeManager, payload) => {
+    if (!contributionService) return [];
+    return contributionService.listTools(payload ?? {});
+  });
+  handle(CHANNELS.toolInvoke, async (_activeManager, payload) => {
+    if (!contributionService) throw new Error("Plugin contributions are unavailable");
+    return contributionService.invokeTool(payload?.pluginId, payload?.name, payload?.args);
   });
   handle(CHANNELS.updateSetting, async (_activeManager, payload) => {
     if (!contributionService) throw new Error("Plugin contributions are unavailable");

@@ -59,6 +59,20 @@ import { createToolResultEvictionMiddleware } from '../../middleware/toolResultE
 import { createPlanModeMiddleware } from '../../middleware/planModeMiddleware';
 import { createAuditMiddleware } from '../../middleware/auditMiddleware';
 import { PermissionEngine } from '../../policy/permissionEngine';
+import type { SelfCheckRegistry } from '../../policy/permissionEngine';
+import {
+  createBridgeMcpPoolBridge,
+  getMcpToolPool,
+} from '../../mcpClient/mcpToolPool';
+import type { McpBridgeSurface } from '../../mcpClient/mcpToolPool';
+import {
+  createBridgePluginToolBridge,
+  createPluginToolPool,
+} from '../../externalTools/pluginToolPool';
+import type { PluginBridgeSurface } from '../../externalTools/pluginToolPool';
+import { mergeExternalToolSnapshots } from '../../externalTools/merge';
+import { EMPTY_EXTERNAL_TOOL_SNAPSHOT } from '../../externalTools/types';
+import type { ExternalToolSnapshot } from '../../externalTools/types';
 import { globalOpsPlanStore, sharedPlanGrantStore } from '../../policy/planStore';
 import { initGlobalPlanPersistence } from '../../policy/planPersistence';
 import { initGlobalAuditLog } from '../../policy/auditLog';
@@ -273,6 +287,35 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     } as AgentEvent);
     ctx.emit(partial);
   };
+  // Phase 9 — external tools (spec.md §8). The MCP pool is refreshed before
+  // the tool surface is built, so the discovered tools are in the model's
+  // first request. An unreachable server falls back to its cached tool list
+  // (badged stale) instead of dropping out of the pool.
+  const mcpPoolBridge = createBridgeMcpPoolBridge(
+    huntianBridge as typeof huntianBridge & McpBridgeSurface,
+  );
+  const mcpPool = mcpPoolBridge
+    ? getMcpToolPool(sessionId, { bridge: mcpPoolBridge })
+    : undefined;
+  if (mcpPool) {
+    await mcpPool.refresh().catch(() => undefined);
+  }
+  // Plugin-contributed tools (spec.md §8.2) are the second external source.
+  // The pool holds no connection state, so it is built per turn and refreshed
+  // once; the snapshot then stays stable across the loop's steps.
+  const pluginToolBridge = createBridgePluginToolBridge(
+    huntianBridge as typeof huntianBridge & PluginBridgeSurface,
+  );
+  const pluginPool = pluginToolBridge ? createPluginToolPool(pluginToolBridge) : undefined;
+  if (pluginPool) {
+    await pluginPool.refresh().catch(() => undefined);
+  }
+  // The two sources are merged so a model-visible name is unique across both;
+  // an MCP server and a plugin can otherwise sanitize to the same name.
+  const externalTools = (): ExternalToolSnapshot => mergeExternalToolSnapshots(
+    mcpPool?.snapshot() ?? EMPTY_EXTERNAL_TOOL_SNAPSHOT,
+    pluginPool?.snapshot() ?? EMPTY_EXTERNAL_TOOL_SNAPSHOT,
+  );
   const toolsBundle = createPolicyOpsToolsBundle({
     bridge: huntianBridge,
     getExecutorContext,
@@ -285,6 +328,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     agentKind: context.agentKind,
     allowedCapabilityIds: context.allowedCapabilityIds,
     turnId: ctx.turnId,
+    externalTools: () => externalTools(),
     ...(singleSession
       ? {
         interactionScope: {
@@ -349,7 +393,19 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // and guards the context budget on executed results. Rule persistence in
   // HuntianAgent/policy/rules.json arrives with the data home (Phase 10);
   // until then the engine runs on the shipped builtin rules.
-  const permissionEngine = new PermissionEngine({ planGrants: sharedPlanGrantStore });
+  // An external tool that declares itself safe opts out of the conservative
+  // default self-check explicitly (§2.1) — the opt-out is registered per
+  // capability id, so it can never widen the blast radius of another tool.
+  const externalSelfChecks: SelfCheckRegistry = {};
+  for (const binding of externalTools().bindings) {
+    if (binding.policy.selfCheck === 'none') {
+      externalSelfChecks[binding.capabilityId] = 'none';
+    }
+  }
+  const permissionEngine = new PermissionEngine({
+    planGrants: sharedPlanGrantStore,
+    selfChecks: externalSelfChecks,
+  });
   // Shared identity fields for permission-decision audit records (spec.md §11:
   // the export must show the decision behind every call).
   const auditCallBase = (ctx: ActingContext) => ({

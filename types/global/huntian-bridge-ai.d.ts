@@ -28,6 +28,36 @@ declare global {
     subagents: { maxDepth: number; maxConcurrent: number };
   }
 
+  /**
+   * One MCP server registration (spec.md §8.1).
+   *
+   * A config value is either a literal string or a `{ secretRef }` handle —
+   * the plaintext never crosses into the renderer.
+   */
+  type HuntianMcpConfigValue = string | { secretRef: string };
+
+  interface HuntianMcpServerConfig {
+    name: string;
+    transport: 'stdio' | 'http';
+    command?: string;
+    args?: string[];
+    env?: Record<string, HuntianMcpConfigValue>;
+    url?: string;
+    headers?: Record<string, HuntianMcpConfigValue>;
+    enabled?: boolean;
+  }
+
+  /** The last successful `tools/list` for one server, cached on disk. */
+  interface HuntianMcpToolCache {
+    fetchedAt: number;
+    tools: Array<{
+      name: string;
+      description?: string;
+      inputSchema?: unknown;
+      annotations?: Record<string, unknown>;
+    }>;
+  }
+
   /** A parsed `agents/<name>.md` role definition. */
   interface HuntianAgentDefinition {
     name: string;
@@ -62,6 +92,29 @@ declare global {
     // Subagent role definitions (<userData>/HuntianAgent/agents/<name>.md).
     huntianAgentListAgentDefs?(): Promise<{ ok: boolean; definitions?: HuntianAgentDefinition[]; error?: string }>;
     huntianAgentGetAgentDef?(name: string): Promise<{ ok: boolean; definition?: HuntianAgentDefinition | null; error?: string }>;
+
+    // MCP servers (spec.md §8.1) — registrations, tool cache, stdio + http transports.
+    huntianMcpListServers?(): Promise<{ ok: boolean; servers?: HuntianMcpServerConfig[]; error?: string }>;
+    huntianMcpSetServers?(servers: HuntianMcpServerConfig[]): Promise<{ ok: boolean; servers?: HuntianMcpServerConfig[]; error?: string }>;
+    huntianMcpReadToolCache?(serverName: string): Promise<{ ok: boolean; cache?: HuntianMcpToolCache | null; error?: string }>;
+    huntianMcpWriteToolCache?(serverName: string, tools: HuntianMcpToolCache['tools']): Promise<{ ok: boolean; error?: string }>;
+    huntianMcpOpenStdio?(serverName: string): Promise<{ ok: boolean; handle?: string; serverName?: string; error?: string }>;
+    huntianMcpCloseStdio?(handle: string): Promise<{ ok: boolean; error?: string }>;
+    huntianMcpHttpRequest?(serverName: string, request: {
+      url: string;
+      method?: 'GET' | 'POST' | 'DELETE';
+      headers?: Record<string, string>;
+      body?: string;
+    }): Promise<{ ok: boolean; status?: number; headers?: Record<string, string>; body?: string; error?: string }>;
+    huntianMcpPutSecret?(value: string): Promise<{ ok: boolean; secretRef?: string; error?: string }>;
+    huntianMcpDeleteSecret?(secretRef: string): Promise<{ ok: boolean; error?: string }>;
+    /** Writes one JSON-RPC message into a spawned stdio server. */
+    huntianMcpStdioWrite?(handle: string, payload: unknown): boolean;
+    /** Subscribes to the stdio server's stdout lines. Returns an unsubscribe. */
+    huntianMcpStdioSubscribe?(handle: string, listener: (line: string) => void): () => void;
+    /** Fires when the stdio server exits or the channel fails. Returns an unsubscribe. */
+    huntianMcpStdioOnExit?(handle: string, listener: (info: { code: number | null; signal: string | null; error?: string }) => void): () => void;
+    huntianMcpStdioClose?(handle: string): boolean;
 
     // AI / external agents
     aiPrivacyStatus?(): Promise<{ ok: boolean; enabled?: boolean; error?: string }>;

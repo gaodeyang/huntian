@@ -16,6 +16,7 @@ import type { AgentEvent } from '../../../types';
 import type { PolicyOpsToolSpec, PolicyOpsToolsBundle } from '../opsTools';
 import { createEquippedToolsController } from './toolGroups';
 import type { CattyToolContext } from '../../../cattyRuntimeContext';
+import { EMPTY_EXTERNAL_TOOL_SNAPSHOT } from '../../../externalTools/types';
 import { MiddlewareChain } from '../../../middleware/chain';
 import { createToolResultEvictionMiddleware } from '../../../middleware/toolResultEvictionMiddleware';
 import { createToolRunner } from '../toolExecutor';
@@ -71,6 +72,9 @@ function parentBundle(): PolicyOpsToolsBundle {
     registerHarnessTool: () => {},
     isKnownTool: (toolName: string) => toolName in tools,
     isToolEquipped: (toolName: string) => toolName in tools,
+    externalTools: () => EMPTY_EXTERNAL_TOOL_SNAPSHOT,
+    externalBindingFor: () => undefined,
+    externalToolNameForCapability: () => undefined,
   };
 }
 

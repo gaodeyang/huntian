@@ -694,6 +694,92 @@ function setExternalMcpHooks(hooks = null) {
     : null;
 }
 
+// ── A2A agent transport (docs/huntian/spec.md §8.3) ─────────────────────────
+// External-token sockets may drive the in-app agent through agent.* JSON-RPC
+// methods. The plugin host supplies a lazily-resolved A2A service; each socket
+// gets its own isolated peer identity, and every in-flight request is tracked
+// so a $/cancelRequest notification can abort exactly that request.
+let a2aAgentServiceGetter = null;
+const a2aPeers = new Map(); // socket -> { peer, inflight: Map<id, AbortController> }
+const A2A_MAX_INFLIGHT_PER_SOCKET = 64;
+
+function setA2AAgentService(getter) {
+  a2aAgentServiceGetter = typeof getter === "function" ? getter : null;
+}
+
+function cancelA2ARequest(socket, params) {
+  const entry = a2aPeers.get(socket);
+  if (!entry) return;
+  const requestId = params?.requestId !== undefined ? params.requestId : params?.id;
+  if (requestId === undefined || requestId === null) return;
+  try {
+    entry.inflight.get(requestId)?.abort();
+  } catch {}
+}
+
+async function handleA2AAgentRequest(socket, id, method, params) {
+  const writeError = (code, message, data) => {
+    if (socket.destroyed) return;
+    try {
+      socket.write(JSON.stringify({
+        jsonrpc: "2.0", id, error: { code, message, ...(data !== undefined ? { data } : {}) },
+      }) + "\n");
+    } catch {}
+  };
+  const service = a2aAgentServiceGetter?.();
+  if (!service) {
+    writeError(-32601, `Unknown method: ${method}`);
+    return;
+  }
+  if (!externalMcpActivityHook?.isEnabled?.()) {
+    writeError(-32001, "External MCP is disabled. Re-enable it in Huntian Settings → AI.");
+    return;
+  }
+  let entry = a2aPeers.get(socket);
+  if (!entry) {
+    let peer;
+    try {
+      peer = service.attachPeer();
+    } catch (error) {
+      writeError(typeof error?.code === "number" ? error.code : -32603, error?.message || "A2A peer unavailable");
+      return;
+    }
+    entry = { peer, inflight: new Map() };
+    a2aPeers.set(socket, entry);
+    const cleanup = () => {
+      if (a2aPeers.get(socket) !== entry) return;
+      a2aPeers.delete(socket);
+      for (const controller of entry.inflight.values()) {
+        try { controller.abort(); } catch {}
+      }
+      entry.inflight.clear();
+      try { service.detachPeer(peer.peerId); } catch {}
+    };
+    socket.once("close", cleanup);
+    socket.once("end", cleanup);
+    socket.once("error", cleanup);
+  }
+  if (entry.inflight.size >= A2A_MAX_INFLIGHT_PER_SOCKET) {
+    writeError(-32008, "Too many concurrent agent requests");
+    return;
+  }
+  const controller = new AbortController();
+  entry.inflight.set(id, controller);
+  try {
+    externalMcpActivityHook?.recordActivity?.({ method, chatSessionId: EXTERNAL_MCP_CHAT_SESSION_ID });
+  } catch {}
+  try {
+    const result = await entry.peer.handleCall(method, params ?? {}, controller.signal);
+    entry.inflight.delete(id);
+    if (socket.destroyed) return;
+    socket.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+  } catch (error) {
+    entry.inflight.delete(id);
+    const code = typeof error?.code === "number" ? error.code : -32603;
+    writeError(code, error?.message || String(error), error?.data);
+  }
+}
+
 function notifyExternalMcpActivity(method, params) {
   try {
     const chatSessionId = params?.chatSessionId || null;
@@ -1449,7 +1535,13 @@ async function handleMessage(socket, line) {
 
   const { id, method, params } = msg;
   debugLog("handleMessage", { id, method });
-  if (id == null || !method) return;
+  // $/cancelRequest is a notification (no id) that aborts one in-flight A2A
+  // agent request; it is the only notification handled here, and only once
+  // the socket is authenticated.
+  const isCancelNotification = id == null && method === "$/cancelRequest";
+  if (id == null || !method) {
+    if (!isCancelNotification || !authenticatedSockets.has(socket)) return;
+  }
 
   // ── Authentication gate ──
   // The first message from any connection MUST be auth/verify with the correct token.
@@ -1497,6 +1589,20 @@ async function handleMessage(socket, line) {
       socket.write(response);
       socket.destroy();
     }
+    return;
+  }
+
+  if (isCancelNotification) {
+    if (externalMcpSockets.has(socket)) cancelA2ARequest(socket, params);
+    return;
+  }
+
+  // A2A: external-token sockets drive the in-app agent through agent.*
+  // (docs/huntian/spec.md §8.3). Handled before the chatSessionId forcing
+  // below — agent params carry opaque handles, not a chat session id, and
+  // their contract shapes forbid additional properties.
+  if (externalMcpSockets.has(socket) && typeof method === "string" && method.startsWith("agent.")) {
+    await handleA2AAgentRequest(socket, id, method, params);
     return;
   }
 
@@ -2706,6 +2812,7 @@ module.exports = {
   setMainWindowGetter,
   setVaultAgentInvoker,
   setExternalMcpHooks,
+  setA2AAgentService,
   disconnectExternalMcpClients,
   issueExternalMcpAuthToken,
   attachExternalMcpClient,

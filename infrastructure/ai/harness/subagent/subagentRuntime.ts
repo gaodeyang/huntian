@@ -14,6 +14,8 @@ import { PermissionEngine } from '../policy/permissionEngine';
 import type { AuditSink } from '../policy/auditLog';
 import { runPolicyOpsLoop } from '../turnDrivers/policyOps/policyOpsLoop';
 import { buildToolDeclarations, type PolicyOpsToolsBundle } from '../turnDrivers/policyOps/opsTools';
+import { externalToolDeclaration } from '../turnDrivers/policyOps/opsTools/externalTools';
+import type { ExternalToolBinding, ExternalToolSnapshot } from '../externalTools/types';
 import {
   ASK_USER_TOOL_NAME,
   askUserDeclaration,
@@ -104,13 +106,29 @@ export function createSubagentBundle(options: CreateSubagentBundleOptions): Poli
   };
   if (options.spawnTool) metaTools[AGENT_SPAWN_TOOL_NAME] = options.spawnTool.tool;
 
+  /**
+   * The external tools the child may call.
+   *
+   * An external tool has no catalog spec; its synthetic capability id
+   * (`mcp:<server>.<tool>`) is what a role definition names, so the child
+   * never inherits a tool the parent has but the definition does not list.
+   */
+  const externalBindings = (): ExternalToolBinding[] =>
+    options.parentBundle.externalTools().bindings.filter(binding => allowed.has(binding.capabilityId));
+
   const buildTools = (): Record<string, CattyToolsBundle['tools'][string]> => {
     const active: Record<string, CattyToolsBundle['tools'][string]> = { ...metaTools };
     for (const [toolName, toolEntry] of Object.entries(options.parentBundle.buildTools())) {
-      const capabilityId = options.parentBundle.specByToolName.get(toolName)?.capabilityId;
-      // Harness meta tools have no capability id — they belong to the parent.
-      if (capabilityId === undefined) continue;
-      if (!allowed.has(capabilityId)) continue;
+      const catalogCapabilityId = options.parentBundle.specByToolName.get(toolName)?.capabilityId;
+      if (catalogCapabilityId !== undefined) {
+        if (!allowed.has(catalogCapabilityId)) continue;
+        active[toolName] = toolEntry;
+        continue;
+      }
+      const external = options.parentBundle.externalBindingFor(toolName);
+      // A harness meta tool has neither — those belong to the parent.
+      if (!external) continue;
+      if (!allowed.has(external.capabilityId)) continue;
       active[toolName] = toolEntry;
     }
     return active;
@@ -123,6 +141,9 @@ export function createSubagentBundle(options: CreateSubagentBundleOptions): Poli
     );
     return [
       ...buildToolDeclarations(activeSpecs),
+      ...externalBindings()
+        .filter(binding => Boolean(tools[binding.name]))
+        .map(externalToolDeclaration),
       askUserDeclaration(),
       ...(options.spawnTool ? [options.spawnTool.declaration] : []),
     ];
@@ -132,6 +153,19 @@ export function createSubagentBundle(options: CreateSubagentBundleOptions): Poli
     ...options.parentBundle.specs.map(spec => spec.toolName),
     ...Object.keys(metaTools),
   ]);
+
+  const childExternalSnapshot = (): ExternalToolSnapshot => {
+    const bindings = externalBindings();
+    const groupIds = new Set(bindings.map(binding => binding.groupId));
+    const groups = options.parentBundle
+      .externalTools()
+      .groups.filter(group => groupIds.has(group.id))
+      .map(group => ({
+        ...group,
+        capabilityIds: group.capabilityIds.filter(capabilityId => allowed.has(capabilityId)),
+      }));
+    return { groups, bindings };
+  };
 
   return {
     tools: buildTools(),
@@ -146,13 +180,22 @@ export function createSubagentBundle(options: CreateSubagentBundleOptions): Poli
     equipped: options.parentBundle.equipped,
     buildDeclarations,
     buildTools,
-    isKnownTool: (toolName) => knownToolNames.has(toolName),
+    isKnownTool: (toolName) =>
+      knownToolNames.has(toolName)
+      || externalBindings().some(binding => binding.name === toolName),
     isToolEquipped: (toolName) => {
       if (metaTools[toolName]) return true;
       const capabilityId = options.parentBundle.specByToolName.get(toolName)?.capabilityId;
-      if (capabilityId === undefined) return false;
-      return allowed.has(capabilityId);
+      if (capabilityId !== undefined) return allowed.has(capabilityId);
+      const external = options.parentBundle.externalBindingFor(toolName);
+      if (external) return allowed.has(external.capabilityId);
+      return false;
     },
+    externalTools: childExternalSnapshot,
+    externalBindingFor: (toolName) =>
+      externalBindings().find(binding => binding.name === toolName),
+    externalToolNameForCapability: (capabilityId) =>
+      externalBindings().find(binding => binding.capabilityId === capabilityId)?.name,
     // A child's surface is fixed when it is built: the child's own spawn
     // tool is supplied by the caller, not registered from the inside.
     registerHarnessTool: () => {},

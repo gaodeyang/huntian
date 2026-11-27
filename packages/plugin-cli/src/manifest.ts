@@ -353,10 +353,46 @@ function validateOwnedContributionIds(manifest: PluginManifest): string[] {
   return errors;
 }
 
+const RESERVED_TOOL_RPC_METHODS = new Set([
+  "plugin.initialize",
+  "plugin.activate",
+  "plugin.deactivate",
+  "$/cancelRequest",
+  "$/progress",
+]);
+
+function validateToolContributions(manifest: PluginManifest): string[] {
+  const errors: string[] = [];
+  const tools = manifest.contributes?.tools ?? [];
+  const seenNames = new Set<string>();
+  for (const tool of tools) {
+    if (seenNames.has(tool.name)) {
+      errors.push(`Duplicate contributed tool name: ${tool.name}`);
+    } else {
+      seenNames.add(tool.name);
+    }
+    // The host re-checks this at dispatch (assertHostMethod); failing here
+    // gives the plugin author a packaging-time error instead of a runtime one.
+    if (
+      typeof tool.rpcMethod !== "string"
+      || tool.rpcMethod.length < 1
+      || tool.rpcMethod.length > 256
+      || tool.rpcMethod.startsWith("$/")
+      || RESERVED_TOOL_RPC_METHODS.has(tool.rpcMethod)
+    ) {
+      errors.push(
+        `Tool '${tool.name}' has an invalid or reserved rpcMethod: ${String(tool.rpcMethod)}`,
+      );
+    }
+  }
+  return errors;
+}
+
 function validateSemantics(manifest: PluginManifest): string[] {
   const errors = [
     ...findDuplicateIds(manifest),
     ...validateOwnedContributionIds(manifest),
+    ...validateToolContributions(manifest),
     ...validatePermissionResourceLimits(manifest),
   ];
   for (const [engine, range] of Object.entries(manifest.engines)) {
@@ -464,6 +500,11 @@ function validateSemantics(manifest: PluginManifest): string[] {
   );
   requirePermission(Boolean(manifest.contributes?.menus?.length), "menus", "Menu contributions");
   requirePermission(Boolean(manifest.contributes?.views?.length), "views", "View contributions");
+  requirePermission(
+    Boolean(manifest.contributes?.tools?.length),
+    "ai.agent.actions",
+    "Tool contributions",
+  );
   requirePermission(
     Boolean(manifest.companionExecutables?.length),
     "companion.execute",

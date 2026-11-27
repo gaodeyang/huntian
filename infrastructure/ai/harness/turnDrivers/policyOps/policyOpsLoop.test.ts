@@ -11,6 +11,7 @@ import type { AIPermissionMode, ChatMessage } from '../../../types';
 import type { CattyToolContext } from '../../cattyRuntimeContext';
 import type { ModelMessage } from 'ai';
 import { createEquippedToolsController } from './opsTools/toolGroups';
+import { EMPTY_EXTERNAL_TOOL_SNAPSHOT } from '../../externalTools/types';
 
 // --- helpers ---------------------------------------------------------------
 
@@ -104,6 +105,9 @@ function makeBundle(
     registerHarnessTool: () => {},
     isKnownTool: (toolName: string) => toolName in tools,
     isToolEquipped: (toolName: string) => toolName in tools,
+    externalTools: () => EMPTY_EXTERNAL_TOOL_SNAPSHOT,
+    externalBindingFor: () => undefined,
+    externalToolNameForCapability: () => undefined,
   };
 }
 

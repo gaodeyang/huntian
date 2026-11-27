@@ -340,6 +340,13 @@ export interface EquippedToolsController {
   readonly chatSessionId: string;
   get(): EquippedTools;
   set(next: EquippedTools): void;
+  /**
+   * Replaces the external-scope groups with the given ones, leaving the meta
+   * groups untouched. External groups come and go with their providers (an
+   * MCP server that stops answering drops out of the pool), so they are
+   * synced rather than owned by the model.
+   */
+  syncExternalGroups(groups: readonly ToolGroup[]): void;
   /** Bumped on every mutation so callers can cache derived values. */
   version(): number;
   subscribe(listener: () => void): () => void;
@@ -352,13 +359,28 @@ export function createEquippedToolsController(
   let equipped = createDefaultEquippedTools(groups);
   let revision = 0;
   const listeners = new Set<() => void>();
+  const notify = (): void => {
+    revision += 1;
+    for (const listener of listeners) listener();
+  };
   return {
     chatSessionId,
     get: () => equipped,
     set(next) {
       equipped = next;
-      revision += 1;
-      for (const listener of listeners) listener();
+      notify();
+    },
+    syncExternalGroups(nextGroups) {
+      const signature = (groups: readonly ToolGroup[]): string =>
+        groups
+          .map(group => `${group.id}:${group.enabled ? 1 : 0}:${[...group.capabilityIds].sort().join(',')}`)
+          .join('|');
+      const current = equipped.groups.filter(group => group.scope === 'external');
+      const external = nextGroups.map(cloneGroup);
+      if (signature(current) === signature(external)) return;
+      const meta = equipped.groups.filter(group => group.scope !== 'external');
+      equipped = { ...equipped, groups: [...meta, ...external] };
+      notify();
     },
     version: () => revision,
     subscribe(listener) {

@@ -18,6 +18,9 @@ const {
   createTerminalUrgentInputPortRegistry,
 } = require("./preload/terminalUrgentInputPorts.cjs");
 const {
+  createMcpStdioPortRegistry,
+} = require("./preload/mcpStdioPorts.cjs");
+const {
   mergeTerminalDataMeta,
 } = require("./preload/terminalDataMeta.cjs");
 
@@ -389,6 +392,14 @@ const terminalUrgentInputPorts = createTerminalUrgentInputPortRegistry({
   ipcRenderer,
 });
 terminalUrgentInputPorts.register();
+
+// The MCP stdio message ports stay in the preload: the renderer sees lines,
+// never a port or a child process handle.
+const mcpStdioPorts = createMcpStdioPortRegistry({
+  ipcRenderer,
+  onError: (message, error) => console.error(message, error),
+});
+mcpStdioPorts.register();
 
 // ZMODEM file transfer events. Listener sets are owned by renderer subscribers
 // (disposed on unmount); delivery is gated by closedTerminalDataSessions so
@@ -911,6 +922,7 @@ const api = createPreloadApi({
   clearTerminalOutputSessionState: clearMcpSessionState,
   terminalOutputDrainListeners,
   terminalUrgentInputPorts,
+  mcpStdioPorts,
   languageChangeListeners,
   fullscreenChangeListeners,
   windowShownListeners,

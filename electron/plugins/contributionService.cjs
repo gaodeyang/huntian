@@ -430,6 +430,64 @@ class PluginContributionService {
     return freezeJson(providers);
   }
 
+  /**
+   * The agent-tool contributions of every enabled plugin (docs/huntian/spec.md
+   * §8.2). Read by the host's external tool pool; the tool name is the plugin's
+   * own, the host prefixes it with the plugin slug before the model sees it.
+   */
+  listTools(options = {}) {
+    const locale = options.locale ?? this.getLocale();
+    const tools = [];
+    for (const plugin of this.database.listPlugins()) {
+      if (!isContributionAvailable(plugin)) continue;
+      for (const tool of plugin.manifest.contributes?.tools ?? []) {
+        tools.push({
+          pluginId: plugin.id,
+          pluginVersion: plugin.activeVersion,
+          pluginDisplayName: resolveLocalizedText(
+            plugin.manifest.displayName ?? plugin.manifest.name,
+            locale,
+          ),
+          tool: freezeJson({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            rpcMethod: tool.rpcMethod,
+          }),
+        });
+      }
+    }
+    return freezeJson(tools);
+  }
+
+  /**
+   * Runs a contributed tool by routing its declared rpcMethod through the
+   * plugin's own runtime — the same path as a command, so the host RPC registry
+   * re-validates the method (reserved/`$/`-prefixed names are rejected) and the
+   * call is bounded by the router's timeout and cancellation.
+   */
+  async invokeTool(pluginId, toolName, args) {
+    if (typeof pluginId !== "string" || pluginId.length < 1) {
+      throw invalidArgument("Plugin id is required");
+    }
+    if (typeof toolName !== "string" || toolName.length < 1) {
+      throw invalidArgument("Plugin tool name is required");
+    }
+    const plugin = this.database.getActivePlugin(pluginId);
+    if (!isContributionAvailable(plugin)) throw notFound(`Plugin is not enabled: ${pluginId}`);
+    const tool = (plugin.manifest.contributes?.tools ?? [])
+      .find((candidate) => candidate.name === toolName);
+    if (!tool) throw notFound(`Plugin tool was not found: ${toolName}`);
+    assertJsonValue(args ?? null, "tool arguments");
+    // A contributed tool is an implicit lazy activation point, like a command
+    // or provider: invoking it starts the plugin if it is not already running.
+    const identity = await this.#startPlugin(plugin.id);
+    return this.runtimeSupervisor.request(plugin.id, tool.rpcMethod, {
+      name: tool.name,
+      args: freezeJson(args ?? {}),
+    }, { expectedIdentity: identity });
+  }
+
   #settingRecord(pluginId, settingId) {
     const plugin = this.database.getActivePlugin(pluginId);
     if (!isContributionAvailable(plugin)) throw notFound(`Plugin is not enabled: ${pluginId}`);

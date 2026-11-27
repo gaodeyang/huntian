@@ -1040,6 +1040,7 @@ export type PluginContributions = {
   menus?: Array<MenuContribution>;
   views?: Array<ViewContribution>;
   providers?: Array<ProviderContribution>;
+  tools?: Array<PluginToolContribution>;
 };
 
 export type PluginEngineHeader = ({
@@ -1160,6 +1161,13 @@ export type PluginSelectedContextSummary = {
   title: string;
   version: string;
   expiresAt: number;
+};
+
+export type PluginToolContribution = {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  rpcMethod: string;
 };
 
 export type PluginViewFocusEvent = {

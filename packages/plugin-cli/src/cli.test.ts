@@ -220,6 +220,43 @@ test("manifest validation reports permission and contribution mistakes", () => {
   assert.match(result.errors.join("\n"), /undeclared command/);
 });
 
+test("tool contributions are gated, name-unique, and reject reserved rpc methods", () => {
+  const tool = {
+    name: "lookup_widget",
+    description: "Look up a widget by id.",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, additionalProperties: false },
+    rpcMethod: "tools.lookupWidget",
+  };
+
+  // Missing the agent-actions permission.
+  const ungated = validateManifestValue(manifest({ contributes: { tools: [tool] } }));
+  assert.equal(ungated.valid, false);
+  assert.match(ungated.errors.join("\n"), /Tool contributions requires declared permission: ai\.agent\.actions/u);
+
+  // Granted, the same contribution validates.
+  const granted = validateManifestValue(manifest({
+    permissions: { required: ["ai.agent.actions"] },
+    contributes: { tools: [tool] },
+  }));
+  assert.equal(granted.valid, true, granted.errors.join("\n"));
+
+  // A reserved lifecycle method is rejected at packaging time.
+  const reserved = validateManifestValue(manifest({
+    permissions: { required: ["ai.agent.actions"] },
+    contributes: { tools: [{ ...tool, rpcMethod: "plugin.activate" }] },
+  }));
+  assert.equal(reserved.valid, false);
+  assert.match(reserved.errors.join("\n"), /invalid or reserved rpcMethod/u);
+
+  // Duplicate tool names within one plugin are rejected.
+  const duplicated = validateManifestValue(manifest({
+    permissions: { required: ["ai.agent.actions"] },
+    contributes: { tools: [structuredClone(tool), structuredClone(tool)] },
+  }));
+  assert.equal(duplicated.valid, false);
+  assert.match(duplicated.errors.join("\n"), /Duplicate contributed tool name/u);
+});
+
 test("text setting defaults must satisfy their declared pattern", () => {
   const result = validateManifestValue(manifest({
     permissions: { required: ["settings.read", "settings.write"] },

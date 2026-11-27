@@ -725,6 +725,94 @@ test("Provider contributions expose a PR 5 lazy activation seam", async (context
   assert.deepEqual(calls, ["start:com.example.provider"]);
 });
 
+test("tool contributions list from the manifest and invoke through the plugin's own runtime", async (context) => {
+  const pluginManifest = manifest("com.example.tools");
+  pluginManifest.contributes.tools = [{
+    name: "lookup_widget",
+    description: "Look up a widget by id.",
+    inputSchema: { type: "object", properties: { id: { type: "string" } } },
+    rpcMethod: "tools.lookupWidget",
+  }];
+  const calls = [];
+  const runtimeSupervisor = {
+    async start(pluginId) {
+      calls.push(`start:${pluginId}`);
+      return { runtimeId: `runtime:${pluginId}`, pluginVersion: pluginManifest.version };
+    },
+    async request(pluginId, method, params, options) {
+      calls.push(`request:${pluginId}:${method}`);
+      return { echoed: params, identity: options.expectedIdentity };
+    },
+    async notify() {},
+    getRuntimeIdentity(pluginId) {
+      return { runtimeId: `runtime:${pluginId}`, pluginVersion: pluginManifest.version };
+    },
+  };
+  const { service } = setup(context, pluginManifest, { runtimeSupervisor });
+
+  // Listing reads the manifest only — it never starts a plugin runtime.
+  assert.deepEqual(service.listTools(), [{
+    pluginId: pluginManifest.id,
+    pluginVersion: pluginManifest.version,
+    pluginDisplayName: "贡献",
+    tool: {
+      name: "lookup_widget",
+      description: "Look up a widget by id.",
+      inputSchema: { type: "object", properties: { id: { type: "string" } } },
+      rpcMethod: "tools.lookupWidget",
+    },
+  }]);
+  assert.equal(service.listTools({ locale: "en" })[0].pluginDisplayName, "Contributions");
+  assert.deepEqual(calls, []);
+
+  // Invoking lazily activates the runtime and routes the declared rpcMethod
+  // with the runtime identity pinned, so a restart mid-call fails closed.
+  const result = await service.invokeTool(pluginManifest.id, "lookup_widget", { id: "w-1" });
+  assert.deepEqual(result.echoed, { name: "lookup_widget", args: { id: "w-1" } });
+  assert.deepEqual(result.identity, {
+    runtimeId: `runtime:${pluginManifest.id}`,
+    pluginVersion: pluginManifest.version,
+  });
+  assert.deepEqual(calls, [
+    `start:${pluginManifest.id}`,
+    `request:${pluginManifest.id}:tools.lookupWidget`,
+  ]);
+
+  await assert.rejects(
+    service.invokeTool(pluginManifest.id, "missing_tool"),
+    /Plugin tool was not found/u,
+  );
+  await assert.rejects(
+    service.invokeTool("com.example.absent", "lookup_widget"),
+    /Plugin is not enabled/u,
+  );
+  await assert.rejects(
+    service.invokeTool(pluginManifest.id, "lookup_widget", { id: new Date() }),
+    /bounded JSON value/u,
+  );
+});
+
+test("quarantined plugins drop their contributed tools", async (context) => {
+  const pluginManifest = manifest("com.example.tools-quarantine");
+  pluginManifest.contributes.tools = [{
+    name: "probe",
+    description: "Probe the widget.",
+    inputSchema: { type: "object" },
+    rpcMethod: "tools.probe",
+  }];
+  const { database, service } = setup(context, pluginManifest);
+  assert.equal(service.listTools().length, 1);
+
+  database.recordCrash(pluginManifest.id, pluginManifest.version, 300_000, 3);
+  database.recordCrash(pluginManifest.id, pluginManifest.version, 300_000, 3);
+  database.recordCrash(pluginManifest.id, pluginManifest.version, 300_000, 3);
+
+  assert.deepEqual(service.listTools(), []);
+  await assert.rejects(
+    service.invokeTool(pluginManifest.id, "probe"),
+    /Plugin is not enabled/u,
+  );
+});
 
 test("host settings groups are localized and preferences persist without activating UI code", async (t) => {
   const pluginManifest = manifest();

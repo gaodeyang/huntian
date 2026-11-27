@@ -20,6 +20,7 @@ import type { SubagentEvent } from './types';
 import type { PolicyOpsToolSpec, PolicyOpsToolsBundle } from '../turnDrivers/policyOps/opsTools';
 import { createEquippedToolsController } from '../turnDrivers/policyOps/opsTools/toolGroups';
 import type { CattyToolContext } from '../cattyRuntimeContext';
+import { EMPTY_EXTERNAL_TOOL_SNAPSHOT } from '../externalTools/types';
 
 // --- helpers ---------------------------------------------------------------
 
@@ -72,6 +73,9 @@ function makeBundle(
     registerHarnessTool: () => {},
     isKnownTool: (toolName: string) => toolName in tools,
     isToolEquipped: (toolName: string) => toolName in tools,
+    externalTools: () => EMPTY_EXTERNAL_TOOL_SNAPSHOT,
+    externalBindingFor: () => undefined,
+    externalToolNameForCapability: () => undefined,
   };
 }
 

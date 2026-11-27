@@ -36,6 +36,7 @@ const { PluginAIContextService, PLUGIN_AI_CONTEXT_FEATURES } = require("./ai/aiC
 const { PluginAITrustedHostAdapter } = require("./ai/trustedHostAdapter.cjs");
 const { PluginAgentService, PLUGIN_AGENT_FEATURE } = require("./agent/agentService.cjs");
 const { PluginAgentConversationStore } = require("./agent/conversationStore.cjs");
+const { createA2AAgentService } = require("./agent/a2a/a2aService.cjs");
 const { HOST_INTERACTION_FEATURE, PluginHostInteractionService } = require("./hostInteractionService.cjs");
 const { PluginHostVaultService } = require("./hostVaultService.cjs");
 const { PluginAISourceBinding } = require("./ai/sourceBinding.cjs");
@@ -113,6 +114,7 @@ function createPluginHostService(options) {
   let aiContextService;
   let aiHostAdapter;
   let agentService;
+  let a2aAgentService;
   let agentHostAdapter;
   let permissionDecisionHost;
   let manager;
@@ -334,27 +336,39 @@ function createPluginHostService(options) {
       cancelProviderStreams: () => {},
     });
     if (options.electron.ipcMain) agentHostAdapter.registerIpc?.(options.electron.ipcMain);
+    const resolvePluginSessionBinding = (sessionId) => {
+      const worker = options.getTerminalWorkerManager?.();
+      const ownerId = worker?.getSessionOwnerWebContentsId?.(sessionId);
+      const binding = worker?.getPluginSessionBinding?.(sessionId, ownerId);
+      if (!Number.isSafeInteger(ownerId) || !binding) return null;
+      const revision = JSON.stringify([binding.epoch, binding.generation]);
+      return Object.freeze({ owner: String(ownerId), revision, isCurrent: (snapshot) => {
+        if (options.getTerminalWorkerManager?.() !== worker || worker.getSessionOwnerWebContentsId(sessionId) !== ownerId) return false;
+        const current = worker.getPluginSessionBinding(sessionId, ownerId);
+        return snapshot.owner === String(ownerId) && snapshot.revision === revision && current != null
+          && JSON.stringify([current.epoch, current.generation]) === revision;
+      } });
+    };
     agentService = new PluginAgentService({ database, permissionEngine,
       getRuntimeIdentity: (pluginId) => runtimeSupervisor.getRuntimeIdentity(pluginId),
       hostAdapter: agentHostAdapter,
       conversationStore: new PluginAgentConversationStore(path.join(paths.root, "agent-chats")),
       getMcpBridge: () => require("../bridges/mcpServerBridge.cjs"),
       getTargetManager: options.getTerminalWorkerManager,
-      getSessionBinding: (sessionId) => {
-        const worker = options.getTerminalWorkerManager?.();
-        const ownerId = worker?.getSessionOwnerWebContentsId?.(sessionId);
-        const binding = worker?.getPluginSessionBinding?.(sessionId, ownerId);
-        if (!Number.isSafeInteger(ownerId) || !binding) return null;
-        const revision = JSON.stringify([binding.epoch, binding.generation]);
-        return Object.freeze({ owner: String(ownerId), revision, isCurrent: (snapshot) => {
-          if (options.getTerminalWorkerManager?.() !== worker || worker.getSessionOwnerWebContentsId(sessionId) !== ownerId) return false;
-          const current = worker.getPluginSessionBinding(sessionId, ownerId);
-          return snapshot.owner === String(ownerId) && snapshot.revision === revision && current != null
-            && JSON.stringify([current.epoch, current.generation]) === revision;
-        } });
-      },
+      getSessionBinding: resolvePluginSessionBinding,
     });
     agentService.registerRpcCapabilities(rpcRegistry);
+    // A2A (docs/huntian/spec.md §8.3): a second agent-service instantiation
+    // with per-peer synthetic identities, sharing the same trusted host
+    // adapter and target plumbing. Its conversations live in their own store
+    // directory so plugin chats and A2A chats never mix.
+    a2aAgentService = createA2AAgentService({
+      hostAdapter: agentHostAdapter,
+      conversationDirectory: path.join(paths.root, "a2a-chats"),
+      getMcpBridge: () => require("../bridges/mcpServerBridge.cjs"),
+      getTargetManager: options.getTerminalWorkerManager,
+      getSessionBinding: resolvePluginSessionBinding,
+    });
     const originalOnPluginDisabled = contributionService.onPluginDisabled.bind(contributionService);
     contributionService.onPluginDisabled = (pluginId) => {
       aiContextService.releasePlugin(pluginId);
@@ -492,6 +506,7 @@ function createPluginHostService(options) {
           byteStreamService.shutdown();
           aiContextService.shutdown();
           agentService.shutdown();
+          a2aAgentService?.shutdown();
           terminalDataPipelineService?.shutdown();
           extensionProviderService.shutdown();
           credentialResolver.shutdown?.();
@@ -533,6 +548,7 @@ function createPluginHostService(options) {
       byteStreamService,
       aiContextService,
       agentService,
+      a2aAgentService,
       permissionEngine,
       permissionDecisionHost,
       quotaManager,
@@ -549,6 +565,7 @@ function createPluginHostService(options) {
     try { byteStreamService?.shutdown(); } catch {}
     try { aiContextService?.shutdown(); } catch {}
     try { agentService?.shutdown(); } catch {}
+    try { a2aAgentService?.shutdown(); } catch {}
     if (!agentService) { try { agentHostAdapter?.shutdown?.(); } catch {} }
     if (!aiContextService) { try { aiHostAdapter?.shutdown?.(); } catch {} }
     void logService.close();

@@ -12,6 +12,10 @@ const { createSessionStore } = require("./sessionStore.cjs");
 const { createAuditLog } = require("./auditLog.cjs");
 const { createSettingsStore } = require("./settings.cjs");
 const { createAgentDefinitionStore } = require("./agentDefs.cjs");
+const { createMcpRegistry } = require("./mcpRegistry.cjs");
+const { createMcpSecretStore } = require("./mcpSecrets.cjs");
+const { createMcpStdioHost } = require("./mcpStdio.cjs");
+const { performMcpHttpRequest } = require("./mcpHttp.cjs");
 
 let defaultStores = null;
 
@@ -33,12 +37,32 @@ function knownCapabilityIds() {
 function getDefaultStores() {
   if (!defaultStores) {
     const root = resolveHuntianAgentRoot();
+    let electron = null;
+    try {
+      electron = require("electron");
+    } catch {
+      electron = null;
+    }
+    const mcpSecrets = createMcpSecretStore({
+      root,
+      safeStorage: electron?.safeStorage ?? null,
+    });
+    const mcpRegistry = createMcpRegistry({
+      root,
+      resolveSecret: (secretRef) => mcpSecrets.get(secretRef),
+    });
+    const mcpStdioHost = createMcpStdioHost({
+      MessageChannelMain: electron?.MessageChannelMain,
+    });
     defaultStores = {
       root,
       sessionStore: createSessionStore({ root }),
       auditLog: createAuditLog({ root }),
       settingsStore: createSettingsStore({ root }),
       agentDefs: createAgentDefinitionStore({ root, knownCapabilityIds: knownCapabilityIds() }),
+      mcpRegistry,
+      mcpSecrets,
+      mcpStdioHost,
     };
   }
   return defaultStores;
@@ -130,6 +154,80 @@ function registerHuntianAgentHandlers({ ipcMain, validateSender, stores }) {
   });
   handle("huntian:agent:audit:prune", async () => {
     return get().auditLog.pruneOldAudits();
+  });
+
+  // --- MCP servers (spec.md §8.1) -----------------------------------------------
+  handle("huntian:agent:mcp:servers:list", async () => {
+    return { ok: true, servers: await get().mcpRegistry.readServers() };
+  });
+  handle("huntian:agent:mcp:servers:set", async (_event, { servers }) => {
+    const written = await get().mcpRegistry.writeServers(servers ?? []);
+    return { ok: true, servers: written };
+  });
+  handle("huntian:agent:mcp:cache:read", async (_event, { serverName }) => {
+    return { ok: true, cache: await get().mcpRegistry.readToolCache(serverName) };
+  });
+  handle("huntian:agent:mcp:cache:write", async (_event, { serverName, tools }) => {
+    await get().mcpRegistry.writeToolCache(serverName, { tools });
+    return { ok: true };
+  });
+
+  // The stdio server is spawned here; the JSON-RPC protocol runs in the
+  // renderer over the message port that comes with the open call.
+  handle("huntian:agent:mcp:stdio:open", async (event, { serverName }) => {
+    const server = await get().mcpRegistry.resolveServer(serverName);
+    if (server.transport !== "stdio") {
+      return { ok: false, error: `MCP server "${serverName}" is not a stdio server.` };
+    }
+    const opened = get().mcpStdioHost.open({
+      serverName: server.name,
+      command: server.command,
+      args: server.args,
+      env: server.env,
+      webContents: event.sender,
+    });
+    return { ok: true, ...opened };
+  });
+  handle("huntian:agent:mcp:stdio:close", async (_event, { handle }) => {
+    return { ok: get().mcpStdioHost.close(handle) };
+  });
+
+  // The HTTP request is made here so a `secretRef` header is resolved in the
+  // main process and never reaches the renderer.
+  handle("huntian:agent:mcp:http:request", async (_event, { serverName, url, method, headers, body }) => {
+    const server = await get().mcpRegistry.resolveServer(serverName);
+    if (server.transport !== "http") {
+      return { ok: false, error: `MCP server "${serverName}" is not an HTTP server.` };
+    }
+    // The renderer may only talk to the endpoint the user registered.
+    if (typeof url !== "string" || url !== server.url) {
+      return { ok: false, error: "The MCP request URL does not match the registered endpoint." };
+    }
+    const response = await performMcpHttpRequest({
+      url: server.url,
+      method: method === "GET" || method === "DELETE" ? method : "POST",
+      headers: { ...(server.headers ?? {}), ...(headers ?? {}) },
+      body,
+      resolveAgent: async (target) => {
+        try {
+          const { resolveOutboundHttpAgent } = require("../../httpNetworkProxyAgent.cjs");
+          const { session } = require("electron");
+          return await resolveOutboundHttpAgent(target, { session: session?.defaultSession });
+        } catch {
+          return undefined;
+        }
+      },
+    });
+    return { ok: true, ...response };
+  });
+
+  // --- MCP credentials ------------------------------------------------------------
+  handle("huntian:agent:mcp:secret:put", async (_event, { value }) => {
+    const { secretRef } = await get().mcpSecrets.put(value);
+    return { ok: true, secretRef };
+  });
+  handle("huntian:agent:mcp:secret:delete", async (_event, { secretRef }) => {
+    return { ok: await get().mcpSecrets.remove(secretRef) };
   });
 }
 

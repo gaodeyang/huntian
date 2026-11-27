@@ -522,6 +522,13 @@ declare global {
     getPluginBrandIcon?(pluginId: string): Promise<{ light: string; dark?: string } | null>;
     getPluginContributionIcon?(pluginId: string, icon: Extract<HuntianPluginIconReference, { kind: 'package' }>): Promise<{ light: string; dark?: string }>;
     executePluginCommand?(command: string, args?: unknown, context?: Record<string, unknown>): Promise<unknown>;
+    listPluginTools?(options?: { locale?: string }): Promise<ReadonlyArray<{
+      pluginId: string;
+      pluginVersion: string;
+      pluginDisplayName: string;
+      tool: import("@huntian/plugin-contract").PluginToolContribution;
+    }>>;
+    invokePluginTool?(pluginId: string, name: string, args?: Record<string, unknown>): Promise<unknown>;
     updatePluginSetting?(pluginId: string, settingId: string, value: unknown, scopeId?: string): Promise<{ restartRequired: boolean }>;
     resetPluginSetting?(pluginId: string, settingId: string, scopeId?: string): Promise<{ restartRequired: boolean }>;
     setPluginEnvironment?(environment: HuntianPluginEnvironment): Promise<void>;

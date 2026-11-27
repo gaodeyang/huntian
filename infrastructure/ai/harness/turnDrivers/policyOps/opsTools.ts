@@ -47,6 +47,15 @@ import {
   isCapabilityAvailable,
   type EquippedToolsController,
 } from './opsTools/toolGroups';
+import {
+  createExternalToolEntry,
+  externalToolDeclaration,
+} from './opsTools/externalTools';
+import {
+  EMPTY_EXTERNAL_TOOL_SNAPSHOT,
+  type ExternalToolBinding,
+  type ExternalToolSnapshot,
+} from '../../externalTools/types';
 
 export type PolicyOpsToolSpec = CattyToolSpec;
 
@@ -69,6 +78,20 @@ export interface PolicyOpsToolsBundle extends CattyToolsBundle {
   isKnownTool(toolName: string): boolean;
   /** The tool is callable right now. */
   isToolEquipped(toolName: string): boolean;
+  /**
+   * The live external tool pool (spec.md §8): MCP servers and plugin
+   * contributions. Read on every step, because a provider may register or
+   * drop a server mid-session.
+   */
+  externalTools(): ExternalToolSnapshot;
+  /** The external binding behind a tool name, if it is one. */
+  externalBindingFor(toolName: string): ExternalToolBinding | undefined;
+  /**
+   * The model-visible tool name behind an external capability id. A plan
+   * step freezes a capability id, so the replay path needs the inverse of
+   * `externalBindingFor`.
+   */
+  externalToolNameForCapability(capabilityId: string): string | undefined;
   /**
    * Registers a harness-local tool after construction. The model instance is
    * created after the bundle (the spawn tool needs it), so tools that depend
@@ -141,6 +164,12 @@ export interface CreatePolicyOpsToolsInput {
    * happened in.
    */
   equipped?: EquippedToolsController;
+  /**
+   * The live external tool pool (spec.md §8). Defaults to an empty pool, so
+   * a session with no MCP server and no plugin tools behaves exactly as
+   * before.
+   */
+  externalTools?: () => ExternalToolSnapshot;
   /** todo_write / todo_read persistence seam; defaults to the session store. */
   todoPersistence?: Parameters<typeof createTodoWriteTool>[0]['persistence'];
 }
@@ -211,6 +240,32 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
   // Harness-local tools registered after construction (the spawn tool needs
   // the model, which is created after the bundle).
   const registeredTools = new Map<string, HarnessToolRegistration>();
+  const externalProvider = input.externalTools ?? (() => EMPTY_EXTERNAL_TOOL_SNAPSHOT);
+  // The external tool entries are built once and reused: they are pure
+  // wrappers around a binding, and rebuilding them per step would hand the
+  // model a different object identity for the same tool every step.
+  const externalEntries = new Map<string, CattyToolsBundle['tools'][string]>();
+
+  /**
+   * The current external pool. The external groups are synced into the
+   * equipped set first, so `isCapabilityAvailable` and `list_equipped_tools`
+   * see them — and so a meta-group reset leaves them alone.
+   */
+  const readExternalTools = (): ExternalToolSnapshot => {
+    const snapshot = externalProvider();
+    equipped.syncExternalGroups(snapshot.groups);
+    return snapshot;
+  };
+
+  const externalEntryFor = (
+    binding: ExternalToolBinding,
+  ): CattyToolsBundle['tools'][string] => {
+    const existing = externalEntries.get(binding.name);
+    if (existing) return existing;
+    const entry = createExternalToolEntry(binding);
+    externalEntries.set(binding.name, entry);
+    return entry;
+  };
 
   const buildTools = (): Record<string, CattyToolsBundle['tools'][string]> => {
     const current = equipped.get();
@@ -224,12 +279,19 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     for (const [toolName, registration] of registeredTools) {
       active[toolName] = registration.tool;
     }
+    for (const binding of readExternalTools().bindings) {
+      if (!isCapabilityAvailable(current, binding.capabilityId)) continue;
+      active[binding.name] = externalEntryFor(binding);
+    }
     return active;
   };
 
   const buildDeclarations = (): LanguageModelV4FunctionTool[] => {
     const current = equipped.get();
     const activeSpecs = specs.filter(spec => isCapabilityAvailable(current, spec.capabilityId));
+    const external = readExternalTools().bindings
+      .filter(binding => isCapabilityAvailable(current, binding.capabilityId))
+      .map(externalToolDeclaration);
     return [
       ...buildToolDeclarations(activeSpecs),
       askUserDeclaration(),
@@ -239,6 +301,7 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
       todoReadDeclaration(),
       ...(planPropose ? [planProposeDeclaration(), planResumeDeclaration()] : []),
       ...[...registeredTools.values()].map(registration => registration.declaration),
+      ...external,
     ];
   };
 
@@ -259,13 +322,23 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
     equipped,
     buildDeclarations,
     buildTools,
-    isKnownTool: (toolName) => knownToolNames.has(toolName) || registeredTools.has(toolName),
+    isKnownTool: (toolName) =>
+      knownToolNames.has(toolName)
+      || registeredTools.has(toolName)
+      || readExternalTools().bindings.some(binding => binding.name === toolName),
     isToolEquipped: (toolName) => {
       if (metaTools[toolName] || registeredTools.has(toolName)) return true;
+      const external = readExternalTools().bindings.find(binding => binding.name === toolName);
+      if (external) return isCapabilityAvailable(equipped.get(), external.capabilityId);
       const capabilityId = capabilityByToolName.get(toolName);
       if (capabilityId === undefined) return false;
       return isCapabilityAvailable(equipped.get(), capabilityId);
     },
+    externalTools: readExternalTools,
+    externalBindingFor: (toolName) =>
+      readExternalTools().bindings.find(binding => binding.name === toolName),
+    externalToolNameForCapability: (capabilityId) =>
+      readExternalTools().bindings.find(binding => binding.capabilityId === capabilityId)?.name,
     registerHarnessTool: (registration) => {
       registeredTools.set(registration.name, registration);
     },

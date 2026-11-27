@@ -4699,6 +4699,50 @@
           "items": {
             "$ref": "#/$defs/ProviderContribution"
           }
+        },
+        "tools": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/PluginToolContribution"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PluginToolContribution": {
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "inputSchema",
+        "rpcMethod"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "description": "The tool name the plugin contributes. The host prefixes it with the plugin slug so it stays unique across sources, and length-caps the description; being from a plugin grants the call nothing."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]*$",
+          "description": "The model-facing description of what the tool does."
+        },
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A JSON Schema object describing the tool input. The host validates the model's arguments against it before the call."
+        },
+        "rpcMethod": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?!\\$/)[^\\u0000]*$",
+          "description": "The plugin RPC method that executes the tool. It must not be a reserved lifecycle or protocol method; the host re-checks this at dispatch."
         }
       },
       "additionalProperties": false

@@ -178,6 +178,12 @@ function createPreloadApi(ctx) {
     ...(args === undefined ? {} : { args }),
     ...(context === undefined ? {} : { context }),
   }),
+  listPluginTools: (options) => ipcRenderer.invoke("huntian:plugins:tools", options ?? {}),
+  invokePluginTool: (pluginId, name, args) => ipcRenderer.invoke("huntian:plugins:tool-invoke", {
+    pluginId,
+    name,
+    ...(args === undefined ? {} : { args }),
+  }),
   updatePluginSetting: (pluginId, settingId, value, scopeId) => ipcRenderer.invoke(
     "huntian:plugins:update-setting",
     { pluginId, settingId, value, ...(scopeId === undefined ? {} : { scopeId }) },
@@ -2105,6 +2111,34 @@ function createPreloadApi(ctx) {
   huntianAgentSetSettings: async (patch) => ipcRenderer.invoke("huntian:agent:settings:set", { patch }),
   huntianAgentListAgentDefs: async () => ipcRenderer.invoke("huntian:agent:agent-defs:list"),
   huntianAgentGetAgentDef: async (name) => ipcRenderer.invoke("huntian:agent:agent-defs:get", { name }),
+  // MCP servers (spec.md §8.1). The credential handles never carry plaintext:
+  // the main process resolves them at spawn/request time.
+  huntianMcpListServers: async () => ipcRenderer.invoke("huntian:agent:mcp:servers:list"),
+  huntianMcpSetServers: async (servers) => ipcRenderer.invoke("huntian:agent:mcp:servers:set", { servers }),
+  huntianMcpReadToolCache: async (serverName) => ipcRenderer.invoke("huntian:agent:mcp:cache:read", { serverName }),
+  huntianMcpWriteToolCache: async (serverName, tools) => ipcRenderer.invoke("huntian:agent:mcp:cache:write", { serverName, tools }),
+  huntianMcpOpenStdio: async (serverName) => {
+    const opened = await ipcRenderer.invoke("huntian:agent:mcp:stdio:open", { serverName });
+    if (!opened?.ok || !opened.handle) return opened;
+    // The main process answers before it transfers the port, so wait for it.
+    const ready = await (ctx.mcpStdioPorts?.waitFor?.(opened.handle, 10_000) ?? false);
+    return ready ? opened : { ok: false, error: "The MCP stdio channel did not open." };
+  },
+  huntianMcpCloseStdio: async (handle) => ipcRenderer.invoke("huntian:agent:mcp:stdio:close", { handle }),
+  huntianMcpHttpRequest: async (serverName, request) => ipcRenderer.invoke("huntian:agent:mcp:http:request", {
+    serverName,
+    url: request?.url,
+    method: request?.method,
+    headers: request?.headers,
+    body: request?.body,
+  }),
+  huntianMcpPutSecret: async (value) => ipcRenderer.invoke("huntian:agent:mcp:secret:put", { value }),
+  huntianMcpDeleteSecret: async (secretRef) => ipcRenderer.invoke("huntian:agent:mcp:secret:delete", { secretRef }),
+  // The stdio port stays in the preload: the renderer only ever sees lines.
+  huntianMcpStdioWrite: (handle, payload) => ctx.mcpStdioPorts?.write?.(handle, payload) ?? false,
+  huntianMcpStdioSubscribe: (handle, listener) => ctx.mcpStdioPorts?.subscribe?.(handle, listener) ?? (() => {}),
+  huntianMcpStdioOnExit: (handle, listener) => ctx.mcpStdioPorts?.onExit?.(handle, listener) ?? (() => {}),
+  huntianMcpStdioClose: (handle) => ctx.mcpStdioPorts?.close?.(handle) ?? false,
   aiMcpUpdateSessions: async (sessions, chatSessionId, delegationTag) => {
     return ipcRenderer.invoke("huntian:ai:mcp:update-sessions", { sessions, chatSessionId, ...(delegationTag ? { delegationTag } : {}) });
   },

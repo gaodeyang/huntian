@@ -164,13 +164,18 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
       return { output: { type: 'error-text', value: preview }, isError: true, preview };
     }
     const spec = specByToolName.get(call.toolName);
+    // An external tool (MCP server or plugin contribution) has no catalog
+    // spec: its synthetic capability id names it in permission rules, and
+    // the external flag gives it the conservative default self-check.
+    const external = toolsBundle.externalBindingFor?.(call.toolName);
     const actingContext: ActingContext = {
       call: {
         toolCallId: call.toolCallId,
         toolName: call.toolName,
         args: call.args,
-        capabilityId: spec?.capabilityId ?? resolveCapabilityId(call.toolName),
-        policy: spec?.policy,
+        capabilityId: spec?.capabilityId ?? external?.capabilityId ?? resolveCapabilityId(call.toolName),
+        policy: spec?.policy ?? (external ? { write: external.policy.write } : undefined),
+        ...(external ? { external: true } : {}),
         target: resolveTarget(call.args),
         ...(call.plan ? { plan: call.plan } : {}),
       },
@@ -189,7 +194,9 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
     for (const [toolName, spec] of specByToolName) {
       if (spec.capabilityId === capabilityId) return toolName;
     }
-    return undefined;
+    // An external tool's capability id is synthetic (mcp:<server>.<tool>),
+    // so only the external pool can resolve it.
+    return toolsBundle.externalToolNameForCapability?.(capabilityId);
   };
 
   return { lookupToolEntry, executeToolCall, runToolCall, toolNameForCapability };

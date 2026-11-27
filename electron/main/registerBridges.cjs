@@ -206,6 +206,15 @@ function createBridgeRegistrar(context) {
       },
       logger: console,
     });
+    // A2A (docs/huntian/spec.md §8.3): external-token sockets on the MCP
+    // bridge may drive the in-app agent through the plugin host's A2A service.
+    try {
+      require("../bridges/mcpServerBridge.cjs").setA2AAgentService(
+        () => pluginHostService?.a2aAgentService ?? null,
+      );
+    } catch {
+      // The A2A transport stays disabled when the bridge cannot load.
+    }
     registerPluginBridge(ipcMain, {
       manager: pluginHostService?.manager,
       interactionService: pluginHostService?.interactionService,
