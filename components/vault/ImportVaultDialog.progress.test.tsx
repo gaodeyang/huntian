@@ -187,7 +187,10 @@ test("import format step keeps destination settings off the main card grid", asy
     "utf8",
   );
   assert.match(source, /data-import-destination-settings="true"/);
-  assert.match(source, /data-import-source-prompt=\{step === "securecrt-source" \? "securecrt" : "finalshell"\}/);
+  // The prompt is derived from the step through one map, so adding a batch
+  // source cannot leave a format tile carrying another source's copy.
+  assert.match(source, /data-import-source-prompt=\{batchSourceFormat\}/);
+  assert.match(source, /batchSourceFormatFromStep/);
   assert.match(source, /step === "destination"/);
   assert.match(source, /FolderTree/);
   assert.doesNotMatch(
