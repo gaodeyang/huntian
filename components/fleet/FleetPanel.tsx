@@ -15,8 +15,8 @@
  * without polling and without the App vault bag knowing about them.
  */
 
-import React, { useMemo, useState } from 'react';
-import { Download, Radar, Server } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useMemo, useState } from 'react';
+import { Download, Network, Radar, Server } from 'lucide-react';
 
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { submitFleetRolloutDraft } from '../../application/fleetRolloutBridge';
@@ -26,16 +26,22 @@ import {
   type FleetRolloutDraft,
   type FleetRolloutDraftError,
 } from '../../application/state/fleetRolloutDraft';
+import { buildFleetTopology } from '../../domain/fleetTopology';
+import { applyGroupDefaults, resolveGroupDefaults } from '../../domain/groupConfig';
 import { buildHostGroupTree, collectGroupTreePaths } from '../../domain/hostGroupTree';
 import { buildFleetTargets } from '../../infrastructure/ai/harness/fleet/targetRegistry';
-import type { FleetHostStatus } from '../../infrastructure/ai/harness/fleet/types';
 import { describeRollout } from '../../infrastructure/ai/harness/orchestration/rollout';
 import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
 import type { RolloutFailurePolicy } from '../../infrastructure/ai/harness/policy/planStore';
-import type { GroupConfig, Host } from '../../types';
+import type { GroupConfig, Host, ProxyProfile } from '../../types';
 import { VaultPageHeader, vaultSectionTitleClass } from '../vault/VaultPageHeader';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { LazyLoadBoundary } from '../ui/lazy-load-boundary';
+import { lastOutcomeFor, STATUS_TONE } from './fleetStatusTone';
+
+/** The canvas pulls in React Flow and ELK, so it is its own chunk. */
+const FleetTopologyCanvas = lazy(() => import('./topology/FleetTopologyCanvas'));
 
 const inputClass =
   'w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground '
@@ -46,37 +52,15 @@ const labelClass = 'block text-[11px] font-medium text-muted-foreground';
 
 type GateKind = 'none' | 'exit-code' | 'command' | 'ask';
 
-const STATUS_TONE: Record<FleetHostStatus, string> = {
-  pending: 'text-muted-foreground',
-  running: 'text-blue-500',
-  succeeded: 'text-green-600',
-  failed: 'text-red-600',
-  denied: 'text-amber-600',
-  skipped: 'text-muted-foreground',
-  unreachable: 'text-amber-600',
-  'auth-required': 'text-amber-600',
-  error: 'text-red-600',
-};
-
 export interface FleetPanelProps {
   hosts: Host[];
   customGroups: string[];
   groupConfigs: GroupConfig[];
+  /** Needed to turn a host's `proxyProfileId` into an egress the topology can draw. */
+  proxyProfiles?: ProxyProfile[];
   /** False while the section is retained but hidden: drops the store subscription. */
   isActive: boolean;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
-}
-
-/** The newest outcome the history holds for one machine, if it has one. */
-function lastOutcomeFor(
-  runs: ReturnType<typeof useFleetRuns>['runs'],
-  hostId: string,
-): FleetHostStatus | undefined {
-  for (const run of runs) {
-    const host = run.hosts.find(candidate => candidate.hostId === hostId);
-    if (host && host.status !== 'pending') return host.status;
-  }
-  return undefined;
 }
 
 function DraftErrorList({ errors }: { errors: readonly FleetRolloutDraftError[] }) {
@@ -97,6 +81,7 @@ export function FleetPanel({
   hosts,
   customGroups,
   groupConfigs,
+  proxyProfiles,
   isActive,
   onNotify,
 }: FleetPanelProps) {
@@ -120,6 +105,24 @@ export function FleetPanel({
     const { groupTree } = buildHostGroupTree(hosts, customGroups, groupConfigs);
     return collectGroupTreePaths(groupTree);
   }, [hosts, customGroups, groupConfigs]);
+
+  // The same inheritance the host tree applies, so a proxy set on a group shows
+  // up as an egress here rather than only on machines that override it.
+  const topology = useMemo(() => buildFleetTopology({
+    hosts,
+    customGroups,
+    groupConfigs,
+    ...(proxyProfiles ? { proxyProfiles } : {}),
+    resolveEffectiveHost: host => applyGroupDefaults(
+      host,
+      resolveGroupDefaults(host.group, groupConfigs),
+    ),
+  }), [hosts, customGroups, groupConfigs, proxyProfiles]);
+
+  const statusFor = useCallback(
+    (hostId: string) => lastOutcomeFor(runs, hostId),
+    [runs],
+  );
 
   // The same resolver the agent's `fleet.targets.resolve` uses, on the same
   // vault hosts: what the composer previews is what the plan will freeze.
@@ -433,6 +436,25 @@ export function FleetPanel({
             </div>
           </section>
         </div>
+
+        {/* The cluster, drawn from the vault rather than described by a dropdown */}
+        <section className="mt-4 space-y-2" data-testid="fleet-topology">
+          <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <Network size={13} className="shrink-0" />
+            {t('vault.fleet.topology.title')}
+          </h2>
+          <Suspense
+            fallback={
+              <div className="flex h-[420px] items-center justify-center rounded-md border border-border/60 text-xs text-muted-foreground">
+                {t('vault.fleet.topology.loading')}
+              </div>
+            }
+          >
+            <LazyLoadBoundary name={t('vault.fleet.topology.title')}>
+              <FleetTopologyCanvas topology={topology} statusFor={statusFor} />
+            </LazyLoadBoundary>
+          </Suspense>
+        </section>
 
         {/* History */}
         <section className="mt-4 space-y-2" data-testid="fleet-history">

@@ -121,6 +121,10 @@ export default defineConfig(() => {
                 '@ai-sdk/google',
                 'zod',
               ],
+              // Only the fleet topology canvas imports these, and it is lazy, so
+              // they must not be pulled into a chunk the shell loads eagerly.
+              'vendor-xyflow': ['@xyflow/react'],
+              'vendor-elk': ['elkjs/lib/elk.bundled.js'],
             },
           },
         },
@@ -143,6 +147,8 @@ export default defineConfig(() => {
           '@streamdown/cjk',
           '@streamdown/code',
           'zod',
+          '@xyflow/react',
+          'elkjs/lib/elk.bundled.js',
         ],
       },
       resolve: {

@@ -3,7 +3,10 @@ import test from "node:test";
 
 import type { TopologyEdge, TopologyNode } from "./fleetTopology.ts";
 import {
+  applySavedPositions,
+  autoLayoutTopology,
   layoutTopology,
+  type LaidOutTopologyNode,
   type TopologyLayoutGraph,
   type TopologyLayoutPlacement,
 } from "./fleetTopologyLayout.ts";
@@ -192,4 +195,63 @@ test("an empty topology lays out to an empty list", async () => {
 
   assert.deepEqual(laidOut, []);
   assert.deepEqual(seen[0], { nodes: [], edges: [] });
+});
+
+test("the automatic pass never marks a node pinned", async () => {
+  const laidOut = await autoLayoutTopology({
+    nodes: [node("host:a"), node("host:b")],
+    edges: [],
+    layout: fakeEngine({ "host:a": place(1, 2), "host:b": place(3, 4) }),
+  });
+
+  assert.deepEqual(laidOut.map((entry) => entry.pinned), [false, false]);
+});
+
+test("overlaying saved positions is synchronous and does not call the engine", async () => {
+  const base = await autoLayoutTopology({
+    nodes: [group("group:prod"), node("host:a", { parentId: "group:prod" })],
+    edges: [],
+    layout: fakeEngine({
+      "group:prod": place(0, 0, { width: 260, height: 180 }),
+      "host:a": place(20, 40),
+    }),
+  });
+  assert.deepEqual(base.map((entry) => entry.position), [{ x: 0, y: 0 }, { x: 20, y: 40 }]);
+
+  const overlaid = applySavedPositions(base, { "host:a": { x: 400, y: 500 } });
+
+  assert.deepEqual(overlaid.map((entry) => entry.position), [{ x: 0, y: 0 }, { x: 400, y: 500 }]);
+  assert.deepEqual(overlaid.map((entry) => entry.pinned), [false, true]);
+  // The container grew to cover the child that was just dragged outside it.
+  assert.equal(byId(overlaid, "group:prod")?.width, 620);
+  assert.equal(byId(overlaid, "group:prod")?.height, 580);
+});
+
+test("overlaying nothing leaves the automatic layout as it was", async () => {
+  const base = await autoLayoutTopology({
+    nodes: [node("host:a")],
+    edges: [],
+    layout: fakeEngine({ "host:a": place(7, 8) }),
+  });
+
+  const overlaid = applySavedPositions(base);
+
+  assert.deepEqual(overlaid.map((entry) => entry.position), [{ x: 7, y: 8 }]);
+  assert.deepEqual(overlaid.map((entry) => entry.pinned), [false]);
+});
+
+test("overlaying does not mutate the layout it was given", async () => {
+  const base: LaidOutTopologyNode[] = await autoLayoutTopology({
+    nodes: [group("group:prod"), node("host:a", { parentId: "group:prod" })],
+    edges: [],
+    layout: fakeEngine({
+      "group:prod": place(0, 0, { width: 260, height: 180 }),
+      "host:a": place(20, 40),
+    }),
+  });
+  const before = JSON.parse(JSON.stringify(base)) as LaidOutTopologyNode[];
+
+  applySavedPositions(base, { "host:a": { x: 400, y: 500 } });
+
+  assert.deepEqual(base, before);
 });

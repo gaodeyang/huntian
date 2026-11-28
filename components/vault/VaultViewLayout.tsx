@@ -139,17 +139,20 @@ function FleetSection({
   hosts,
   customGroups,
   groupConfigs,
+  proxyProfiles,
 }: {
   FleetPanel: React.ComponentType<any>;
   hosts: any[];
   customGroups: string[];
   groupConfigs: any[];
+  proxyProfiles: any[];
 }) {
   return (
     <FleetPanel
       hosts={hosts}
       customGroups={customGroups}
       groupConfigs={groupConfigs}
+      proxyProfiles={proxyProfiles}
       isActive
       onNotify={(message: string, tone?: 'info' | 'error') => {
         if (tone === 'error') toast.error(message);
@@ -1537,6 +1540,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                     hosts={hosts}
                     customGroups={customGroups}
                     groupConfigs={groupConfigs}
+                    proxyProfiles={proxyProfiles}
                   />
                 </Suspense>
               </LazyLoadBoundary>

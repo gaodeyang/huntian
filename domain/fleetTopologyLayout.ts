@@ -38,10 +38,9 @@ export type LaidOutTopologyNode = TopologyNode & TopologyNodeSize & {
   pinned: boolean;
 };
 
-export type LayoutTopologyInput = {
+export type AutoLayoutTopologyInput = {
   nodes: TopologyNode[];
   edges: TopologyEdge[];
-  savedPositions?: Readonly<Record<string, TopologyPosition>>;
   /** Overrides the per-kind defaults, e.g. once a node has been measured. */
   nodeSize?: (node: TopologyNode) => TopologyNodeSize;
   /**
@@ -50,6 +49,10 @@ export type LayoutTopologyInput = {
    * that does not open the fleet page.
    */
   layout?: TopologyLayoutEngine;
+};
+
+export type LayoutTopologyInput = AutoLayoutTopologyInput & {
+  savedPositions?: Readonly<Record<string, TopologyPosition>>;
 };
 
 const ORIGIN: TopologyPosition = { x: 0, y: 0 };
@@ -133,18 +136,16 @@ function growGroupsToContainChildren(nodes: LaidOutTopologyNode[]): void {
 }
 
 /**
- * Place every topology node: a coordinate the operator saved wins, everything
- * else is laid out automatically. Positions are parent-relative, the same space
- * the canvas drags in, so a pinned child stays where it was put even after its
- * group moves.
+ * Position every node with the layout engine, ignoring anything the operator
+ * placed. Positions are parent-relative, the same space the canvas drags in, so
+ * a pinned child stays where it was put even after its group moves.
  */
-export async function layoutTopology({
+export async function autoLayoutTopology({
   nodes,
   edges,
-  savedPositions = {},
   nodeSize,
   layout = elkLayeredLayout,
-}: LayoutTopologyInput): Promise<LaidOutTopologyNode[]> {
+}: AutoLayoutTopologyInput): Promise<LaidOutTopologyNode[]> {
   const ids = new Set(nodes.map((node) => node.id));
   const graphNodes: TopologyLayoutGraphNode[] = nodes.map((node) => ({
     id: node.id,
@@ -159,22 +160,50 @@ export async function layoutTopology({
 
   const placements = await layout({ nodes: graphNodes, edges: graphEdges });
 
-  const laidOut = nodes.map((node) => {
+  return nodes.map((node) => {
     const placement = placements[node.id];
-    const saved = savedPositions[node.id];
-    const pinned = isFinitePosition(saved);
     const size = placement?.size ?? nodeSize?.(node) ?? DEFAULT_SIZES[node.kind];
     return {
       ...node,
       width: size.width,
       height: size.height,
-      position: pinned ? { x: saved.x, y: saved.y } : (placement?.position ?? ORIGIN),
-      pinned,
+      position: placement?.position ?? ORIGIN,
+      pinned: false,
     };
+  });
+}
+
+/**
+ * Overlay saved coordinates on an automatic layout and refit the containers.
+ *
+ * Split out from `autoLayoutTopology` because the two have very different
+ * costs: the engine is a burst of work worth a few hundred milliseconds on a
+ * large vault, while dropping a node is a per-gesture update. Running the whole
+ * layout again on every drag would make the canvas feel like it was fighting
+ * the operator, so a drag only re-runs this.
+ */
+export function applySavedPositions(
+  base: readonly LaidOutTopologyNode[],
+  savedPositions: Readonly<Record<string, TopologyPosition>> = {},
+): LaidOutTopologyNode[] {
+  const laidOut = base.map((node) => {
+    const saved = savedPositions[node.id];
+    const pinned = isFinitePosition(saved);
+    return pinned
+      ? { ...node, position: { x: saved.x, y: saved.y }, pinned: true }
+      : { ...node, pinned: false };
   });
 
   growGroupsToContainChildren(laidOut);
   return laidOut;
+}
+
+/** Lay a topology out from scratch: automatic placement, then saved overrides. */
+export async function layoutTopology({
+  savedPositions = {},
+  ...auto
+}: LayoutTopologyInput): Promise<LaidOutTopologyNode[]> {
+  return applySavedPositions(await autoLayoutTopology(auto), savedPositions);
 }
 
 /**
