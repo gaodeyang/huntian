@@ -80,6 +80,8 @@ export interface PlanGrantKey {
 /** One-shot grants written when the user approves a plan step (spec.md §2.2). */
 export interface PlanGrantStore {
   tryConsume(key: PlanGrantKey): boolean;
+  /** Whether a grant exists, without spending it. */
+  has?(key: PlanGrantKey): boolean;
 }
 
 export class InMemoryPlanGrantStore implements PlanGrantStore {
@@ -96,6 +98,10 @@ export class InMemoryPlanGrantStore implements PlanGrantStore {
   /** Matches only the exact frozen invocation and is spent on first use. */
   tryConsume(key: PlanGrantKey): boolean {
     return this.grants.delete(InMemoryPlanGrantStore.keyOf(key));
+  }
+
+  has(key: PlanGrantKey): boolean {
+    return this.grants.has(InMemoryPlanGrantStore.keyOf(key));
   }
 
   /** Editing an approved step voids its grant (spec.md §3.1). */
@@ -293,6 +299,22 @@ export class PermissionEngine {
   }
 
   evaluate(rawCall: PermissionCallContext, mode: AIPermissionMode | PermissionMode): PermissionDecision {
+    return this.decide(rawCall, mode, true);
+  }
+
+  /**
+   * The decision a call would get, without spending a one-shot plan grant.
+   * The rollout card previews a batch before the user approves it.
+   */
+  preview(rawCall: PermissionCallContext, mode: AIPermissionMode | PermissionMode): PermissionDecision {
+    return this.decide(rawCall, mode, false);
+  }
+
+  private decide(
+    rawCall: PermissionCallContext,
+    mode: AIPermissionMode | PermissionMode,
+    consumeGrants: boolean,
+  ): PermissionDecision {
     const resolvedMode = toPermissionMode(mode);
     const call: PermissionCallContext = {
       ...rawCall,
@@ -354,12 +376,17 @@ export class PermissionEngine {
         source: 'rule',
       };
     }
-    if (call.plan && this.planGrants?.tryConsume(call.plan)) {
-      return {
-        behavior: 'allow',
-        reason: `Approved plan step ${call.plan.stepId} (frozen invocation).`,
-        source: 'plan-grant',
-      };
+    if (call.plan) {
+      const granted = consumeGrants
+        ? this.planGrants?.tryConsume(call.plan) === true
+        : this.planGrants?.has?.(call.plan) === true;
+      if (granted) {
+        return {
+          behavior: 'allow',
+          reason: `Approved plan step ${call.plan.stepId} (frozen invocation).`,
+          source: 'plan-grant',
+        };
+      }
     }
 
     // Stage 5 — mode default.

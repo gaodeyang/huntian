@@ -1599,6 +1599,10 @@ function createStartSessionApi(ctx) {
           knownHosts: options.knownHosts,
           verifyHostKeys: options.verifyHostKeys,
           bootEpoch: options.bootEpoch,
+          // A headless session (fleet rollout) has no tab to answer a
+          // host-key prompt, so an unknown key fails the dial instead of
+          // waiting forever.
+          unattended: options.hostKeyUnattended === true,
           onAccepted: recordAcceptedHostKey,
         });
 

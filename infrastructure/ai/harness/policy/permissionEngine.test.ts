@@ -329,6 +329,32 @@ test('exact cross-behavior ties resolve deny-biased (ASK stage precedes ALLOW)',
 
 // --- stage 4: one-shot plan grants ---------------------------------------------
 
+test('a preview reports the decision without spending the plan grant', () => {
+  const store = new InMemoryPlanGrantStore();
+  const engine = new PermissionEngine({ rules: [], planGrants: store });
+  const grantKey = { planId: 'p1', stepId: 's2', invocationHash: 'h-abc' };
+  store.add(grantKey);
+  const write = call({ policy: { write: true } });
+
+  const previewed = engine.preview({ ...write, plan: grantKey }, 'confirm');
+  assert.equal(previewed.behavior, 'allow');
+  assert.equal(previewed.source, 'plan-grant');
+  assert.equal(store.size, 1, 'the preview did not spend the grant');
+
+  const spent = engine.evaluate({ ...write, plan: grantKey }, 'confirm');
+  assert.equal(spent.behavior, 'allow');
+  assert.equal(store.size, 0, 'the real evaluation spent the grant');
+});
+
+test('a preview still reports a DENY', () => {
+  const engine = new PermissionEngine({
+    rules: [{ id: 'd1', behavior: 'deny', capabilityId: 'terminal.execute' }],
+  });
+  const previewed = engine.preview(terminalCall('uptime', { policy: { write: true } }), 'bypass');
+  assert.equal(previewed.behavior, 'deny');
+  assert.equal(previewed.source, 'rule');
+});
+
 test('plan grants match the exact frozen invocation and are spent once', () => {
   const store = new InMemoryPlanGrantStore();
   const engine = new PermissionEngine({ rules: [], planGrants: store });

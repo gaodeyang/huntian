@@ -43,6 +43,13 @@ import {
   buildFleetTargets,
   setFleetTargetResolver,
 } from '../../infrastructure/ai/harness/fleet/targetRegistry';
+import {
+  setFleetHostSource,
+  type FleetHostInfo,
+  type FleetHostResolution,
+} from '../../infrastructure/ai/harness/fleet/hostSource';
+import type { FleetTarget } from '../../infrastructure/ai/harness/fleet/types';
+import { buildSftpHostCredentials } from '../state/sftp/useSftpHostCredentials';
 import { useI18n } from '../i18n/I18nProvider';
 import { matchesKeyBinding } from '../../domain/models';
 import { resolveHostDefaultLocalShell } from '../../domain/localShellHost';
@@ -1450,6 +1457,68 @@ export function AppSideEffects() {
   useEffect(() => {
     setFleetTargetResolver((group) => buildFleetTargets(hostsRef.current, group));
     return () => setFleetTargetResolver(undefined);
+  }, []);
+
+  // The fleet's view of a machine. The app owns the vault and the
+  // credentials, so the harness asks for the connection facts instead of
+  // reaching into either. `useEffectEvent` keeps the registration stable
+  // while the closure still sees the latest vault state.
+  const resolveFleetHost = useEffectEvent((target: FleetTarget): FleetHostResolution => {
+    const host = hostsRef.current.find(candidate => candidate.id === target.hostId);
+    if (!host) {
+      return {
+        ok: false,
+        reason: 'unknown-host',
+        message: `Host "${target.hostId}" is no longer in the vault.`,
+      };
+    }
+    const effectiveHost = resolveEffectiveHost(host);
+    try {
+      const info: FleetHostInfo = {
+        hostId: effectiveHost.id,
+        hostname: effectiveHost.hostname,
+        label: effectiveHost.label || effectiveHost.hostname,
+        ...(effectiveHost.group ? { groupPath: effectiveHost.group } : {}),
+        sessionOptions: buildSftpHostCredentials({
+          host: effectiveHost,
+          hosts: hostsRef.current,
+          keys: keysRef.current,
+          identities,
+          knownHosts: knownHostsRef.current,
+          terminalSettings,
+        }),
+        // A headless rollout has nobody to answer an MFA prompt.
+        requiresInteraction: !!effectiveHost.requiresMfa,
+      };
+      return { ok: true, host: info };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: 'credentials',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  const findFleetOpenSession = useEffectEvent((hostId: string) => {
+    const session = sessions.find(
+      candidate => candidate.hostId === hostId && candidate.status === 'connected',
+    );
+    if (!session) return undefined;
+    return {
+      sessionId: session.id,
+      hostId: session.hostId,
+      hostname: session.hostname,
+      label: session.hostLabel || session.hostname,
+    };
+  });
+
+  useEffect(() => {
+    setFleetHostSource({
+      resolveHost: resolveFleetHost,
+      findOpenSession: findFleetOpenSession,
+    });
+    return () => setFleetHostSource(undefined);
   }, []);
 
   const handleRunSnippet = useCallback(

@@ -362,3 +362,7 @@ export const STORAGE_KEY_MONITOR_HIDDEN_COLUMNS = "huntian_monitor_hidden_column
 
 // Preferred application for saved terminal logs (independent of SFTP associations).
 export const STORAGE_KEY_SESSION_LOG_APPLICATION = "huntian.sessionLogApplication";
+
+// Fleet rollouts: the per-machine state of the recent runs, so an
+// interrupted rollout is still readable after a restart.
+export const STORAGE_KEY_FLEET_RUNS = 'huntian_fleet_runs_v1';
