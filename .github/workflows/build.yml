@@ -319,15 +319,43 @@ jobs:
           echo "Setting version to ${VERSION}"
           npm pkg set version="${VERSION}"
 
+      - name: Resolve code signing credentials
+        shell: bash
+        env:
+          SECRET_CSC_LINK: ${{ matrix.name == 'macos' && secrets.MAC_CSC_LINK || '' }}
+          SECRET_CSC_KEY_PASSWORD: ${{ matrix.name == 'macos' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          SECRET_APPLE_ID: ${{ matrix.name == 'macos' && secrets.APPLE_ID || '' }}
+          SECRET_APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.name == 'macos' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          SECRET_APPLE_TEAM_ID: ${{ matrix.name == 'macos' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          set -euo pipefail
+          # electron-builder deliberately accepts an *empty* CSC_LINK ("allow to
+          # specify as empty string" in platformPackager.getCscLink), resolves it
+          # against the project dir, and fails the pack with
+          # "<projectDir> not a file". So the signing variables must be absent,
+          # not empty, when this repo has no certificate secret. Without one the
+          # build stays unsigned and identity discovery is turned off so the
+          # runner keychain is never searched; notarization then skips itself
+          # because no APPLE_* credentials are present.
+          if [[ -n "$SECRET_CSC_LINK" ]]; then
+            {
+              echo "CSC_LINK<<HUNTIAN_CSC_LINK_EOF"
+              printf '%s\n' "$SECRET_CSC_LINK"
+              echo "HUNTIAN_CSC_LINK_EOF"
+            } >> "$GITHUB_ENV"
+            echo "CSC_KEY_PASSWORD=$SECRET_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "$SECRET_APPLE_ID" && -n "$SECRET_APPLE_TEAM_ID" ]]; then
+            echo "APPLE_ID=$SECRET_APPLE_ID" >> "$GITHUB_ENV"
+            echo "APPLE_APP_SPECIFIC_PASSWORD=$SECRET_APPLE_APP_SPECIFIC_PASSWORD" >> "$GITHUB_ENV"
+            echo "APPLE_TEAM_ID=$SECRET_APPLE_TEAM_ID" >> "$GITHUB_ENV"
+          fi
+
       - name: Build package
         env:
           ELECTRON_BUILDER_PUBLISH: "never"
-          # macOS code signing & notarization (only for macOS builds)
-          CSC_LINK: ${{ matrix.name == 'macos' && secrets.MAC_CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ matrix.name == 'macos' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
-          APPLE_ID: ${{ matrix.name == 'macos' && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.name == 'macos' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ matrix.name == 'macos' && secrets.APPLE_TEAM_ID || '' }}
         run: npm run ${{ matrix.pack_script }}
 
       - name: Test packaged SSH cipher negotiation
