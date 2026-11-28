@@ -35,7 +35,6 @@ body:
       label: How did you install Huntian?
       options:
         - GitHub Release (.dmg / .exe / .AppImage / .deb / .rpm / .pacman)
-        - Homebrew
         - Built from source (npm run dev / pack)
         - Other
     validations:
