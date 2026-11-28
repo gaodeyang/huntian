@@ -1054,6 +1054,7 @@ export const ruCoreMessages: Messages = {
   'vault.nav.snippets': 'Сниппеты',
   'vault.nav.notes': 'Заметки',
   'vault.nav.knownHosts': 'Известные хосты',
+  'vault.nav.fleet': 'Флот',
   'vault.nav.logs': 'Журналы',
 
   'proxyProfiles.action.add': 'Добавить прокси',

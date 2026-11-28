@@ -12,6 +12,7 @@ import AgentSelector from './ai/AgentSelector';
 import ChatInput from './ai/ChatInput';
 import ChatMessageList from './ai/ChatMessageList';
 import { PlanResumeBanner } from './ai/PlanResumeBanner';
+import { FleetRolloutCard } from './ai/FleetRolloutCard';
 import ConversationExport from './ai/ConversationExport';
 import { SessionHistoryDrawer, formatRelativeTime } from './AIChatSessionHistoryDrawer';
 import { cn } from '../lib/utils';
@@ -128,6 +129,12 @@ interface AIChatPanelContentProps {
   /** Resume / read-only banner for interrupted huntian plans (spec.md §3.1). */
   planBanner?: import('../application/state/usePlanResumeBanner').PlanBannerState | null;
   onResumePlan?: () => void;
+  /** The fleet rollout this chat owns, live or finished. */
+  fleetRollout?: import('../infrastructure/ai/harness/fleet/rolloutRegistry').RolloutSnapshot | null;
+  onFleetControl?: (
+    verb: 'pause' | 'resume' | 'abort' | 'rollback',
+    runId: string,
+  ) => void;
   /** Hidden retained panels keep the composer warm without the message tree. */
   parked?: boolean;
   /** Disable header transitions while send preflight is in flight. */
@@ -216,6 +223,8 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   onOpenVaultSection,
   planBanner = null,
   onResumePlan,
+  fleetRollout = null,
+  onFleetControl,
   parked = false,
   sending = false,
 }) => {
@@ -402,6 +411,20 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
           {!hideInput && (
             <React.Profiler {...getAIPanelProfilerProps('AIChatPanel.Input')}>
               <div>
+                {fleetRollout ? (
+                  <div className="mx-3 mb-1.5">
+                    <FleetRolloutCard
+                      rollout={fleetRollout}
+                      busy={sending || isStreaming}
+                      {...(onFleetControl ? {
+                        onPause: () => onFleetControl('pause', fleetRollout.runId),
+                        onResume: () => onFleetControl('resume', fleetRollout.runId),
+                        onAbort: () => onFleetControl('abort', fleetRollout.runId),
+                        onRollback: () => onFleetControl('rollback', fleetRollout.runId),
+                      } : {})}
+                    />
+                  </div>
+                ) : null}
                 {planBanner ? (
                   <PlanResumeBanner
                     state={planBanner}

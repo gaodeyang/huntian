@@ -1140,6 +1140,7 @@ Resalta el panel dividido enfocado:
   'vault.nav.snippets': 'Scripts',
   'vault.nav.notes': 'Notas',
   'vault.nav.knownHosts': 'Hosts conocidos',
+  'vault.nav.fleet': 'Flota',
   'vault.nav.logs': 'Registros',
 
   'proxyProfiles.action.add': 'Agregar proxy',

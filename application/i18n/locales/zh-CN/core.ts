@@ -700,6 +700,7 @@ Vaults 标签保持扁平，不使用这块背景。
   'vault.nav.snippets': '脚本',
   'vault.nav.notes': '笔记',
   'vault.nav.knownHosts': '已知主机',
+  'vault.nav.fleet': '机队',
   'vault.nav.logs': '日志',
 
   'proxyProfiles.action.add': '添加代理',

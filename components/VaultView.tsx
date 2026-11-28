@@ -21,6 +21,7 @@ import {
   Pin,
   Plug,
   Plus,
+  Radar,
   Search,
   Settings,
   Square,
@@ -165,6 +166,7 @@ import { usePluginVaultPages } from "../application/state/usePluginVaultPages";
 
 const LazyProtocolSelectDialog = lazy(() => import("./ProtocolSelectDialog"));
 const LazyConnectionLogsManager = lazy(() => import("./ConnectionLogsManager"));
+const LazyFleetPanel = lazy(() => import("./fleet/FleetPanel"));
 const KeychainManager = lazy(() => import("./KeychainManager"));
 const PortForwarding = lazy(() => import("./PortForwardingNew"));
 const ProxyProfilesManager = lazy(() => import("./ProxyProfilesManager"));
@@ -180,6 +182,7 @@ export type VaultSection =
   | "port"
   | "knownhosts"
   | "logs"
+  | "fleet"
   | `plugin-vault:${string}`;
 
 const haveSameHostOrderResult = (previous: Host[], next: Host[]) => {
@@ -1614,6 +1617,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           lastPinnedId,
           LayoutGrid,
           LazyConnectionLogsManager,
+          LazyFleetPanel,
           LazyProtocolSelectDialog,
           List,
           managedGroupPaths,
@@ -1660,6 +1664,7 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           quickConnectTarget,
           quickConnectWarnings,
           QuickConnectWizard,
+          Radar,
           recentHosts,
           renameGroupError,
           renameGroupName,

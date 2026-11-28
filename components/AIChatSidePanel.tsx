@@ -76,6 +76,24 @@ import { stopAgentTurn } from '../infrastructure/ai/harness/agentStop';
 import { getAgentRuntime } from '../infrastructure/ai/harness/globalAgentRuntime';
 import { useAIPermissionGrantsState } from '../application/state/useAIPermissionGrantsState';
 import { usePlanResumeBanner } from '../application/state/usePlanResumeBanner';
+import {
+  registerFleetRolloutHandoff,
+  type FleetRolloutHandoffResult,
+} from '../application/fleetRolloutBridge';
+import {
+  buildFleetRolloutPlan,
+  type FleetRolloutDraft,
+} from '../application/state/fleetRolloutDraft';
+import {
+  abortFleetRollout,
+  haltFleetRolloutForRollback,
+  pauseFleetRollout,
+  resumeFleetRollout,
+  selectRolloutForSession,
+  useFleetRuns,
+} from '../application/state/fleetRunsStore';
+import { resolveFleetTargets } from '../infrastructure/ai/harness/fleet/targetRegistry';
+import { globalOpsPlanStore, type PlanStatus } from '../infrastructure/ai/harness/policy/planStore';
 import { useConversationExport } from './ai/hooks/useConversationExport';
 import { useAgentContextUsage } from '../application/state/useAgentCompactionUi';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types';
@@ -247,6 +265,18 @@ function schedulePanelActivation(callback: () => void): () => void {
     if (timeoutId !== null) window.clearTimeout(timeoutId);
   };
 }
+
+/**
+ * The plan statuses a session is done with. The plan store holds one plan per
+ * session, so a rollout composed in the fleet panel is refused — not silently
+ * written over — while a plan in any other state is still in flight.
+ */
+const PLAN_CLOSED_STATUSES: readonly PlanStatus[] = [
+  'rejected',
+  'completed',
+  'aborted',
+  'rolled_back',
+];
 
 const AIChatSidePanelPreparing = React.memo(function AIChatSidePanelPreparing() {
   const { t } = useI18n();
@@ -1936,25 +1966,27 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     webSearchConfig,
   ]);
 
-  // Resume affordance for an interrupted plan (spec.md §3.1). Nothing runs
-  // here: a canned user message asks the model to call `plan_resume`, which
-  // re-arms every unfinished step through a fresh approval cycle.
-  const handleResumePlan = useCallback(async () => {
+  /**
+   * Sends a canned user message to the Huntian agent and waits out the turn.
+   *
+   * The resume banner and the fleet panel's handoff both go through here: what
+   * the model is asked to do differs, but the guard rails — the Huntian agent
+   * only, one turn at a time, a real provider — and the send path are the same.
+   * That is the whole point. A rollout composed in the fleet panel enters this
+   * chat exactly the way a resumed plan does, so it is raised on the same
+   * approval card and walked by the same scheduler; nothing here executes it.
+   *
+   * Returns why nothing was sent, or `null` once the turn has finished.
+   */
+  const sendCannedHuntianPrompt = useCallback(async (
+    prompt: string,
+  ): Promise<'unavailable' | 'not-huntian' | 'busy' | 'send-failed' | null> => {
     const session = activeSessionRef.current;
-    if (
-      currentAgentId !== 'huntian'
-      || !session
-      || isStreaming
-      || isAIChatSessionStreaming(session.id)
-      || !effectiveActiveProvider
-      || !effectiveActiveModelId.trim()
-    ) {
-      return;
-    }
+    if (!session || !effectiveActiveProvider || !effectiveActiveModelId.trim()) return 'unavailable';
+    if (currentAgentId !== 'huntian') return 'not-huntian';
+    if (isStreaming || isAIChatSessionStreaming(session.id)) return 'busy';
+    if (!tryBeginSendForKey(session.id)) return 'busy';
 
-    if (!tryBeginSendForKey(session.id)) return;
-
-    const prompt = t('ai.plan.resumePrompt');
     const controller = new AbortController();
     abortControllersRef.current.set(session.id, controller);
     setStreamingForScope(session.id, true);
@@ -2001,6 +2033,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       );
     } catch (err) {
       reportStreamError(session.id, controller.signal, err);
+      return 'send-failed';
     } finally {
       setStreamingForScope(session.id, false);
       if (abortControllersRef.current.get(session.id) === controller) {
@@ -2008,6 +2041,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       }
       endSendForKey(session.id);
     }
+    return null;
   }, [
     abortControllersRef,
     addMessageToSession,
@@ -2028,10 +2062,76 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     selectedAgentThinking,
     sendToHuntianAgent,
     setStreamingForScope,
-    t,
     terminalSessions,
     webSearchConfig,
   ]);
+
+  // Resume affordance for an interrupted plan (spec.md §3.1). Nothing runs
+  // here: a canned user message asks the model to call `plan_resume`, which
+  // re-arms every unfinished step through a fresh approval cycle.
+  const handleResumePlan = useCallback(async () => {
+    await sendCannedHuntianPrompt(t('ai.plan.resumePrompt'));
+  }, [sendCannedHuntianPrompt, t]);
+
+  /**
+   * The fleet panel's handoff. The panel composes a draft but owns no session,
+   * so the plan is written here — into the same store `plan_propose` writes —
+   * and the model is then asked to raise it. The group is resolved through the
+   * app's own resolver, so the panel and `fleet.targets.resolve` cannot disagree
+   * about who is in the group.
+   */
+  const handleFleetRolloutDraft = useCallback(async (
+    draft: FleetRolloutDraft,
+  ): Promise<FleetRolloutHandoffResult> => {
+    const session = activeSessionRef.current;
+    if (!session) return { ok: false, reason: 'unavailable' };
+    if (currentAgentId !== 'huntian') return { ok: false, reason: 'not-huntian' };
+    if (isStreaming || isAIChatSessionStreaming(session.id)) return { ok: false, reason: 'busy' };
+
+    const inFlight = globalOpsPlanStore.get(session.id);
+    if (inFlight && !PLAN_CLOSED_STATUSES.includes(inFlight.status)) {
+      return { ok: false, reason: 'plan-in-flight' };
+    }
+
+    const built = buildFleetRolloutPlan(draft, {
+      chatSessionId: session.id,
+      targets: resolveFleetTargets(draft.group),
+    });
+    if ('errors' in built) return { ok: false, reason: 'invalid', errors: built.errors };
+
+    globalOpsPlanStore.set(built.plan);
+    const failure = await sendCannedHuntianPrompt(t('ai.fleet.planWaitingPrompt'));
+    if (failure) return { ok: false, reason: failure };
+    return { ok: true, chatSessionId: session.id, planId: built.plan.id };
+  }, [currentAgentId, isStreaming, sendCannedHuntianPrompt, t]);
+
+  useEffect(() => {
+    if (currentAgentId !== 'huntian') return undefined;
+    return registerFleetRolloutHandoff(handleFleetRolloutDraft);
+  }, [currentAgentId, handleFleetRolloutDraft]);
+
+  // The rollout this chat owns, live or finished — the card reports the outcome
+  // of a run that ended a moment ago just as much as one still walking.
+  const { runs: fleetRuns } = useFleetRuns();
+  const fleetRollout = selectRolloutForSession(fleetRuns, activeSessionId);
+  const handleFleetRolloutControl = useCallback((
+    verb: 'pause' | 'resume' | 'abort' | 'rollback',
+    runId: string,
+  ) => {
+    if (verb === 'pause') pauseFleetRollout(runId);
+    else if (verb === 'resume') resumeFleetRollout(runId);
+    else if (verb === 'abort') abortFleetRollout(runId);
+    else {
+      // Halting only reports what changed: the inverse operations are a plan
+      // the model proposes and the user approves, never an automatic undo.
+      const report = haltFleetRolloutForRollback(runId);
+      if ('error' in report) return;
+      const changed = [...report.changedHosts, ...report.inconclusiveHosts]
+        .map(host => host.label)
+        .join(', ');
+      void sendCannedHuntianPrompt(t('ai.fleet.rollbackPrompt', { runId, hosts: changed }));
+    }
+  }, [sendCannedHuntianPrompt, t]);
 
   const handleSteer = useCallback(async () => {
     const sessionId = activeSessionRef.current?.id;
@@ -2293,6 +2393,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         handleCompact={handleCompact}
         planBanner={planBanner}
         onResumePlan={handleResumePlan}
+        fleetRollout={fleetRollout}
+        onFleetControl={handleFleetRolloutControl}
         onRenameSession={handleRenameSession}
         onRenameActiveChat={handleRenameSlashCommand}
         onListChats={handleListChats}

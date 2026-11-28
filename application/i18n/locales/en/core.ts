@@ -1140,6 +1140,7 @@ Highlight the focused split pane:
   'vault.nav.snippets': 'Scripts',
   'vault.nav.notes': 'Notes',
   'vault.nav.knownHosts': 'Known Hosts',
+  'vault.nav.fleet': 'Fleet',
   'vault.nav.logs': 'Logs',
 
   'proxyProfiles.action.add': 'Add Proxy',

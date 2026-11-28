@@ -702,6 +702,7 @@ Vaults 分頁維持扁平，不使用這塊背景。
   'vault.nav.snippets': '程式碼片段',
   'vault.nav.notes': '筆記',
   'vault.nav.knownHosts': '已知主機',
+  'vault.nav.fleet': '機隊',
   'vault.nav.logs': '日誌',
 
   'proxyProfiles.action.add': '新增代理',

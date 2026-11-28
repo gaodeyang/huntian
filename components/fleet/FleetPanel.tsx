@@ -1,0 +1,523 @@
+/**
+ * The fleet panel: pick a group, compose a rollout, read the history.
+ *
+ * The panel never executes anything and never grows its own approval step. It
+ * hands the composed draft to the Huntian chat through `fleetRolloutBridge`;
+ * the chat writes it into the plan store exactly as `plan_propose` would and
+ * asks the model to raise it with `plan_resume`. So a rollout composed here is
+ * approved on the same `PlanApprovalCard`, granted by the same permission
+ * engine and walked by the same scheduler as one the model composed in chat —
+ * the only difference is who wrote the plan.
+ *
+ * What the panel does own is the reading side: the group tree, the members with
+ * their last outcome, and the rollout history. All three come from stores the
+ * registry already publishes, so this section re-renders on rollout transitions
+ * without polling and without the App vault bag knowing about them.
+ */
+
+import React, { useMemo, useState } from 'react';
+import { Download, Radar, Server } from 'lucide-react';
+
+import { useI18n } from '../../application/i18n/I18nProvider';
+import { submitFleetRolloutDraft } from '../../application/fleetRolloutBridge';
+import { useFleetRuns } from '../../application/state/fleetRunsStore';
+import {
+  buildFleetRolloutPlan,
+  type FleetRolloutDraft,
+  type FleetRolloutDraftError,
+} from '../../application/state/fleetRolloutDraft';
+import { buildHostGroupTree, collectGroupTreePaths } from '../../domain/hostGroupTree';
+import { buildFleetTargets } from '../../infrastructure/ai/harness/fleet/targetRegistry';
+import type { FleetHostStatus } from '../../infrastructure/ai/harness/fleet/types';
+import { describeRollout } from '../../infrastructure/ai/harness/orchestration/rollout';
+import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
+import type { RolloutFailurePolicy } from '../../infrastructure/ai/harness/policy/planStore';
+import type { GroupConfig, Host } from '../../types';
+import { VaultPageHeader, vaultSectionTitleClass } from '../vault/VaultPageHeader';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+
+const inputClass =
+  'w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground '
+  + 'placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring '
+  + 'disabled:pointer-events-none disabled:opacity-50';
+
+const labelClass = 'block text-[11px] font-medium text-muted-foreground';
+
+type GateKind = 'none' | 'exit-code' | 'command' | 'ask';
+
+const STATUS_TONE: Record<FleetHostStatus, string> = {
+  pending: 'text-muted-foreground',
+  running: 'text-blue-500',
+  succeeded: 'text-green-600',
+  failed: 'text-red-600',
+  denied: 'text-amber-600',
+  skipped: 'text-muted-foreground',
+  unreachable: 'text-amber-600',
+  'auth-required': 'text-amber-600',
+  error: 'text-red-600',
+};
+
+export interface FleetPanelProps {
+  hosts: Host[];
+  customGroups: string[];
+  groupConfigs: GroupConfig[];
+  /** False while the section is retained but hidden: drops the store subscription. */
+  isActive: boolean;
+  onNotify?: (message: string, tone?: 'info' | 'error') => void;
+}
+
+/** The newest outcome the history holds for one machine, if it has one. */
+function lastOutcomeFor(
+  runs: ReturnType<typeof useFleetRuns>['runs'],
+  hostId: string,
+): FleetHostStatus | undefined {
+  for (const run of runs) {
+    const host = run.hosts.find(candidate => candidate.hostId === hostId);
+    if (host && host.status !== 'pending') return host.status;
+  }
+  return undefined;
+}
+
+function DraftErrorList({ errors }: { errors: readonly FleetRolloutDraftError[] }) {
+  const { t } = useI18n();
+  return (
+    <ul className="space-y-0.5 text-[11px] text-red-600" data-testid="fleet-draft-errors">
+      {errors.map((error, index) => (
+        <li key={`${error.code}:${index}`}>
+          {t(`vault.fleet.error.${error.code}`)}
+          {error.code === 'rollout-invalid' ? ` — ${error.detail}` : ''}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function FleetPanel({
+  hosts,
+  customGroups,
+  groupConfigs,
+  isActive,
+  onNotify,
+}: FleetPanelProps) {
+  const { t } = useI18n();
+  const { runs } = useFleetRuns({ enabled: isActive });
+
+  const [group, setGroup] = useState('');
+  const [goal, setGoal] = useState('');
+  const [command, setCommand] = useState('');
+  const [strategy, setStrategy] = useState<'all' | 'batch'>('batch');
+  const [batchSize, setBatchSize] = useState(2);
+  const [canaryHostIds, setCanaryHostIds] = useState<string[]>([]);
+  const [gateKind, setGateKind] = useState<GateKind>('none');
+  const [gateCommand, setGateCommand] = useState('');
+  const [onFailure, setOnFailure] = useState<RolloutFailurePolicy>('pause');
+  const [submitting, setSubmitting] = useState(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<string | null>(null);
+
+  const groupPaths = useMemo(() => {
+    const { groupTree } = buildHostGroupTree(hosts, customGroups, groupConfigs);
+    return collectGroupTreePaths(groupTree);
+  }, [hosts, customGroups, groupConfigs]);
+
+  // The same resolver the agent's `fleet.targets.resolve` uses, on the same
+  // vault hosts: what the composer previews is what the plan will freeze.
+  const targets = useMemo(() => buildFleetTargets(hosts, group), [hosts, group]);
+
+  const draft: FleetRolloutDraft = useMemo(() => ({
+    goal,
+    group,
+    command,
+    strategy,
+    ...(strategy === 'batch' ? { batchSize } : {}),
+    ...(strategy === 'batch' && canaryHostIds.length > 0 ? { canaryHostIds } : {}),
+    ...(strategy === 'batch' && gateKind !== 'none'
+      ? {
+        healthCheck: gateKind === 'command'
+          ? { kind: 'command' as const, command: gateCommand }
+          : { kind: gateKind },
+      }
+      : {}),
+    onFailure,
+  }), [goal, group, command, strategy, batchSize, canaryHostIds, gateKind, gateCommand, onFailure]);
+
+  // Built on every keystroke rather than only on submit, so the composer shows
+  // the harness's own verdict — the same validation `plan_propose` runs.
+  const preview = useMemo(
+    () => buildFleetRolloutPlan(draft, { chatSessionId: 'preview', targets }),
+    [draft, targets],
+  );
+  const summary = preview.ok
+    ? describeRollout(
+      preview.plan.steps[0].hosts,
+      preview.plan.steps[0].rollout,
+      hostId => targets.find(target => target.hostId === hostId)?.label ?? hostId,
+    )
+    : undefined;
+
+  const toggleCanary = (hostId: string): void => {
+    setCanaryHostIds(current => (
+      current.includes(hostId)
+        ? current.filter(candidate => candidate !== hostId)
+        : [...current, hostId]
+    ));
+  };
+
+  const handleSubmit = async (): Promise<void> => {
+    setHandoffError(null);
+    setSubmitting(true);
+    try {
+      const result = await submitFleetRolloutDraft(draft);
+      if ('reason' in result) {
+        const detail = result.errors?.length
+          ? result.errors.map(error => t(`vault.fleet.error.${error.code}`)).join(' ')
+          : '';
+        setHandoffError(detail || t(`vault.fleet.handoff.${result.reason}`));
+        return;
+      }
+      onNotify?.(t('vault.fleet.sentToAgent'), 'info');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleExport = async (chatSessionId: string): Promise<void> => {
+    setExporting(chatSessionId);
+    try {
+      const result = await getGlobalAuditLog()?.exportAudit(chatSessionId);
+      onNotify?.(
+        result?.ok
+          ? t('vault.fleet.auditExported', { count: String(result.recordCount ?? 0) })
+          : t('vault.fleet.auditExportFailed'),
+        result?.ok ? 'info' : 'error',
+      );
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const batching = strategy === 'batch';
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <VaultPageHeader dataSection="fleet">
+        <Radar size={16} className="shrink-0 text-blue-500" />
+        <span className={vaultSectionTitleClass}>{t('vault.fleet.title')}</span>
+      </VaultPageHeader>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+          {/* Groups and their members */}
+          <section className="space-y-2" data-testid="fleet-groups">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('vault.fleet.groupsTitle')}
+            </h2>
+            <div className="max-h-64 space-y-0.5 overflow-y-auto rounded-md border border-border/60 p-1">
+              {groupPaths.length === 0 ? (
+                <p className="px-2 py-1.5 text-[11px] text-muted-foreground">
+                  {t('vault.fleet.noGroups')}
+                </p>
+              ) : null}
+              {groupPaths.map(path => (
+                <button
+                  key={path}
+                  type="button"
+                  data-testid="fleet-group"
+                  onClick={() => {
+                    setGroup(current => (current === path ? '' : path));
+                    setCanaryHostIds([]);
+                  }}
+                  className={`flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted/60 ${
+                    group === path ? 'bg-foreground/10 font-medium text-foreground' : 'text-muted-foreground'
+                  }`}
+                  style={{ paddingLeft: `${8 + (path.split('/').length - 1) * 12}px` }}
+                >
+                  <Server size={12} className="shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{path}</span>
+                </button>
+              ))}
+            </div>
+
+            {group ? (
+              <div className="space-y-1 rounded-md border border-border/60 p-2">
+                <div className="text-[11px] text-muted-foreground">
+                  {t('vault.fleet.members', { count: String(targets.length) })}
+                </div>
+                {targets.length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground">{t('vault.fleet.emptyGroup')}</p>
+                ) : null}
+                {targets.map(target => {
+                  const outcome = lastOutcomeFor(runs, target.hostId);
+                  return (
+                    <label
+                      key={target.hostId}
+                      data-testid="fleet-member"
+                      className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-[11px] hover:bg-muted/40"
+                    >
+                      <input
+                        type="checkbox"
+                        className="shrink-0"
+                        disabled={!batching}
+                        checked={canaryHostIds.includes(target.hostId)}
+                        onChange={() => toggleCanary(target.hostId)}
+                        aria-label={t('vault.fleet.canaryAria', { label: target.label })}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{target.label}</span>
+                      <span className="shrink-0 truncate font-mono text-[10px] text-muted-foreground">
+                        {target.hostname}
+                      </span>
+                      {outcome ? (
+                        <span className={`shrink-0 text-[10px] ${STATUS_TONE[outcome]}`}>
+                          {t(`vault.fleet.status.${outcome}`)}
+                        </span>
+                      ) : null}
+                    </label>
+                  );
+                })}
+                <p className="pt-1 text-[10px] leading-4 text-muted-foreground">
+                  {t('vault.fleet.canaryHint')}
+                </p>
+              </div>
+            ) : null}
+          </section>
+
+          {/* The composer */}
+          <section className="space-y-3" data-testid="fleet-composer">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('vault.fleet.composerTitle')}
+            </h2>
+
+            <div>
+              <label className={labelClass} htmlFor="fleet-goal">{t('vault.fleet.goalLabel')}</label>
+              <Input
+                id="fleet-goal"
+                className="mt-1 h-8 text-xs"
+                value={goal}
+                onChange={event => setGoal(event.target.value)}
+                placeholder={t('vault.fleet.goalPlaceholder')}
+              />
+            </div>
+
+            <div>
+              <label className={labelClass} htmlFor="fleet-command">
+                {t('vault.fleet.commandLabel')}
+              </label>
+              <textarea
+                id="fleet-command"
+                className={`${inputClass} mt-1 min-h-[64px] font-mono text-[11px]`}
+                value={command}
+                onChange={event => setCommand(event.target.value)}
+                placeholder="apt-get install -y nginx=1.25.*"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className={labelClass} htmlFor="fleet-strategy">
+                  {t('vault.fleet.strategyLabel')}
+                </label>
+                <select
+                  id="fleet-strategy"
+                  className={`${inputClass} mt-1`}
+                  value={strategy}
+                  onChange={event => setStrategy(event.target.value as 'all' | 'batch')}
+                >
+                  <option value="batch">{t('vault.fleet.strategy.batch')}</option>
+                  <option value="all">{t('vault.fleet.strategy.all')}</option>
+                </select>
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="fleet-on-failure">
+                  {t('vault.fleet.onFailureLabel')}
+                </label>
+                <select
+                  id="fleet-on-failure"
+                  className={`${inputClass} mt-1`}
+                  value={onFailure}
+                  onChange={event => setOnFailure(event.target.value as RolloutFailurePolicy)}
+                >
+                  <option value="pause">{t('vault.fleet.onFailure.pause')}</option>
+                  <option value="rollback">{t('vault.fleet.onFailure.rollback')}</option>
+                  <option value="continue">{t('vault.fleet.onFailure.continue')}</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className={labelClass} htmlFor="fleet-batch-size">
+                  {t('vault.fleet.batchSizeLabel')}
+                </label>
+                <Input
+                  id="fleet-batch-size"
+                  type="number"
+                  min={1}
+                  className="mt-1 h-8 text-xs"
+                  value={batchSize}
+                  disabled={!batching}
+                  onChange={event => setBatchSize(Number(event.target.value))}
+                />
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="fleet-gate">
+                  {t('vault.fleet.gateLabel')}
+                </label>
+                <select
+                  id="fleet-gate"
+                  className={`${inputClass} mt-1`}
+                  value={gateKind}
+                  disabled={!batching}
+                  onChange={event => setGateKind(event.target.value as GateKind)}
+                >
+                  <option value="none">{t('vault.fleet.gate.none')}</option>
+                  <option value="exit-code">{t('vault.fleet.gate.exit-code')}</option>
+                  <option value="command">{t('vault.fleet.gate.command')}</option>
+                  <option value="ask">{t('vault.fleet.gate.ask')}</option>
+                </select>
+              </div>
+            </div>
+
+            {gateKind === 'command' && batching ? (
+              <div>
+                <label className={labelClass} htmlFor="fleet-gate-command">
+                  {t('vault.fleet.gateCommandLabel')}
+                </label>
+                <Input
+                  id="fleet-gate-command"
+                  className="mt-1 h-8 font-mono text-[11px]"
+                  value={gateCommand}
+                  onChange={event => setGateCommand(event.target.value)}
+                  placeholder="curl -sf localhost/health"
+                />
+              </div>
+            ) : null}
+
+            {/* 'all' is one batch: a batch size, a canary and a between-batch gate
+                have nothing to act on, so the fields are disabled rather than
+                silently dropped from the frozen plan. */}
+            {!batching ? (
+              <p className="text-[10px] leading-4 text-amber-600" data-testid="fleet-all-hint">
+                {t('vault.fleet.allStrategyHint')}
+              </p>
+            ) : null}
+
+            <div className="space-y-2 rounded-md border border-border/60 bg-muted/20 p-2">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                {t('vault.fleet.previewTitle')}
+              </div>
+              {'errors' in preview ? (
+                <DraftErrorList errors={preview.errors} />
+              ) : (
+                <p className="text-[11px] leading-4 text-foreground" data-testid="fleet-preview">
+                  {summary}
+                </p>
+              )}
+              {handoffError ? (
+                <p className="text-[11px] text-red-600" data-testid="fleet-handoff-error">
+                  {handoffError}
+                </p>
+              ) : null}
+              <p className="text-[10px] leading-4 text-muted-foreground">
+                {t('vault.fleet.approvalHint')}
+              </p>
+              <Button
+                size="sm"
+                className="w-full"
+                disabled={submitting || !preview.ok}
+                onClick={() => { void handleSubmit(); }}
+                data-testid="fleet-submit"
+              >
+                {submitting ? t('vault.fleet.submitting') : t('vault.fleet.submit')}
+              </Button>
+            </div>
+          </section>
+        </div>
+
+        {/* History */}
+        <section className="mt-4 space-y-2" data-testid="fleet-history">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            {t('vault.fleet.historyTitle')}
+          </h2>
+          {runs.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">{t('vault.fleet.noRuns')}</p>
+          ) : null}
+          {runs.map(run => {
+            const succeeded = run.hosts.filter(host => host.status === 'succeeded').length;
+            const failed = run.hosts.filter(host => (
+              host.status === 'failed' || host.status === 'error'
+              || host.status === 'unreachable' || host.status === 'denied'
+            )).length;
+            return (
+              <div
+                key={run.runId}
+                data-testid="fleet-run"
+                className="space-y-1.5 rounded-md border border-border/60 p-2"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium" title={run.title}>
+                    {run.title}
+                  </span>
+                  <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    {t(`vault.fleet.phase.${run.phase}`)}
+                  </span>
+                  {run.chatSessionId ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 shrink-0 gap-1 px-1.5 text-[10px]"
+                      disabled={exporting === run.chatSessionId}
+                      onClick={() => { void handleExport(run.chatSessionId!); }}
+                      data-testid="fleet-export-audit"
+                    >
+                      <Download size={11} />
+                      {t('vault.fleet.exportAudit')}
+                    </Button>
+                  ) : null}
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  {t('vault.fleet.runSummary', {
+                    ok: String(succeeded),
+                    failed: String(failed),
+                    total: String(run.hosts.length),
+                  })}
+                  {run.groupPath ? ` · ${run.groupPath}` : ''}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {run.hosts.map(host => (
+                    <span
+                      key={`${host.hostId}:${host.stepId ?? ''}`}
+                      className={`rounded border border-border/40 px-1.5 py-0.5 text-[10px] ${STATUS_TONE[host.status]}`}
+                      title={host.reason ?? host.hostname ?? host.label}
+                    >
+                      {host.label}
+                    </span>
+                  ))}
+                </div>
+                {run.gates.length > 0 ? (
+                  <div className="space-y-0.5">
+                    {run.gates.map((gate, index) => (
+                      <div
+                        key={`${gate.batch}:${gate.kind}:${index}`}
+                        className={`text-[10px] ${gate.passed ? 'text-green-600' : 'text-red-600'}`}
+                      >
+                        {t('vault.fleet.gateLine', {
+                          batch: String(gate.batch),
+                          kind: gate.kind,
+                          verdict: t(gate.passed ? 'vault.fleet.gatePassed' : 'vault.fleet.gateFailed'),
+                        })}
+                        {gate.reason ? ` — ${gate.reason}` : ''}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export default FleetPanel;

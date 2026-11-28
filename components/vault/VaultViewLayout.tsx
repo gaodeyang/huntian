@@ -129,6 +129,36 @@ function VaultConnectionLogsSection({
   );
 }
 
+/**
+ * Fleet section: subscribes to fleetRunsStore itself, so rollout transitions
+ * never travel through the App vault domain bag. The panel reports its own
+ * outcomes through `onNotify`; the toast stays here, in the host.
+ */
+function FleetSection({
+  FleetPanel,
+  hosts,
+  customGroups,
+  groupConfigs,
+}: {
+  FleetPanel: React.ComponentType<any>;
+  hosts: any[];
+  customGroups: string[];
+  groupConfigs: any[];
+}) {
+  return (
+    <FleetPanel
+      hosts={hosts}
+      customGroups={customGroups}
+      groupConfigs={groupConfigs}
+      isActive
+      onNotify={(message: string, tone?: 'info' | 'error') => {
+        if (tone === 'error') toast.error(message);
+        else toast.success(message);
+      }}
+    />
+  );
+}
+
 export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
   const {
     Activity,
@@ -243,6 +273,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     lastPinnedId,
     LayoutGrid,
     LazyConnectionLogsManager,
+    LazyFleetPanel,
     LazyProtocolSelectDialog,
     List,
     managedGroupPaths,
@@ -281,6 +312,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     quickConnectTarget,
     quickConnectWarnings,
     QuickConnectWizard,
+    Radar,
     recentHosts,
     renameGroupError,
     renameGroupName,
@@ -805,6 +837,30 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               {sidebarCollapsed && (
                 <TooltipContent side="right">
                   {t("vault.nav.logs")}
+                </TooltipContent>
+              )}
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <RippleButton
+                  variant={currentSection === "fleet" ? "secondary" : "ghost"}
+                  className={cn(
+                    "w-full h-10",
+                    sidebarCollapsed
+                      ? "justify-center p-0"
+                      : "justify-start gap-3",
+                    currentSection === "fleet" &&
+                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
+                  )}
+                  onClick={() => setCurrentSection("fleet")}
+                >
+                  <Radar size={16} className="flex-shrink-0" />
+                  {!sidebarCollapsed && t("vault.nav.fleet")}
+                </RippleButton>
+              </TooltipTrigger>
+              {sidebarCollapsed && (
+                <TooltipContent side="right">
+                  {t("vault.nav.fleet")}
                 </TooltipContent>
               )}
             </Tooltip>
@@ -1466,6 +1522,21 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                     ConnectionLogsManager={LazyConnectionLogsManager}
                     hosts={hosts}
                     onOpenLogView={onOpenLogView}
+                  />
+                </Suspense>
+              </LazyLoadBoundary>
+            )}
+            {/* Fleet: groups, the rollout composer and the rollout history. The
+                composer writes a plan and hands it to the Huntian chat — this
+                section never approves or executes anything itself. */}
+            {currentSection === "fleet" && (
+              <LazyLoadBoundary name="Fleet" resetKey="fleet">
+                <Suspense fallback={<VaultSectionLoading />}>
+                  <FleetSection
+                    FleetPanel={LazyFleetPanel}
+                    hosts={hosts}
+                    customGroups={customGroups}
+                    groupConfigs={groupConfigs}
                   />
                 </Suspense>
               </LazyLoadBoundary>
