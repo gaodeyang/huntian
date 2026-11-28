@@ -305,6 +305,8 @@ export const ruAiMessages: Messages = {
   'ai.plan.autoRejected': 'Отклонено автоматически: зависимость {stepId} отклонена.',
   'ai.plan.invocationLabel': 'Выполняет',
   'ai.plan.hostsLabel': 'Хосты',
+  'ai.plan.groupLabel': 'Группа',
+  'ai.plan.rolloutLabel': 'Развертывание',
   'ai.plan.dependsOnLabel': 'После',
   'ai.plan.missingInvocation': 'У этого шага нет зафиксированного вызова, поэтому его нельзя утвердить.',
   'ai.plan.stepTitleLabel': 'Заголовок',

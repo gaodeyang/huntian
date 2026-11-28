@@ -48,6 +48,8 @@ import {
   type FleetHostInfo,
   type FleetHostResolution,
 } from '../../infrastructure/ai/harness/fleet/hostSource';
+import { setFleetSessionFactory } from '../../infrastructure/ai/harness/fleet/sessionRegistry';
+import { FleetSessionPool } from '../../infrastructure/ai/harness/fleet/sessionPool';
 import type { FleetTarget } from '../../infrastructure/ai/harness/fleet/types';
 import { buildSftpHostCredentials } from '../state/sftp/useSftpHostCredentials';
 import { useI18n } from '../i18n/I18nProvider';
@@ -1464,12 +1466,19 @@ export function AppSideEffects() {
   // reaching into either. `useEffectEvent` keeps the registration stable
   // while the closure still sees the latest vault state.
   const resolveFleetHost = useEffectEvent((target: FleetTarget): FleetHostResolution => {
-    const host = hostsRef.current.find(candidate => candidate.id === target.hostId);
+    // A plan step may name a machine by id, hostname or label — the same three
+    // keys the session matcher uses — so the lookup accepts all of them.
+    const wanted = target.hostId;
+    const host = hostsRef.current.find(candidate => candidate.id === wanted)
+      ?? hostsRef.current.find(candidate =>
+        candidate.hostname === wanted
+        || candidate.label === wanted
+        || target.hostname === candidate.id);
     if (!host) {
       return {
         ok: false,
         reason: 'unknown-host',
-        message: `Host "${target.hostId}" is no longer in the vault.`,
+        message: `Host "${wanted}" is not in the vault.`,
       };
     }
     const effectiveHost = resolveEffectiveHost(host);
@@ -1519,6 +1528,27 @@ export function AppSideEffects() {
       findOpenSession: findFleetOpenSession,
     });
     return () => setFleetHostSource(undefined);
+  }, []);
+
+  // One ephemeral-session scope per rollout. The plan driver closes it on every
+  // exit path, so a halted rollout cannot leave headless SSH connections behind
+  // and never touches a session the user opened.
+  useEffect(() => {
+    setFleetSessionFactory(() => {
+      const bridge = huntianBridge.get();
+      if (!bridge) return undefined;
+      return new FleetSessionPool({
+        bridge: {
+          startSSHSession: options => bridge.startSSHSession(options),
+          closeSession: sessionId => bridge.closeSession(sessionId),
+        },
+        hostSource: {
+          resolveHost: resolveFleetHost,
+          findOpenSession: findFleetOpenSession,
+        },
+      });
+    });
+    return () => setFleetSessionFactory(undefined);
   }, []);
 
   const handleRunSnippet = useCallback(

@@ -318,6 +318,8 @@ export const zhCNAiMessages: Messages = {
   'ai.plan.autoRejected': '已自动拒绝：其依赖的步骤 {stepId} 被拒绝。',
   'ai.plan.invocationLabel': '执行',
   'ai.plan.hostsLabel': '主机',
+  'ai.plan.groupLabel': '主机组',
+  'ai.plan.rolloutLabel': '发布策略',
   'ai.plan.dependsOnLabel': '依赖于',
   'ai.plan.missingInvocation': '该步骤没有冻结的调用，无法批准。',
   'ai.plan.stepTitleLabel': '标题',

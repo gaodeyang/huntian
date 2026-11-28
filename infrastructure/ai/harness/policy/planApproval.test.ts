@@ -126,11 +126,77 @@ test('approving every step issues one-shot grants keyed by the frozen invocation
   const key = {
     planId: 'plan-1',
     stepId: 's1',
-    invocationHash: await invocationHash({ capabilityId: 'terminal.execute', args: { command: 'echo s1' } }),
+    invocationHash: await invocationHash({
+      capabilityId: 'terminal.execute',
+      args: { command: 'echo s1' },
+      host: '10.0.0.1',
+    }),
   };
   // One-shot: the engine spends it on first use.
   assert.equal(grants.tryConsume(key), true);
   assert.equal(grants.tryConsume(key), false);
+});
+
+test('a grant is bound to one machine — the same command elsewhere is not covered', async () => {
+  const { store, grants } = setup([
+    makeStep('s1', { hosts: ['10.0.0.1', '10.0.0.2'] }),
+  ]);
+
+  await applyPlanAnswer('plan-1', answered('int-1', { decisions: { s1: 'approved' } }), { planStore: store, grants });
+
+  // One grant per target host, each hashing the same command with a different host.
+  assert.equal(grants.size, 2);
+  for (const host of ['10.0.0.1', '10.0.0.2']) {
+    const key = {
+      planId: 'plan-1',
+      stepId: 's1',
+      invocationHash: await invocationHash({
+        capabilityId: 'terminal.execute',
+        args: { command: 'echo s1' },
+        host,
+      }),
+    };
+    assert.equal(grants.tryConsume(key), true, host);
+  }
+  // A third machine the user never saw gets nothing.
+  const stranger = {
+    planId: 'plan-1',
+    stepId: 's1',
+    invocationHash: await invocationHash({
+      capabilityId: 'terminal.execute',
+      args: { command: 'echo s1' },
+      host: '10.0.0.9',
+    }),
+  };
+  assert.equal(grants.tryConsume(stranger), false);
+});
+
+test('a command health check is granted per host too — the card showed it', async () => {
+  const { store, grants } = setup([
+    makeStep('s1', {
+      hosts: ['10.0.0.1'],
+      rollout: {
+        strategy: 'batch',
+        batchSize: 1,
+        healthCheck: { kind: 'command', command: 'curl -sf localhost/health' },
+        onFailure: 'pause',
+      },
+    }),
+  ]);
+
+  await applyPlanAnswer('plan-1', answered('int-1', { decisions: { s1: 'approved' } }), { planStore: store, grants });
+
+  assert.equal(grants.size, 2);
+  const probe = {
+    planId: 'plan-1',
+    stepId: 's1',
+    invocationHash: await invocationHash({
+      capabilityId: 'terminal.execute',
+      args: { command: 'curl -sf localhost/health' },
+      host: '10.0.0.1',
+    }),
+  };
+  assert.equal(grants.tryConsume(probe), true);
 });
 
 // --- rejection cascade + contradictions ----------------------------------------
@@ -159,7 +225,11 @@ test('an edited invocation voids the old grant and re-approval issues the new on
 
   // First round: approve and hold the grant.
   await applyPlanAnswer('plan-1', answered('int-1', { decisions: { s1: 'approved' } }), { planStore: store, grants });
-  const oldKey = { planId: 'plan-1', stepId: 's1', invocationHash: await invocationHash(oldInvocation) };
+  const oldKey = {
+    planId: 'plan-1',
+    stepId: 's1',
+    invocationHash: await invocationHash({ ...oldInvocation, host: '10.0.0.1' }),
+  };
   assert.equal(grants.size, 1);
 
   // Second round (repair / re-approval): the user edits the command and approves it.
@@ -173,8 +243,32 @@ test('an edited invocation voids the old grant and re-approval issues the new on
   // The old frozen invocation can no longer be executed on the grant...
   assert.equal(grants.tryConsume(oldKey), false);
   // ...but the edited one can, exactly once.
-  const newKey = { planId: 'plan-1', stepId: 's1', invocationHash: await invocationHash(newInvocation) };
+  const newKey = {
+    planId: 'plan-1',
+    stepId: 's1',
+    invocationHash: await invocationHash({ ...newInvocation, host: '10.0.0.1' }),
+  };
   assert.equal(grants.tryConsume(newKey), true);
+});
+
+test('an edited rollout voids the grants the previous shape froze', async () => {
+  const { store, grants } = setup([
+    makeStep('s1', {
+      hosts: ['10.0.0.1'],
+      rollout: { strategy: 'batch', batchSize: 1, onFailure: 'pause' },
+    }),
+  ]);
+  await applyPlanAnswer('plan-1', answered('int-1', { decisions: { s1: 'approved' } }), { planStore: store, grants });
+  assert.equal(grants.size, 1);
+
+  // Widening the batch is not what the user approved, even though the command
+  // and the target list are unchanged.
+  const outcome = await applyPlanAnswer('plan-1', answered('int-2', {
+    edits: { s1: { rollout: { strategy: 'batch', batchSize: 8, onFailure: 'pause' } } },
+  }), { planStore: store, grants });
+
+  assert.equal(outcome.plan?.steps[0].status, 'pending');
+  assert.equal(grants.size, 0);
 });
 
 test('an edited decision returns the step to pending with no grant', async () => {

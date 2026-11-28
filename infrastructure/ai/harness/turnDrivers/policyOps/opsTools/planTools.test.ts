@@ -11,7 +11,12 @@ import {
   validatePlanInput,
   type PlanProposeInput,
 } from './planTools';
-import { OpsPlanStore, type PlanStep } from '../../../policy/planStore';
+import { OpsPlanStore, invocationHash, type PlanStep } from '../../../policy/planStore';
+import {
+  _resetFleetTargetResolverForTests,
+  setFleetTargetResolver,
+} from '../../../fleet/targetRegistry';
+import type { FleetTarget } from '../../../fleet/types';
 import { INTERRUPTED_REASON } from '../../../orchestration/planReconcile';
 import { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
 import type {
@@ -75,23 +80,29 @@ const TWO_STEP_PLAN: PlanProposeInput = {
   ],
 };
 
-function fakeRunner(capabilityIds = ['terminal.execute']) {
+function fakeRunner(
+  capabilityIds = ['terminal.execute'],
+  outcomeFor?: (call: RunnerToolCall) => ActingOutcome,
+) {
   const calls: RunnerToolCall[] = [];
+  const ok: ActingOutcome = { output: { type: 'text', value: 'ok' }, isError: false, preview: 'ok' };
   const runner: ToolRunner = {
     lookupToolEntry: (): ToolEntry | undefined => ({ execute: async () => 'ok' }),
-    executeToolCall: async (): Promise<ActingOutcome> => ({
-      output: { type: 'text', value: 'ok' },
-      isError: false,
-      preview: 'ok',
-    }),
+    executeToolCall: async (): Promise<ActingOutcome> => ok,
     runToolCall: async (call): Promise<ActingOutcome> => {
       calls.push(call);
-      return { output: { type: 'text', value: 'ok' }, isError: false, preview: 'ok' };
+      return outcomeFor ? outcomeFor(call) : ok;
     },
     toolNameForCapability: (capabilityId: string) =>
       capabilityIds.includes(capabilityId) ? capabilityId.replace('.', '_') : undefined,
   };
   return { runner, calls };
+}
+
+/** What `terminal.execute` really returns — a rollout step is graded on this. */
+function execOutcome(exitCode: number): ActingOutcome {
+  const value = { stdout: '', stderr: '', exitCode, command: 'c', sessionId: 's' };
+  return { output: { type: 'json', value }, isError: false, preview: `exit ${exitCode}` };
 }
 
 function answered(request: InteractionRequest, overrides: Partial<InteractionAnswer> = {}): InteractionAnswer {
@@ -107,6 +118,8 @@ interface SetupOptions {
   answers?: Array<(request: InteractionRequest) => InteractionAnswer>;
   capabilityIds?: string[];
   maxApprovalRounds?: number;
+  outcomeFor?: (call: RunnerToolCall) => ActingOutcome;
+  resolveSession?: (host: string) => Promise<{ sessionId?: string; error?: string }>;
 }
 
 function setup(options: SetupOptions = {}) {
@@ -115,7 +128,7 @@ function setup(options: SetupOptions = {}) {
   const requests: InteractionRequest[] = [];
   const events: AgentEvent[] = [];
   const notices: string[] = [];
-  const { runner, calls } = fakeRunner(options.capabilityIds);
+  const { runner, calls } = fakeRunner(options.capabilityIds, options.outcomeFor);
   const queue = options.answers
     ?? [request => answered(request, {
       decisions: Object.fromEntries(
@@ -137,6 +150,7 @@ function setup(options: SetupOptions = {}) {
     planStore: store,
     grants,
     requestInteraction,
+    ...(options.resolveSession ? { resolveSession: options.resolveSession } : {}),
     ...(options.maxApprovalRounds ? { maxApprovalRounds: options.maxApprovalRounds } : {}),
   };
   const planTool = createPlanProposeTool(planToolDeps);
@@ -494,4 +508,209 @@ test('the declaration offers plan_resume with an empty closed schema', () => {
   assert.deepEqual(schema.properties, {});
   assert.equal(schema.additionalProperties, false);
   assert.match(declaration.description ?? '', /re-enters user approval/);
+});
+
+// --- fleet targets and rollout policies ------------------------------------------------
+
+const WEB_TIER: FleetTarget[] = [
+  { hostId: 'id-1', hostname: '10.0.0.1', groupPath: 'prod/web', label: 'web-01' },
+  { hostId: 'id-2', hostname: '10.0.0.2', groupPath: 'prod/web', label: 'web-02' },
+  { hostId: 'id-3', hostname: '10.0.0.3', groupPath: 'prod/web', label: 'web-03' },
+];
+
+/** Registers a group resolver for one test and clears it afterwards. */
+function withGroup(targets: FleetTarget[], run: () => Promise<void>): Promise<void> {
+  setFleetTargetResolver(group => (group === 'prod/web' ? targets : []));
+  return run().finally(() => _resetFleetTargetResolverForTests());
+}
+
+test('validatePlanInput rejects a malformed rollout policy', () => {
+  const errors = validatePlanInput({
+    goal: 'g',
+    steps: [{
+      id: 's1',
+      title: 't',
+      invocation: { capabilityId: 'terminal.execute', args: {} },
+      rollout: { strategy: 'batch', onFailure: 'pause' },
+    }],
+  });
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /rollout\.batchSize must be an integer between 1 and 64/);
+});
+
+test('validatePlanInput rejects an empty group path', () => {
+  const errors = validatePlanInput({
+    goal: 'g',
+    steps: [{
+      id: 's1',
+      title: 't',
+      group: '   ',
+      invocation: { capabilityId: 'terminal.execute', args: {} },
+    }],
+  });
+  assert.match(errors.join('\n'), /group must be a non-empty group path/);
+});
+
+test('a group is frozen into an explicit host list at proposal time', async () => {
+  await withGroup(WEB_TIER, async () => {
+    const { store, requests, calls, execute } = setup();
+
+    const result = await execute({
+      goal: 'Upgrade nginx across prod/web',
+      steps: [{
+        id: 's1',
+        title: 'Upgrade nginx',
+        group: 'prod/web',
+        invocation: { capabilityId: 'terminal.execute', args: { command: 'apt-get install -y nginx=1.25' } },
+        rollout: { strategy: 'batch', batchSize: 2, canaryHosts: ['id-1'], onFailure: 'pause' },
+      }],
+    }, { toolCallId: 'call-g1' });
+
+    assert.match(result, /completed/);
+    const step = store.get('chat-1')!.steps[0];
+    assert.deepEqual(step.hosts, ['id-1', 'id-2', 'id-3']);
+    assert.equal(step.group, 'prod/web');
+    // The card names the machines, not the group.
+    assert.deepEqual(requests[0].steps?.[0].hosts, ['id-1', 'id-2', 'id-3']);
+    assert.deepEqual(requests[0].steps?.[0].hostLabels, { 'id-1': 'web-01', 'id-2': 'web-02', 'id-3': 'web-03' });
+    assert.deepEqual(requests[0].steps?.[0].rollout?.canaryHosts, ['id-1']);
+    assert.match(requests[0].steps?.[0].rollout?.summary ?? '', /3 host\(s\) · canary web-01 · 2 batch\(es\) of <=2/);
+    // The scheduler ran the invocation once per host.
+    assert.equal(calls.length, 3);
+  });
+});
+
+test('a group that resolves to nothing is reported before any card is raised', async () => {
+  await withGroup([], async () => {
+    const { requests, execute } = setup();
+
+    const result = await execute({
+      goal: 'Upgrade nginx',
+      steps: [{
+        id: 's1',
+        title: 'Upgrade nginx',
+        group: 'prod/web',
+        invocation: { capabilityId: 'terminal.execute', args: { command: 'true' } },
+      }],
+    }, { toolCallId: 'call-g2' });
+
+    assert.match(result, /Plan not created/);
+    assert.match(result, /group "prod\/web" resolves to no hosts/);
+    assert.equal(requests.length, 0);
+  });
+});
+
+test('a canary outside the resolved host list is rejected, not silently dropped', async () => {
+  await withGroup(WEB_TIER, async () => {
+    const { requests, execute } = setup();
+
+    const result = await execute({
+      goal: 'Upgrade nginx',
+      steps: [{
+        id: 's1',
+        title: 'Upgrade nginx',
+        group: 'prod/web',
+        invocation: { capabilityId: 'terminal.execute', args: { command: 'true' } },
+        rollout: { strategy: 'batch', batchSize: 2, canaryHosts: ['id-9'], onFailure: 'pause' },
+      }],
+    }, { toolCallId: 'call-g3' });
+
+    assert.match(result, /canary host "id-9" is not one of the step's hosts/);
+    assert.equal(requests.length, 0);
+  });
+});
+
+test('a health-check command is granted per host alongside the step command', async () => {
+  await withGroup(WEB_TIER, async () => {
+    const { store, grants, execute } = setup();
+
+    await execute({
+      goal: 'Upgrade nginx',
+      steps: [{
+        id: 's1',
+        title: 'Upgrade nginx',
+        group: 'prod/web',
+        invocation: { capabilityId: 'terminal.execute', args: { command: 'upgrade' } },
+        rollout: {
+          strategy: 'batch',
+          batchSize: 2,
+          healthCheck: { kind: 'command', command: 'curl -sf localhost/health' },
+          onFailure: 'pause',
+        },
+      }],
+    }, { toolCallId: 'call-g4' });
+
+    const planId = store.get('chat-1')!.id;
+    const probeFor = async (host: string) => ({
+      planId,
+      stepId: 's1',
+      invocationHash: await invocationHash({
+        capabilityId: 'terminal.execute',
+        args: { command: 'curl -sf localhost/health' },
+        host,
+      }),
+    });
+    // 3 hosts x (the command + the probe the card showed).
+    assert.equal(grants.size, 6);
+    for (const host of ['id-1', 'id-2', 'id-3']) {
+      assert.equal(grants.has(await probeFor(host)), true, host);
+    }
+    // A machine the user never saw gets no grant for the same probe.
+    assert.equal(grants.has(await probeFor('id-9')), false);
+  });
+});
+
+test('a rollback rollout reaches the model as an instruction to propose the inverse plan', async () => {
+  await withGroup(WEB_TIER, async () => {
+    const { store, calls, execute } = setup({
+      outcomeFor: call => (call.args.sessionId === 'id-3' ? execOutcome(1) : execOutcome(0)),
+      resolveSession: async host => ({ sessionId: host }),
+    });
+
+    const result = await execute({
+      goal: 'Upgrade nginx',
+      steps: [{
+        id: 's1',
+        title: 'Upgrade nginx',
+        group: 'prod/web',
+        invocation: { capabilityId: 'terminal.execute', args: { command: 'upgrade' } },
+        rollout: { strategy: 'batch', batchSize: 2, onFailure: 'rollback' },
+      }],
+    }, { toolCallId: 'call-g5' });
+
+    assert.equal(store.get('chat-1')!.status, 'rolling_back');
+    // Batch 0 (id-1, id-2) ran; batch 1 stopped at the first failure.
+    assert.deepEqual(calls.map(call => call.args.sessionId), ['id-1', 'id-2', 'id-3']);
+    assert.match(result, /halted for rollback at step s1/);
+    assert.match(result, /already ran on: id-1, id-2, id-3/);
+    assert.match(result, /Rollback is a plan YOU propose/);
+  });
+});
+
+test('plan_resume refuses a plan that halted for rollback', async () => {
+  const { store, resume, requests } = setup();
+  store.set({
+    id: 'plan-rb',
+    chatSessionId: 'chat-1',
+    goal: 'Upgrade nginx',
+    steps: [{
+      id: 's1',
+      title: 'Upgrade nginx',
+      hosts: ['id-1'],
+      status: 'failed',
+      statusReason: 'Command exited with code 1.',
+      dependsOn: [],
+      invocation: { capabilityId: 'terminal.execute', args: { command: 'upgrade' } },
+    }],
+    status: 'rolling_back',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+
+  const result = await resume({}, { toolCallId: 'call-rb' });
+
+  assert.match(result, /resuming it would re-run the change that failed/);
+  assert.match(result, /call plan_propose with the inverse operations/);
+  assert.equal(requests.length, 0);
+  assert.equal(store.get('chat-1')!.status, 'rolling_back');
 });

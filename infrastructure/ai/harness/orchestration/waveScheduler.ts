@@ -7,35 +7,55 @@
  * stage (via the shared ToolRunner), spending the one-shot plan grant issued
  * at approval time.
  *
- * v1 ordering: steps run in topological order, strictly sequentially — a wave
- * never runs in parallel because same-host SSH writes must stay ordered.
- * Failure semantics: a failed step cascades `skipped` to its dependents, the
- * plan pauses (stays `executing`), and the failure summary goes back to the
- * model as the plan tool's result so it can propose a repair. No automatic
- * retry. Session acquisition failure is a step failure, never a plan abort.
+ * Ordering: steps run in topological order, strictly sequentially — a step
+ * never overlaps the next one because same-host SSH writes must stay ordered.
+ * INSIDE a step the hosts fan out. A step without a rollout policy runs its
+ * invocation once per host in a single batch. A step with one walks the
+ * batches `planRolloutBatches` produced — canary first — runs each batch's
+ * hosts concurrently under a cap, and passes the health gate before the next
+ * batch is released.
+ *
+ * Grading: a step with a rollout policy is graded on exit codes, because a
+ * canary that exits 1 has to hold the rest of the fleet back. A plain step
+ * keeps the loop's lenient rule — only a tool error fails it, and the model
+ * reads the output and judges.
+ *
+ * Failure semantics follow `rollout.onFailure`: `pause` halts the step,
+ * cascades `skipped` to its dependents and leaves the plan `executing` for the
+ * repair cycle; `rollback` halts the same way but moves the plan to
+ * `rolling_back` and asks the model to PROPOSE the inverse operations (nothing
+ * is ever undone automatically); `continue` records the failed hosts and keeps
+ * rolling out. No automatic retry. Session acquisition failure is a host
+ * failure, never a plan abort.
  */
 
 import type { ModelMessage } from 'ai';
 
 import type { AIPermissionMode } from '../../types';
 import type { AgentEvent } from '../types';
+import type { ActingOutcome } from '../middleware/types';
 import {
   globalOpsPlanStore,
+  healthCheckInvocation,
   invocationHash,
   type OpsPlan,
   type OpsPlanStore,
   type PlanStep,
+  type PlanStepInvocation,
 } from '../policy/planStore';
+import { DEFAULT_FLEET_MAX_CONCURRENCY } from '../fleet/sessionPool';
+import { mapWithConcurrency } from '../fleet/semaphore';
+import { planRolloutBatches, type RolloutBatch } from './rollout';
 import type { ToolRunner } from '../turnDrivers/policyOps/toolExecutor';
 
 export interface StepSessionResolution {
   sessionId?: string;
-  /** Present when no session could be acquired — becomes the step failure reason. */
+  /** Present when no session could be acquired — becomes the host failure reason. */
   error?: string;
 }
 
 /** Step-boundary sink — the driver maps these onto audit records (spec.md §3.1). */
-export interface WaveStepEvent {
+export interface WaveStepBoundaryEvent {
   type: 'step-start' | 'step-end';
   planId: string;
   stepId: string;
@@ -49,6 +69,44 @@ export interface WaveStepEvent {
   durationMs?: number;
 }
 
+/** One machine's outcome inside a batch. */
+export interface WaveHostEvent {
+  type: 'host-end';
+  planId: string;
+  stepId: string;
+  /** The machine, as the step names it. Absent for a step with no hosts. */
+  host?: string;
+  batch: number;
+  canary: boolean;
+  status: 'done' | 'failed';
+  reason?: string;
+  durationMs?: number;
+}
+
+/** The verdict of the gate between two batches. */
+export interface WaveGateEvent {
+  type: 'gate';
+  planId: string;
+  stepId: string;
+  batch: number;
+  kind: 'exit-code' | 'command' | 'ask';
+  passed: boolean;
+  reason?: string;
+}
+
+export type WaveStepEvent = WaveStepBoundaryEvent | WaveHostEvent | WaveGateEvent;
+
+/** What an `ask` health gate puts in front of the user. */
+export interface RolloutGateRequest {
+  planId: string;
+  stepId: string;
+  title: string;
+  batch: number;
+  hosts: string[];
+  /** One line per host of the batch that just finished. */
+  outcomes: string[];
+}
+
 export interface WaveSchedulerDeps {
   runner: ToolRunner;
   /** Conversation context handed to tool executors (same as the loop's step messages). */
@@ -60,22 +118,50 @@ export interface WaveSchedulerDeps {
   signal: AbortSignal;
   planStore?: OpsPlanStore;
   /**
-   * Acquires a terminal session for the step's host: reuse an open session,
-   * else start one from vault credentials (driver-provided, spec.md §3.1).
+   * Acquires a terminal session for a host: reuse an open session, else start
+   * one from vault credentials (driver-provided, spec.md §3.1).
    */
   resolveSession?: (host: string, step: PlanStep) => Promise<StepSessionResolution>;
-  /** Optional audit sink for step boundaries (start/end, duration, reason). */
+  /** Optional audit sink for step boundaries, per-host results and gates. */
   onStepEvent?: (event: WaveStepEvent) => void;
+  /** Hosts executed at the same time inside one batch (default: the fleet pool cap). */
+  maxConcurrency?: number;
+  /**
+   * The user channel an `ask` health gate needs. Absent, such a gate fails
+   * closed — a fleet is never released past a gate nobody answered.
+   */
+  requestGateApproval?: (request: RolloutGateRequest) => Promise<boolean>;
+  /**
+   * Closes the ephemeral sessions the rollout dialed. Runs on every exit path
+   * — completed, paused, aborted — so a halted rollout cannot leave headless
+   * SSH connections behind. The user's own sessions are never touched.
+   */
+  releaseSessions?: () => Promise<void>;
+}
+
+export interface WaveHostFailure {
+  stepId: string;
+  /** Only set when the step fanned out to more than one host. */
+  host?: string;
+  reason: string;
 }
 
 export interface WaveSchedulerResult {
-  /** `paused` = a step failed and the plan stays `executing` for the repair cycle. */
-  status: 'completed' | 'paused' | 'aborted' | 'not-executable';
+  /**
+   * `paused` = a step failed and the plan stays `executing` for the repair
+   * cycle. `rollback-required` = the plan is `rolling_back` and the model must
+   * propose the inverse operations.
+   */
+  status: 'completed' | 'paused' | 'aborted' | 'rollback-required' | 'not-executable';
   /** Model-facing tool-result text. */
   summary: string;
   done: string[];
-  failed: Array<{ stepId: string; reason: string }>;
+  failed: WaveHostFailure[];
   skipped: string[];
+  /** Host tasks that failed under a `continue` policy — the rollout finished anyway. */
+  degraded: WaveHostFailure[];
+  /** Present on `rollback-required`: what the rollout already changed. */
+  rollback?: { stepId: string; hosts: string[]; reason: string };
 }
 
 /** The plan_update checklist view, enriched with step identity (spec.md §1.3). */
@@ -124,7 +210,65 @@ function truncate(text: string, max = 200): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
+/** The exit code a `terminal.execute` result carries, when it reports one. */
+function toolResultExitCode(outcome: ActingOutcome): number | undefined {
+  if (outcome.output.type !== 'json') return undefined;
+  const value = outcome.output.value;
+  if (!value || typeof value !== 'object') return undefined;
+  const code = (value as Record<string, unknown>).exitCode;
+  return typeof code === 'number' ? code : undefined;
+}
+
+function describeFailure(failure: WaveHostFailure): string {
+  return failure.host === undefined ? failure.stepId : `${failure.stepId}[${failure.host}]`;
+}
+
+interface HostTaskResult {
+  host?: string;
+  status: 'done' | 'failed';
+  reason?: string;
+}
+
+interface ProbeResult {
+  host?: string;
+  passed: boolean;
+  reason?: string;
+}
+
+type StepRunOutcome =
+  | { status: 'done' }
+  | { status: 'degraded'; failures: WaveHostFailure[] }
+  | { status: 'failed'; reason: string; host?: string }
+  | { status: 'rollback'; reason: string; hosts: string[] }
+  | { status: 'aborted' };
+
+/**
+ * Runs an approved plan. The ephemeral sessions a rollout dials are released on
+ * every exit path — completed, paused, aborted, thrown — so a halted rollout
+ * cannot leave headless SSH connections behind.
+ */
 export async function executePlan(
+  planId: string,
+  deps: WaveSchedulerDeps,
+): Promise<WaveSchedulerResult> {
+  try {
+    return await runPlan(planId, deps);
+  } finally {
+    await releaseFleetSessions(deps);
+  }
+}
+
+/** Closing a session must never mask the rollout's own outcome. */
+async function releaseFleetSessions(deps: WaveSchedulerDeps): Promise<void> {
+  if (!deps.releaseSessions) return;
+  try {
+    await deps.releaseSessions();
+  } catch {
+    // The pool reports its own dial/close failures per host.
+  }
+}
+
+async function runPlan(
   planId: string,
   deps: WaveSchedulerDeps,
 ): Promise<WaveSchedulerResult> {
@@ -138,17 +282,22 @@ export async function executePlan(
       done: [],
       failed: [],
       skipped: [],
+      degraded: [],
     };
   }
 
   store.setPlanStatus(planId, 'executing');
 
   const done: string[] = [];
-  const failed: Array<{ stepId: string; reason: string }> = [];
+  const failed: WaveHostFailure[] = [];
+  const degraded: WaveHostFailure[] = [];
   const skipped: string[] = [];
+  let rollback: WaveSchedulerResult['rollback'];
+  let rollbackRequested = false;
   let paused = false;
   let aborted = false;
   let updateSeq = 0;
+  const concurrency = Math.max(1, deps.maxConcurrency ?? DEFAULT_FLEET_MAX_CONCURRENCY);
 
   const emitUpdate = (stepId: string, status: 'running' | 'completed') => {
     const current = store.getById(planId);
@@ -184,23 +333,279 @@ export async function executePlan(
     });
   };
 
-  /** Failure cascade (spec.md §3.1): dependents are skipped, the plan pauses. */
-  const markFailed = (stepId: string, reason: string) => {
-    failed.push({ stepId, reason });
+  /** A halted step takes its transitive dependents with it (spec.md §3.1). */
+  const cascadeSkips = (stepId: string) => {
+    const current = store.getById(planId);
+    if (!current) return;
+    for (const dependent of store.dependentsOf(current, stepId)) {
+      if (dependent.status === 'done' || dependent.status === 'failed') continue;
+      const skipReason = `Dependency ${stepId} failed.`;
+      store.setStepStatus(planId, dependent.id, 'skipped', skipReason);
+      endStep(dependent.id, 'skipped', skipReason, false);
+      skipped.push(dependent.id);
+    }
+  };
+
+  const markFailed = (
+    stepId: string,
+    reason: string,
+    host?: string,
+    halt: 'pause' | 'rollback' = 'pause',
+  ) => {
+    failed.push(host === undefined ? { stepId, reason } : { stepId, host, reason });
     store.setStepStatus(planId, stepId, 'failed', reason);
     endStep(stepId, 'failed', reason);
-    const current = store.getById(planId);
-    if (current) {
-      for (const dependent of store.dependentsOf(current, stepId)) {
-        if (dependent.status === 'done' || dependent.status === 'failed') continue;
-        const skipReason = `Dependency ${stepId} failed.`;
-        store.setStepStatus(planId, dependent.id, 'skipped', skipReason);
-        endStep(dependent.id, 'skipped', skipReason, false);
-        skipped.push(dependent.id);
-      }
-    }
+    cascadeSkips(stepId);
     emitUpdate(stepId, 'completed');
-    paused = true;
+    if (halt === 'rollback') rollbackRequested = true;
+    else paused = true;
+  };
+
+  /** One frozen invocation through the shared runner, with its host-bound grant. */
+  const runInvocation = async (
+    live: PlanStep,
+    toolName: string,
+    invocation: PlanStepInvocation,
+    toolCallId: string,
+  ): Promise<{ outcome: ActingOutcome } | { error: string }> => {
+    // Session acquisition — reuse an open session for the host, else the
+    // driver starts one; failure here is a host failure, never a plan abort.
+    const host = invocation.host;
+    let sessionId: string | undefined;
+    if (deps.resolveSession && host) {
+      const resolution = await deps.resolveSession(host, live);
+      if (resolution.error) {
+        return { error: `Session acquisition failed for ${host}: ${resolution.error}` };
+      }
+      sessionId = resolution.sessionId;
+    }
+
+    const args: Record<string, unknown> = { ...invocation.args };
+    if (sessionId !== undefined && args.sessionId === undefined) args.sessionId = sessionId;
+    // The grant key must hash the FROZEN invocation (pre-injection), matching
+    // what approval issued — runtime args enrichment never changes the key.
+    const hash = await invocationHash(invocation);
+    const outcome = await deps.runner.runToolCall({
+      toolCallId,
+      toolName,
+      args,
+      plan: { planId, stepId: live.id, invocationHash: hash },
+    }, deps.stepMessages, 0);
+    return { outcome };
+  };
+
+  const denialReason = (outcome: ActingOutcome): string => (
+    outcome.output.type === 'execution-denied'
+      ? outcome.output.reason ?? 'Execution denied.'
+      : truncate(outcome.preview)
+  );
+
+  const runHostTask = async (
+    live: PlanStep,
+    toolName: string,
+    batch: RolloutBatch,
+    host: string | undefined,
+    slot: number,
+    fanOut: boolean,
+  ): Promise<HostTaskResult> => {
+    const startedAt = Date.now();
+    const report = (status: 'done' | 'failed', reason?: string): HostTaskResult => {
+      // A step with no hosts has no per-machine story to tell.
+      if (batch.hosts.length > 0) {
+        deps.onStepEvent?.({
+          type: 'host-end',
+          planId,
+          stepId: live.id,
+          ...(host !== undefined ? { host } : {}),
+          batch: batch.index,
+          canary: batch.canary,
+          status,
+          ...(reason ? { reason } : {}),
+          durationMs: Date.now() - startedAt,
+        });
+      }
+      return {
+        status,
+        ...(host !== undefined ? { host } : {}),
+        ...(reason ? { reason } : {}),
+      };
+    };
+
+    const invocation: PlanStepInvocation = host === undefined
+      ? live.invocation!
+      : { ...live.invocation!, host };
+    const toolCallId = fanOut
+      ? `planstep-${planId}-${live.id}-b${batch.index}h${slot}`
+      : `planstep-${planId}-${live.id}`;
+
+    try {
+      const ran = await runInvocation(live, toolName, invocation, toolCallId);
+      if ('error' in ran) return report('failed', ran.error);
+      const { outcome } = ran;
+      if (outcome.isError) return report('failed', denialReason(outcome));
+      if (live.rollout) {
+        const code = toolResultExitCode(outcome);
+        if (typeof code === 'number' && code !== 0) {
+          return report('failed', `Command exited with code ${code}.`);
+        }
+      }
+      return report('done');
+    } catch (error) {
+      // One machine throwing must not take the batch down with it.
+      return report('failed', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const runHealthGate = async (
+    live: PlanStep,
+    batch: RolloutBatch,
+    results: readonly HostTaskResult[],
+    fanOut: boolean,
+  ): Promise<{ passed: boolean; reason?: string }> => {
+    const check = live.rollout!.healthCheck!;
+
+    if (check.kind === 'exit-code') {
+      const bad = results.filter(result => result.status === 'failed');
+      return bad.length === 0
+        ? { passed: true }
+        : {
+          passed: false,
+          reason: `Health gate (exit codes) failed on ${bad.map(entry => entry.host ?? live.id).join(', ')}.`,
+        };
+    }
+
+    if (check.kind === 'ask') {
+      if (!deps.requestGateApproval) {
+        return {
+          passed: false,
+          reason: 'The health gate needs user confirmation but this turn has no approval channel.',
+        };
+      }
+      const approved = await deps.requestGateApproval({
+        planId,
+        stepId: live.id,
+        title: live.title,
+        batch: batch.index,
+        hosts: [...batch.hosts],
+        outcomes: results.map(result => `${result.host ?? live.id}: ${
+          result.status === 'done' ? 'ok' : result.reason ?? 'failed'}`),
+      });
+      return approved
+        ? { passed: true }
+        : { passed: false, reason: 'The user did not confirm the health gate.' };
+    }
+
+    const gate = healthCheckInvocation(live)!;
+    const gateToolName = deps.runner.toolNameForCapability(gate.capabilityId);
+    if (!gateToolName) {
+      return {
+        passed: false,
+        reason: `No equipped tool provides capability ${gate.capabilityId} for the health gate.`,
+      };
+    }
+    const hosts: Array<string | undefined> = batch.hosts.length > 0 ? [...batch.hosts] : [undefined];
+    const probes = await mapWithConcurrency(hosts, concurrency, async (host, slot): Promise<ProbeResult> => {
+      const invocation: PlanStepInvocation = host === undefined ? gate : { ...gate, host };
+      const toolCallId = fanOut
+        ? `planstep-${planId}-${live.id}-b${batch.index}h${slot}-gate`
+        : `planstep-${planId}-${live.id}-gate`;
+      try {
+        const ran = await runInvocation(live, gateToolName, invocation, toolCallId);
+        if ('error' in ran) {
+          return { passed: false, reason: ran.error, ...(host !== undefined ? { host } : {}) };
+        }
+        const { outcome } = ran;
+        if (outcome.isError) {
+          return { passed: false, reason: denialReason(outcome), ...(host !== undefined ? { host } : {}) };
+        }
+        // A session that cannot report an exit code (a vendor CLI) is not
+        // unhealthy — the gate only blocks on a signal it actually got.
+        const code = toolResultExitCode(outcome);
+        return code !== undefined && code !== 0
+          ? { passed: false, reason: `Health probe exited with code ${code}.`, ...(host !== undefined ? { host } : {}) }
+          : { passed: true, ...(host !== undefined ? { host } : {}) };
+      } catch (error) {
+        return {
+          passed: false,
+          reason: error instanceof Error ? error.message : String(error),
+          ...(host !== undefined ? { host } : {}),
+        };
+      }
+    });
+
+    const bad = probes.filter(probe => !probe.passed);
+    return bad.length === 0
+      ? { passed: true }
+      : {
+        passed: false,
+        reason: `Health gate failed on ${bad.map(probe => probe.host ?? live.id).join(', ')}: ${bad[0].reason ?? 'probe failed'}`,
+      };
+  };
+
+  /** Walks a step's batches: canary first, a gate between them, per-host results. */
+  const runStep = async (live: PlanStep, toolName: string): Promise<StepRunOutcome> => {
+    const batches = planRolloutBatches(live.hosts, live.rollout);
+    const fanOut = batches.reduce((total, batch) => total + batch.hosts.length, 0) > 1;
+    const onFailure = live.rollout?.onFailure ?? 'pause';
+    const hostResults: HostTaskResult[] = [];
+    /** Hosts a command actually ran on — the rollback plan's target list. */
+    const touched: string[] = [];
+
+    for (const batch of batches) {
+      if (deps.signal.aborted) return { status: 'aborted' };
+      const slots: Array<string | undefined> = batch.hosts.length > 0 ? [...batch.hosts] : [undefined];
+      const results = await mapWithConcurrency(slots, concurrency, (host, slot) =>
+        runHostTask(live, toolName, batch, host, slot, fanOut));
+      hostResults.push(...results);
+      for (const result of results) {
+        if (result.host !== undefined) touched.push(result.host);
+      }
+      if (deps.signal.aborted) return { status: 'aborted' };
+
+      const failures = results.filter(result => result.status === 'failed');
+      if (failures.length > 0 && onFailure !== 'continue') {
+        const reason = failures[0].reason ?? 'A host task failed.';
+        if (onFailure === 'rollback') return { status: 'rollback', reason, hosts: touched };
+        return {
+          status: 'failed',
+          reason,
+          // Only a fanned-out step has per-host failures to name; otherwise the
+          // step itself is the unit that failed.
+          ...(failures[0].host !== undefined && fanOut ? { host: failures[0].host } : {}),
+        };
+      }
+
+      const isLastBatch = batch.index === batches.length - 1;
+      // A batch that already failed is not probed: under `continue` the gate
+      // would only repeat the failure the policy chose to tolerate.
+      if (isLastBatch || failures.length > 0 || !live.rollout?.healthCheck) continue;
+
+      const gate = await runHealthGate(live, batch, results, fanOut);
+      deps.onStepEvent?.({
+        type: 'gate',
+        planId,
+        stepId: live.id,
+        batch: batch.index,
+        kind: live.rollout.healthCheck.kind,
+        passed: gate.passed,
+        ...(gate.reason ? { reason: gate.reason } : {}),
+      });
+      if (gate.passed || onFailure === 'continue') continue;
+      const reason = gate.reason ?? 'The health gate did not pass.';
+      if (onFailure === 'rollback') return { status: 'rollback', reason, hosts: touched };
+      return { status: 'failed', reason };
+    }
+
+    const failures = hostResults.filter(result => result.status === 'failed');
+    if (failures.length === 0) return { status: 'done' };
+    return {
+      status: 'degraded',
+      failures: failures.map(failure => ({
+        stepId: live.id,
+        ...(failure.host !== undefined && fanOut ? { host: failure.host } : {}),
+        reason: failure.reason ?? 'A host task failed.',
+      })),
+    };
   };
 
   const order = topologicalOrder(initial.steps);
@@ -246,42 +651,30 @@ export async function executePlan(
       break;
     }
 
-    // Session acquisition — reuse an open session for the host, else the
-    // driver starts one; failure here is a step failure, never a plan abort.
-    let sessionId: string | undefined;
-    const host = live.hosts[0];
-    if (deps.resolveSession && host) {
-      const resolution = await deps.resolveSession(host, live);
-      if (resolution.error) {
-        markFailed(live.id, `Session acquisition failed for ${host}: ${resolution.error}`);
-        break;
-      }
-      sessionId = resolution.sessionId;
-    }
+    const outcome = await runStep(live, toolName);
 
-    const args: Record<string, unknown> = { ...live.invocation.args };
-    if (sessionId !== undefined && args.sessionId === undefined) args.sessionId = sessionId;
-    // The grant key must hash the FROZEN invocation (pre-injection), matching
-    // what approval issued — runtime args enrichment never changes the key.
-    const hash = await invocationHash(live.invocation);
-    const outcome = await deps.runner.runToolCall({
-      toolCallId: `planstep-${planId}-${live.id}`,
-      toolName,
-      args,
-      plan: { planId, stepId: live.id, invocationHash: hash },
-    }, deps.stepMessages, 0);
-
-    if (deps.signal.aborted) {
+    if (outcome.status === 'aborted' || deps.signal.aborted) {
       markFailed(live.id, 'interrupted');
       aborted = true;
       break;
     }
-    if (outcome.isError) {
-      const reason = outcome.output.type === 'execution-denied'
-        ? outcome.output.reason ?? 'Execution denied.'
-        : truncate(outcome.preview);
-      markFailed(live.id, reason);
+    if (outcome.status === 'rollback') {
+      rollback = { stepId: live.id, hosts: outcome.hosts, reason: outcome.reason };
+      markFailed(live.id, outcome.reason, undefined, 'rollback');
       break;
+    }
+    if (outcome.status === 'failed') {
+      markFailed(live.id, outcome.reason, outcome.host);
+      break;
+    }
+    if (outcome.status === 'degraded') {
+      degraded.push(...outcome.failures);
+      const reason = `${outcome.failures.length} host task(s) failed; the rollout continued per policy.`;
+      store.setStepStatus(planId, live.id, 'done', reason);
+      endStep(live.id, 'done');
+      done.push(live.id);
+      emitUpdate(live.id, 'completed');
+      continue;
     }
     store.setStepStatus(planId, live.id, 'done');
     endStep(live.id, 'done');
@@ -293,6 +686,11 @@ export async function executePlan(
   if (aborted) {
     store.setPlanStatus(planId, 'aborted');
     status = 'aborted';
+  } else if (rollbackRequested && rollback) {
+    // The plan waits for the model to propose the inverse operations, which
+    // the user approves like any other plan.
+    store.setPlanStatus(planId, 'rolling_back');
+    status = 'rollback-required';
   } else if (paused) {
     // The plan stays `executing` (paused); a repair edit demotes it back to
     // `awaiting_approval` through the store (spec.md §3 state machine).
@@ -307,14 +705,34 @@ export async function executePlan(
     lines.push(`Plan ${planId} completed: ${done.length} step(s) executed successfully.`);
   } else if (status === 'aborted') {
     lines.push(`Plan ${planId} was aborted after ${done.length} step(s).`);
+  } else if (status === 'rollback-required') {
+    lines.push(`Plan ${planId} halted for rollback at step ${rollback!.stepId}: ${rollback!.reason}`);
   } else {
     lines.push(`Plan ${planId} paused after a step failure. No step is retried automatically.`);
   }
   for (const entry of done) lines.push(`- done: ${entry}`);
-  for (const entry of failed) lines.push(`- FAILED ${entry.stepId}: ${entry.reason}`);
+  for (const entry of failed) lines.push(`- FAILED ${describeFailure(entry)}: ${entry.reason}`);
+  for (const entry of degraded) {
+    lines.push(`- DEGRADED ${describeFailure(entry)}: ${entry.reason} (the rollout continued per policy)`);
+  }
   for (const entry of skipped) lines.push(`- skipped: ${entry} (depends on a failed step)`);
-  if (status === 'paused') {
+
+  if (status === 'rollback-required' && rollback) {
+    lines.push(`The rollout already ran on: ${rollback.hosts.length > 0 ? rollback.hosts.join(', ') : 'no host'}.`);
+    lines.push(
+      'Rollback is a plan YOU propose: call plan_propose with the inverse operations for exactly those hosts.'
+      + ' The user approves it like any other plan — nothing is undone automatically.',
+    );
+  } else if (status === 'paused') {
     lines.push('To recover, propose a repair: an edited step re-enters approval before it runs.');
   }
-  return { status, summary: lines.join('\n'), done, failed, skipped };
+  return {
+    status,
+    summary: lines.join('\n'),
+    done,
+    failed,
+    skipped,
+    degraded,
+    ...(rollback ? { rollback } : {}),
+  };
 }

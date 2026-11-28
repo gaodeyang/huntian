@@ -29,6 +29,8 @@ const GATED_STATUSES: ReadonlySet<PlanStatus> = new Set([
   'awaiting_approval',
   'approved',
   'executing',
+  // A halted rollback is undone by a NEW approved plan, never by a direct write.
+  'rolling_back',
 ]);
 
 function denial(reason: string): ActingOutcome {

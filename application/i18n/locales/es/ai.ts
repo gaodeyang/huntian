@@ -318,6 +318,8 @@ export const esAiMessages: Messages = {
   'ai.plan.autoRejected': 'Rechazo automático: la dependencia {stepId} fue rechazada.',
   'ai.plan.invocationLabel': 'Ejecuta',
   'ai.plan.hostsLabel': 'Hosts',
+  'ai.plan.groupLabel': 'Grupo',
+  'ai.plan.rolloutLabel': 'Despliegue',
   'ai.plan.dependsOnLabel': 'Después de',
   'ai.plan.missingInvocation': 'Este paso no tiene una invocación congelada, así que no se puede aprobar.',
   'ai.plan.stepTitleLabel': 'Título',

@@ -2,7 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { executePlan, topologicalOrder } from './waveScheduler';
-import type { StepSessionResolution, WaveSchedulerDeps, WaveStepEvent } from './waveScheduler';
+import type {
+  RolloutGateRequest,
+  StepSessionResolution,
+  WaveGateEvent,
+  WaveHostEvent,
+  WaveSchedulerDeps,
+  WaveStepBoundaryEvent,
+  WaveStepEvent,
+} from './waveScheduler';
 import { OpsPlanStore, invocationHash, type OpsPlan, type PlanStep } from '../policy/planStore';
 import type { AgentEvent } from '../types';
 import type { ActingOutcome } from '../middleware/types';
@@ -23,6 +31,12 @@ function makeStep(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
 
 function okOutcome(value = 'ok'): ActingOutcome {
   return { output: { type: 'text', value }, isError: false, preview: value };
+}
+
+/** What `terminal.execute` actually returns — the scheduler grades exit codes. */
+function execOutcome(exitCode: number, stdout = ''): ActingOutcome {
+  const value = { stdout, stderr: '', exitCode, command: 'c', sessionId: 's' };
+  return { output: { type: 'json', value }, isError: false, preview: stdout || `exit ${exitCode}` };
 }
 
 function errOutcome(preview: string): ActingOutcome {
@@ -138,9 +152,45 @@ test('each replay carries the one-shot grant key hashed from the frozen invocati
   const expected: PlanGrantKey = {
     planId: 'plan-1',
     stepId: 's1',
-    invocationHash: await invocationHash({ capabilityId: 'terminal.execute', args: { command: 'uptime' } }),
+    // The grant is bound to the machine: approving `uptime` on 10.0.0.1 must
+    // not authorise the same command on 10.0.0.2.
+    invocationHash: await invocationHash({
+      capabilityId: 'terminal.execute',
+      args: { command: 'uptime' },
+      host: '10.0.0.1',
+    }),
   };
   assert.deepEqual(call.plan, expected);
+});
+
+test('a fanned-out step issues one host-bound grant per machine', async () => {
+  const { runner, recording } = fakeRunner();
+  const { deps } = setup(planOf([
+    makeStep('s1', {
+      hosts: ['h1', 'h2', 'h3'],
+      invocation: { capabilityId: 'terminal.execute', args: { command: 'uptime' } },
+      rollout: { strategy: 'batch', batchSize: 2, onFailure: 'pause' },
+    }),
+  ]), { runner });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'completed');
+  const expected = await Promise.all(['h1', 'h2', 'h3'].map(async host => ({
+    planId: 'plan-1',
+    stepId: 's1',
+    invocationHash: await invocationHash({
+      capabilityId: 'terminal.execute',
+      args: { command: 'uptime' },
+      host,
+    }),
+  })));
+  // Batch 0 runs h1+h2 concurrently, batch 1 runs h3.
+  assert.deepEqual(recording.calls.map(call => call.plan), [expected[0], expected[1], expected[2]]);
+  assert.deepEqual(
+    recording.calls.map(call => call.toolCallId),
+    ['planstep-plan-1-s1-b0h0', 'planstep-plan-1-s1-b0h1', 'planstep-plan-1-s1-b1h0'],
+  );
 });
 
 // --- session acquisition ----------------------------------------------------------
@@ -336,8 +386,11 @@ test('onStepEvent observes start/end boundaries and the failure cascade', async 
 
   await executePlan('plan-1', deps);
 
+  const boundaries = stepEvents.filter(
+    (event): event is WaveStepBoundaryEvent => event.type === 'step-start' || event.type === 'step-end',
+  );
   assert.deepEqual(
-    stepEvents.map(event => `${event.type}:${event.stepId}${event.status ? `:${event.status}` : ''}`),
+    boundaries.map(event => `${event.type}:${event.stepId}${event.status ? `:${event.status}` : ''}`),
     [
       'step-start:s1',
       'step-end:s1:done',
@@ -346,14 +399,234 @@ test('onStepEvent observes start/end boundaries and the failure cascade', async 
       'step-end:s3:skipped',
     ],
   );
-  const start = stepEvents[0];
+  const start = boundaries[0];
   assert.equal(start.planId, 'plan-1');
   assert.equal(start.title, 'Step s1');
   assert.deepEqual(start.hosts, ['10.0.0.1']);
   assert.equal(start.capabilityId, 'terminal.execute');
-  assert.equal(typeof stepEvents[1].durationMs, 'number');
-  assert.equal(stepEvents[3].reason, 'boom');
-  assert.equal(stepEvents[4].reason, 'Dependency s2 failed.');
+  assert.equal(typeof boundaries[1].durationMs, 'number');
+  assert.equal(boundaries[3].reason, 'boom');
+  assert.equal(boundaries[4].reason, 'Dependency s2 failed.');
   // A skipped dependent never ran — it must not carry the failed step's duration.
-  assert.equal(stepEvents[4].durationMs, undefined);
+  assert.equal(boundaries[4].durationMs, undefined);
+  // Every host task reports its own outcome, tagged with its batch.
+  const hosts = stepEvents.filter((event): event is WaveHostEvent => event.type === 'host-end');
+  assert.deepEqual(hosts.map(event => `${event.stepId}:${event.host}:${event.status}`), [
+    's1:10.0.0.1:done',
+    's2:10.0.0.1:failed',
+  ]);
+});
+
+// --- fleet rollout --------------------------------------------------------------------
+
+/** Sessions resolve to the host name so an outcome can be keyed on the host. */
+const hostSessions = async (host: string): Promise<StepSessionResolution> => ({ sessionId: host });
+
+function fleetStep(overrides: Partial<PlanStep> = {}): PlanStep {
+  return makeStep('s1', {
+    hosts: ['h1', 'h2', 'h3', 'h4'],
+    invocation: { capabilityId: 'terminal.execute', args: { command: 'systemctl restart nginx' } },
+    rollout: { strategy: 'batch', batchSize: 2, onFailure: 'pause' },
+    ...overrides,
+  });
+}
+
+/** Which host a runner call is for, read back off the injected session. */
+function hostOf(call: RunnerToolCall): string | undefined {
+  return typeof call.args.sessionId === 'string' ? call.args.sessionId : undefined;
+}
+
+test('the canary runs alone first and a failing gate holds the fleet back', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => (call.args.command === 'curl -sf localhost/health' ? execOutcome(1) : execOutcome(0)),
+  });
+  const { store, deps } = setup(planOf([
+    fleetStep({
+      rollout: {
+        strategy: 'batch',
+        batchSize: 2,
+        canaryHosts: ['h1'],
+        healthCheck: { kind: 'command', command: 'curl -sf localhost/health' },
+        onFailure: 'pause',
+      },
+    }),
+  ]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'paused');
+  // The canary and its probe only — the remaining batches were never released.
+  assert.deepEqual(recording.calls.map(call => `${call.args.command}@${hostOf(call)}`), [
+    'systemctl restart nginx@h1',
+    'curl -sf localhost/health@h1',
+  ]);
+  assert.match(result.summary, /Health gate failed on h1/);
+  assert.equal(store.getById('plan-1')?.steps[0].status, 'failed');
+  assert.equal(store.getById('plan-1')?.status, 'executing');
+});
+
+test('a passing gate releases the next batch and the concurrency cap holds', async () => {
+  const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0), delayMs: 5 });
+  const { deps } = setup(planOf([
+    fleetStep({
+      rollout: { strategy: 'batch', batchSize: 3, onFailure: 'pause', healthCheck: { kind: 'exit-code' } },
+    }),
+  ]), { runner, resolveSession: hostSessions, maxConcurrency: 2 });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(recording.calls.map(hostOf), ['h1', 'h2', 'h3', 'h4']);
+  assert.ok(recording.maxConcurrent <= 2, `expected <=2 concurrent, saw ${recording.maxConcurrent}`);
+  assert.ok(recording.maxConcurrent > 1, 'a batch must fan out, not serialise');
+});
+
+test('a rollout step is graded on exit codes, unlike a plain step', async () => {
+  const { runner } = fakeRunner({ outcomeFor: () => execOutcome(3) });
+  const { deps } = setup(planOf([fleetStep()]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'paused');
+  assert.match(result.failed[0].reason, /exited with code 3/);
+});
+
+test('a plain step keeps the lenient rule and ignores a non-zero exit code', async () => {
+  const { runner } = fakeRunner({ outcomeFor: () => execOutcome(3) });
+  const { deps } = setup(planOf([
+    makeStep('s1', { hosts: ['h1'] }),
+  ]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+  assert.equal(result.status, 'completed');
+});
+
+test('onFailure=continue records degraded hosts and keeps rolling out', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => (hostOf(call) === 'h2' ? execOutcome(1) : execOutcome(0)),
+  });
+  const { store, deps } = setup(planOf([
+    fleetStep({ rollout: { strategy: 'batch', batchSize: 2, onFailure: 'continue' } }),
+  ]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(result.degraded, [{ stepId: 's1', host: 'h2', reason: 'Command exited with code 1.' }]);
+  assert.equal(result.failed.length, 0);
+  assert.equal(recording.calls.length, 4);
+  assert.equal(store.getById('plan-1')?.steps[0].status, 'done');
+  assert.match(result.summary, /DEGRADED s1\[h2\]/);
+});
+
+test('onFailure=rollback halts and hands the touched hosts to the model', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => (hostOf(call) === 'h2' ? execOutcome(1) : execOutcome(0)),
+  });
+  const { store, deps } = setup(planOf([
+    fleetStep({ rollout: { strategy: 'batch', batchSize: 2, onFailure: 'rollback' } }),
+  ]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'rollback-required');
+  assert.deepEqual(result.rollback, {
+    stepId: 's1',
+    hosts: ['h1', 'h2'],
+    reason: 'Command exited with code 1.',
+  });
+  assert.equal(store.getById('plan-1')?.status, 'rolling_back');
+  // Batch 0 ran, batch 1 never did.
+  assert.deepEqual(recording.calls.map(hostOf), ['h1', 'h2']);
+  assert.match(result.summary, /already ran on: h1, h2/);
+  assert.match(result.summary, /Rollback is a plan YOU propose/);
+});
+
+test('an unreachable host fails alone and the rest of the batch still runs', async () => {
+  const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0) });
+  const { deps } = setup(planOf([
+    fleetStep({ rollout: { strategy: 'batch', batchSize: 4, onFailure: 'continue' } }),
+  ]), {
+    runner,
+    resolveSession: async host => (host === 'h2'
+      ? { error: 'Could not connect to "h2": ECONNREFUSED' }
+      : { sessionId: host }),
+  });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(recording.calls.length, 3);
+  assert.deepEqual(result.degraded.map(entry => entry.host), ['h2']);
+  assert.match(result.degraded[0].reason, /ECONNREFUSED/);
+});
+
+test('an ask gate without a user channel fails closed', async () => {
+  const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0) });
+  const { deps } = setup(planOf([
+    fleetStep({
+      rollout: { strategy: 'batch', batchSize: 2, onFailure: 'pause', healthCheck: { kind: 'ask' } },
+    }),
+  ]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'paused');
+  assert.equal(recording.calls.length, 2);
+});
+
+test('an ask gate the user approves releases the next batch', async () => {
+  const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0) });
+  const asked: RolloutGateRequest[] = [];
+  const { deps } = setup(planOf([
+    fleetStep({
+      rollout: { strategy: 'batch', batchSize: 2, onFailure: 'pause', healthCheck: { kind: 'ask' } },
+    }),
+  ]), {
+    runner,
+    resolveSession: hostSessions,
+    requestGateApproval: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'completed');
+  assert.equal(recording.calls.length, 4);
+  assert.deepEqual(asked.map(request => request.batch), [0]);
+  assert.deepEqual(asked[0].hosts, ['h1', 'h2']);
+});
+
+test('gate and host events carry the batch layout', async () => {
+  const { runner } = fakeRunner({ outcomeFor: () => execOutcome(0) });
+  const stepEvents: WaveStepEvent[] = [];
+  const { deps } = setup(planOf([
+    fleetStep({
+      rollout: { strategy: 'batch', batchSize: 2, onFailure: 'pause', healthCheck: { kind: 'exit-code' } },
+    }),
+  ]), { runner, resolveSession: hostSessions, onStepEvent: event => stepEvents.push(event) });
+
+  await executePlan('plan-1', deps);
+
+  const gates = stepEvents.filter((event): event is WaveGateEvent => event.type === 'gate');
+  // The last batch is not probed — there is nothing left to release.
+  assert.deepEqual(gates.map(event => `${event.batch}:${event.kind}:${event.passed}`), ['0:exit-code:true']);
+  const hosts = stepEvents.filter((event): event is WaveHostEvent => event.type === 'host-end');
+  assert.deepEqual(hosts.map(event => `${event.host}:b${event.batch}`), ['h1:b0', 'h2:b0', 'h3:b1', 'h4:b1']);
+});
+
+test('the ephemeral sessions are released on every exit path', async () => {
+  const released: string[] = [];
+  const { runner } = fakeRunner({ outcomeFor: () => errOutcome('boom') });
+  const { deps } = setup(planOf([fleetStep()]), {
+    runner,
+    resolveSession: hostSessions,
+    releaseSessions: async () => { released.push('done'); },
+  });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'paused');
+  assert.deepEqual(released, ['done']);
 });

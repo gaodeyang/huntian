@@ -34,13 +34,21 @@ import {
   type OpsPlan,
   type OpsPlanStore,
   type PlanStep,
+  type RolloutPolicy,
 } from '../../../policy/planStore';
 import { requestPlanApproval, type PlanApprovalEvent } from '../../../policy/planApproval';
 import type { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
 import type { AuditInput, AuditSink } from '../../../policy/auditLog';
+import { resolveFleetTargets } from '../../../fleet/targetRegistry';
+import {
+  MAX_ROLLOUT_BATCH_SIZE,
+  validateRolloutShape,
+  validateRolloutTargets,
+} from '../../../orchestration/rollout';
 import {
   executePlan,
   planItems,
+  type RolloutGateRequest,
   type StepSessionResolution,
   type WaveStepEvent,
 } from '../../../orchestration/waveScheduler';
@@ -53,8 +61,16 @@ export interface PlanProposeStepInput {
   title: string;
   detail?: string;
   hosts?: string[];
+  /**
+   * Vault group path (e.g. 'prod/web'). Resolved into host ids when the plan
+   * is proposed, and the resolved list is what the user approves — the group
+   * is never re-expanded at execution time.
+   */
+  group?: string;
   dependsOn?: string[];
   invocation?: { capabilityId: string; args?: Record<string, unknown> };
+  /** Fleet rollout semantics; omit to run the step once per host in one go. */
+  rollout?: RolloutPolicy;
 }
 
 export interface PlanProposeInput {
@@ -82,7 +98,11 @@ const PLAN_PROPOSE_INPUT_SCHEMA: JSONSchema7 = {
           hosts: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Target session ids, host ids, or hostnames. The scheduler binds the step to an open session for the first host.',
+            description: 'Target host ids, hostnames, or open session ids. The step runs its invocation once per host; a step with no hosts runs once, unbound.',
+          },
+          group: {
+            type: 'string',
+            description: 'Vault group path (e.g. "prod/web") whose hosts the step targets. Resolved into an explicit host list when the plan is proposed, and that resolved list is what the user approves — the group is never re-expanded later. Merged with `hosts`.',
           },
           dependsOn: {
             type: 'array',
@@ -98,6 +118,44 @@ const PLAN_PROPOSE_INPUT_SCHEMA: JSONSchema7 = {
             },
             required: ['capabilityId', 'args'],
           },
+          rollout: {
+            type: 'object',
+            description: 'How the step is rolled out across its hosts. Omit to run every host at once with no gate.',
+            properties: {
+              strategy: {
+                type: 'string',
+                enum: ['all', 'batch'],
+                description: '"all" runs every host in one batch; "batch" walks batches of at most batchSize hosts.',
+              },
+              batchSize: {
+                type: 'integer',
+                minimum: 1,
+                maximum: MAX_ROLLOUT_BATCH_SIZE,
+                description: `Hosts per batch. Required when strategy is "batch" (max ${MAX_ROLLOUT_BATCH_SIZE}).`,
+              },
+              canaryHosts: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Hosts that run alone in a leading batch and must pass the gate before the rest are released. Every entry must also appear in the step\'s hosts.',
+              },
+              healthCheck: {
+                type: 'object',
+                description: 'The gate between batches. "exit-code" grades the batch on its own exit codes; "command" runs a probe on each host of the batch (exit code 0 = healthy); "ask" asks the user.',
+                properties: {
+                  kind: { type: 'string', enum: ['exit-code', 'command', 'ask'] },
+                  command: { type: 'string', description: 'Probe command. Required when kind is "command".' },
+                  timeoutMs: { type: 'integer', minimum: 1, description: 'Probe timeout in ms.' },
+                },
+                required: ['kind'],
+              },
+              onFailure: {
+                type: 'string',
+                enum: ['pause', 'rollback', 'continue'],
+                description: '"pause" halts the step and waits for a repair; "rollback" halts and asks you to propose the inverse operations for the hosts already changed; "continue" records the failed hosts and keeps rolling out.',
+              },
+            },
+            required: ['strategy', 'onFailure'],
+          },
         },
         required: ['id', 'title', 'invocation'],
       },
@@ -108,7 +166,7 @@ const PLAN_PROPOSE_INPUT_SCHEMA: JSONSchema7 = {
 };
 
 const PLAN_PROPOSE_DESCRIPTION =
-  'Propose a multi-step operations plan for explicit user approval. Every step freezes the exact invocation (capabilityId + args) that will run; the user approves, edits, or rejects each step individually, and only approved steps execute — through the plan scheduler, in dependency order, without further approval prompts. While a plan is active, direct write-tool calls are blocked: put all write work into plan steps. Read-only tools stay available. If a step fails the plan pauses and the failure is reported here; propose a repair by editing the failed step, which re-enters approval.';
+  'Propose a multi-step operations plan for explicit user approval. Every step freezes the exact invocation (capabilityId + args) that will run; the user approves, edits, or rejects each step individually, and only approved steps execute — through the plan scheduler, in dependency order, without further approval prompts. A step may target a whole fleet: name its hosts (or a vault group) and add a rollout policy to release them in batches, canary first, behind a health gate. While a plan is active, direct write-tool calls are blocked: put all write work into plan steps. Read-only tools stay available. If a step fails the plan pauses and the failure is reported here; propose a repair by editing the failed step, which re-enters approval. A rollout that asked for a rollback halts and reports the hosts it already changed — you then propose the inverse operations as a new plan; nothing is ever undone automatically.';
 
 function hasDependencyCycle(steps: PlanProposeStepInput[]): boolean {
   const byId = new Map(steps.map(step => [step.id, step]));
@@ -157,6 +215,15 @@ export function validatePlanInput(input: PlanProposeInput): string[] {
     )) {
       errors.push(`Step ${step.id}: invocation.args must be an object.`);
     }
+    if (step.group !== undefined && (typeof step.group !== 'string' || !step.group.trim())) {
+      errors.push(`Step ${step.id}: group must be a non-empty group path, e.g. "prod/web".`);
+    }
+    if (step.hosts !== undefined && !Array.isArray(step.hosts)) {
+      errors.push(`Step ${step.id}: hosts must be an array of strings.`);
+    }
+    // The canary/host subset check needs the resolved machine list, so it runs
+    // in execute() once the group has been expanded.
+    if (step.rollout) errors.push(...validateRolloutShape(step.id, step.rollout));
   }
   for (const step of input.steps) {
     for (const dep of step.dependsOn ?? []) {
@@ -178,6 +245,12 @@ export interface PlanExecutionDeps {
   permissionMode: AIPermissionMode;
   /** Session acquisition for a step's host (spec.md §3.1); failure is a step failure. */
   resolveSession?: (host: string, step: PlanStep) => Promise<StepSessionResolution>;
+  /** Hosts executed at the same time inside one batch (default: the fleet pool cap). */
+  maxConcurrency?: number;
+  /** The user channel an `ask` health gate needs; absent, such a gate fails closed. */
+  requestGateApproval?: (request: RolloutGateRequest) => Promise<boolean>;
+  /** Closes the ephemeral fleet sessions on every scheduler exit path. */
+  releaseSessions?: () => Promise<void>;
   /** Injects a user-role message at the next step boundary (plan rejection notice). */
   pushUserNotice?: (text: string) => void;
   /** Durable audit sink (spec.md §3.1); the driver passes the global log. */
@@ -204,6 +277,11 @@ function createAuditRecorder(deps: CreatePlanToolDeps): (input: AuditInput) => v
       ...input,
     });
   };
+}
+
+/** Host tasks the plan will run — the fan-out total, not the step count. */
+function targetCount(plan: OpsPlan): number {
+  return plan.steps.reduce((total, step) => total + Math.max(1, step.hosts.length), 0);
 }
 
 function emitPlanSnapshot(
@@ -303,25 +381,37 @@ async function approveAndExecute(
       signal: toolOptions.abortSignal ?? new AbortController().signal,
       planStore: store,
       ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
+      ...(deps.maxConcurrency !== undefined ? { maxConcurrency: deps.maxConcurrency } : {}),
+      ...(deps.requestGateApproval ? { requestGateApproval: deps.requestGateApproval } : {}),
+      ...(deps.releaseSessions ? { releaseSessions: deps.releaseSessions } : {}),
       ...(audit
         ? {
           onStepEvent: (event: WaveStepEvent) => {
-            auditRecord(event.type === 'step-start'
-              ? {
-                kind: 'step-start',
-                planId: event.planId,
-                stepId: event.stepId,
-                ...(event.title ? { message: event.title } : {}),
-                ...(event.capabilityId ? { capabilityId: event.capabilityId } : {}),
-              }
-              : {
-                kind: 'step-end',
-                planId: event.planId,
-                stepId: event.stepId,
-                ...(event.status ? { status: event.status } : {}),
-                ...(event.reason ? { message: event.reason } : {}),
-                ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
-              });
+            switch (event.type) {
+              case 'step-start':
+                auditRecord({
+                  kind: 'step-start',
+                  planId: event.planId,
+                  stepId: event.stepId,
+                  ...(event.title ? { message: event.title } : {}),
+                  ...(event.capabilityId ? { capabilityId: event.capabilityId } : {}),
+                });
+                break;
+              case 'step-end':
+                auditRecord({
+                  kind: 'step-end',
+                  planId: event.planId,
+                  stepId: event.stepId,
+                  ...(event.status ? { status: event.status } : {}),
+                  ...(event.reason ? { message: event.reason } : {}),
+                  ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+                });
+                break;
+              // Per-host and gate records arrive with the fleet audit kinds (F4);
+              // until then they are visible through the plan_update events.
+              default:
+                break;
+            }
           },
         }
         : {}),
@@ -361,6 +451,31 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
           }
         }
       }
+      // A group is expanded NOW, not at execution time: the card the user
+      // approves names exactly the machines that will run, and a later change
+      // to the group's membership cannot silently widen an approved rollout.
+      const resolved = new Map<string, { hosts: string[]; labels: Record<string, string> }>();
+      for (const step of input.steps) {
+        const hosts = [...(step.hosts ?? [])];
+        const labels: Record<string, string> = {};
+        const group = step.group?.trim();
+        if (group) {
+          const targets = resolveFleetTargets(group);
+          if (targets.length === 0) {
+            errors.push(`Step ${step.id}: group "${group}" resolves to no hosts — check the path, or list the vault hosts to find the right group.`);
+          } else {
+            for (const target of targets) {
+              if (hosts.includes(target.hostId)) continue;
+              hosts.push(target.hostId);
+              labels[target.hostId] = target.label;
+            }
+          }
+        }
+        resolved.set(step.id, { hosts, labels });
+        // The canary must be one of the machines the step actually targets, or
+        // it would silently never run.
+        if (step.rollout) errors.push(...validateRolloutTargets(step.id, step.rollout, hosts));
+      }
       if (errors.length > 0) {
         return `Plan not created — fix these problems and propose again:\n- ${errors.join('\n- ')}`;
       }
@@ -373,24 +488,42 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
         }
         return `Plan ${existing.id} is paused after a step failure. Resume it with plan_resume (unfinished steps re-enter approval), or wait for it to be resumed before proposing a new plan.`;
       }
+      // A halted rollback is finished by the NEW plan the model proposes; the
+      // old one is closed out so the gate stops reporting it as in flight.
+      if (existing && existing.status === 'rolling_back') {
+        store.setPlanStatus(existing.id, 'rolled_back');
+        auditRecord({
+          kind: 'plan',
+          planId: existing.id,
+          status: 'rolled_back',
+          message: 'Rollback superseded by a new plan.',
+        });
+      }
 
       const now = Date.now();
       const plan: OpsPlan = {
         id: `plan_${generateId()}`,
         chatSessionId: deps.chatSessionId,
         goal: input.goal.trim(),
-        steps: input.steps.map(step => ({
-          id: step.id,
-          title: step.title.trim(),
-          ...(step.detail ? { detail: step.detail } : {}),
-          hosts: step.hosts ?? [],
-          status: 'pending' as const,
-          dependsOn: step.dependsOn ?? [],
-          invocation: {
-            capabilityId: step.invocation!.capabilityId,
-            args: step.invocation!.args ?? {},
-          },
-        })),
+        steps: input.steps.map((step) => {
+          const targets = resolved.get(step.id) ?? { hosts: [...(step.hosts ?? [])], labels: {} };
+          const labels = Object.keys(targets.labels).length ? targets.labels : undefined;
+          return {
+            id: step.id,
+            title: step.title.trim(),
+            ...(step.detail ? { detail: step.detail } : {}),
+            hosts: targets.hosts,
+            ...(labels ? { hostLabels: labels } : {}),
+            ...(step.group?.trim() ? { group: step.group.trim() } : {}),
+            status: 'pending' as const,
+            dependsOn: step.dependsOn ?? [],
+            invocation: {
+              capabilityId: step.invocation!.capabilityId,
+              args: step.invocation!.args ?? {},
+            },
+            ...(step.rollout ? { rollout: step.rollout } : {}),
+          };
+        }),
         status: 'awaiting_approval',
         createdAt: now,
         updatedAt: now,
@@ -401,7 +534,7 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
         kind: 'plan',
         planId: plan.id,
         status: plan.status,
-        message: `Plan proposed: ${plan.goal} (${plan.steps.length} step(s))`,
+        message: `Plan proposed: ${plan.goal} (${plan.steps.length} step(s), ${targetCount(plan)} host target(s))`,
       });
 
       return approveAndExecute(plan.id, deps, store, {
@@ -451,6 +584,9 @@ export function createPlanResumeTool(deps: CreatePlanToolDeps): AgentToolsBundle
       const plan = store.get(deps.chatSessionId);
       if (!plan) {
         return 'No plan exists for this session — nothing to resume. Propose one with plan_propose if the goal still stands.';
+      }
+      if (plan.status === 'rolling_back' || plan.status === 'rolled_back') {
+        return `Plan ${plan.id} is ${plan.status.replace('_', ' ')}; resuming it would re-run the change that failed. Rollback is a plan YOU propose: call plan_propose with the inverse operations for the hosts the rollout already changed.`;
       }
       if (plan.status === 'completed' || plan.status === 'rejected' || plan.status === 'aborted') {
         return `Plan ${plan.id} is ${plan.status}; it cannot be resumed. Propose a new plan if the goal still stands.`;

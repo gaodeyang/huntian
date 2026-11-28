@@ -305,7 +305,12 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
                   <span className="ml-2 font-medium">{displayedTitle}</span>
                   {step.hosts?.length ? (
                     <span className="ml-2 text-muted-foreground">
-                      {t('ai.plan.hostsLabel')}: {step.hosts.join(', ')}
+                      {t('ai.plan.hostsLabel')}: {step.hosts.map(host => step.hostLabels?.[host] ?? host).join(', ')}
+                    </span>
+                  ) : null}
+                  {step.group ? (
+                    <span className="ml-2 text-muted-foreground">
+                      {t('ai.plan.groupLabel')}: {step.group}
                     </span>
                   ) : null}
                   {step.dependsOn?.length ? (
@@ -328,6 +333,11 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
               </div>
               {displayedDetail ? (
                 <div className="text-[11px] text-muted-foreground leading-4">{displayedDetail}</div>
+              ) : null}
+              {step.rollout?.summary ? (
+                <div className="text-[11px] text-muted-foreground leading-4">
+                  {t('ai.plan.rolloutLabel')}: {step.rollout.summary}
+                </div>
               ) : null}
               {invocation ? (
                 <div className="space-y-1">

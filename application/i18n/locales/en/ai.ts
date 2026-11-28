@@ -318,6 +318,8 @@ export const enAiMessages: Messages = {
   'ai.plan.autoRejected': 'Auto-rejected: dependency {stepId} was rejected.',
   'ai.plan.invocationLabel': 'Runs',
   'ai.plan.hostsLabel': 'Hosts',
+  'ai.plan.groupLabel': 'Group',
+  'ai.plan.rolloutLabel': 'Rollout',
   'ai.plan.dependsOnLabel': 'After',
   'ai.plan.missingInvocation': 'This step has no frozen invocation, so it cannot be approved.',
   'ai.plan.stepTitleLabel': 'Title',

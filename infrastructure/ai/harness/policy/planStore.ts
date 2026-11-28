@@ -19,7 +19,8 @@ import type { InteractionAnswer, InteractionRequest } from '../../shared/interac
 
 export type PlanStatus =
   | 'draft' | 'awaiting_approval' | 'approved' | 'rejected'
-  | 'executing' | 'completed' | 'aborted';
+  | 'executing' | 'rolling_back' | 'rolled_back'
+  | 'completed' | 'aborted';
 
 export type PlanStepStatus =
   | 'pending' | 'approved' | 'rejected' | 'running' | 'done' | 'failed' | 'skipped';
@@ -28,6 +29,42 @@ export type PlanStepStatus =
 export interface PlanStepInvocation {
   capabilityId: string;
   args: Record<string, unknown>;
+  /**
+   * The machine this invocation is bound to. A rollout step fans out to one
+   * invocation per host and the plan grant is keyed on the hash of it, so
+   * approving a command for one machine never authorises the same command on
+   * another. Absent for a step that targets no host.
+   */
+  host?: string;
+}
+
+/** The gate a rollout must pass before the next batch is released. */
+export interface HealthCheck {
+  /**
+   * 'exit-code' grades the rollout command's own exit codes; 'command' runs a
+   * separate probe per host (approved with the step); 'ask' hands the decision
+   * to the user.
+   */
+  kind: 'exit-code' | 'command' | 'ask';
+  /** kind 'command' only — the probe. Exit code 0 means healthy. */
+  command?: string;
+  timeoutMs?: number;
+}
+
+/** What the rollout does when a host or a gate fails. */
+export type RolloutFailurePolicy = 'pause' | 'rollback' | 'continue';
+
+/** How a step spreads over its hosts. */
+export interface RolloutPolicy {
+  /** 'all' releases every host at once; 'batch' walks the batches in order. */
+  strategy: 'all' | 'batch';
+  /** Hosts per batch (strategy 'batch' only). */
+  batchSize?: number;
+  /** Released first, on their own, and gated before the rest follows. */
+  canaryHosts?: string[];
+  /** Runs between batches. */
+  healthCheck?: HealthCheck;
+  onFailure: RolloutFailurePolicy;
 }
 
 export interface PlanStep {
@@ -36,12 +73,22 @@ export interface PlanStep {
   detail?: string;
   /** Server IPs or host ids. */
   hosts: string[];
+  /**
+   * Display names for `hosts`, captured when a group was expanded. Purely
+   * presentational: the grant hash binds the host id, and a host the app cannot
+   * name falls back to the id.
+   */
+  hostLabels?: Record<string, string>;
+  /** Vault group the hosts were resolved from, when the step named one. */
+  group?: string;
   capabilityId?: string;
   status: PlanStepStatus;
   /** Why the step failed or was skipped (e.g. 'timeout', 'interrupted'). */
   statusReason?: string;
   dependsOn: string[];
   invocation?: PlanStepInvocation;
+  /** Fleet rollout semantics; absent means "run once, as before". */
+  rollout?: RolloutPolicy;
 }
 
 export interface OpsPlan {
@@ -81,6 +128,51 @@ export async function invocationHash(invocation: PlanStepInvocation): Promise<st
   return Array.from(new Uint8Array(digest))
     .map(byte => byte.toString(16).padStart(2, '0'))
     .join('');
+}
+
+/**
+ * True when an edit changes something the approval froze: the call, the target
+ * machines, or the rollout shape. All three are what the user read on the
+ * card, so all three void the step's grants and send it back through approval.
+ */
+export function changesFrozenExecution(
+  step: Pick<PlanStep, 'invocation' | 'hosts' | 'rollout'>,
+  patch: Partial<Omit<PlanStep, 'id' | 'status'>>,
+): boolean {
+  return (patch.invocation !== undefined
+      && canonicalJson(patch.invocation) !== canonicalJson(step.invocation ?? null))
+    || (patch.hosts !== undefined
+      && canonicalJson(patch.hosts) !== canonicalJson(step.hosts))
+    || (patch.rollout !== undefined
+      && canonicalJson(patch.rollout) !== canonicalJson(step.rollout ?? null));
+}
+
+/** The probe a `command` health gate freezes alongside the step's own call. */
+export function healthCheckInvocation(
+  step: Pick<PlanStep, 'rollout'>,
+): PlanStepInvocation | undefined {
+  const check = step.rollout?.healthCheck;
+  if (!check || check.kind !== 'command' || !check.command?.trim()) return undefined;
+  return { capabilityId: 'terminal.execute', args: { command: check.command.trim() } };
+}
+
+/**
+ * Every frozen invocation a step's approval covers — the set of one-shot plan
+ * grants approval issues and the scheduler spends.
+ *
+ * A step with no hosts runs once, unbound. A step with hosts fans out to one
+ * invocation per host, each carrying `host`, so a grant is bound to a single
+ * machine. A `command` health gate is on the approval card too, so it is
+ * approved (and granted) together with the step's own call.
+ */
+export function stepInvocations(
+  step: Pick<PlanStep, 'hosts' | 'invocation' | 'rollout'>,
+): PlanStepInvocation[] {
+  if (!step.invocation) return [];
+  const gate = healthCheckInvocation(step);
+  const bases = gate ? [step.invocation, gate] : [step.invocation];
+  if (step.hosts.length === 0) return bases;
+  return bases.flatMap(base => step.hosts.map(host => ({ ...base, host })));
 }
 
 // --- deferred ("answer later") questions (interactions.md §4.6) --------------
@@ -266,9 +358,10 @@ export class OpsPlanStore {
   }
 
   /**
-   * Applies user patches to steps. An edit that changes the invocation voids
-   * the step's plan grant (the hash no longer matches) and returns the step to
-   * `pending` — an edited step re-enters approval (spec.md §3.1).
+   * Applies user patches to steps. An edit that changes what the approval
+   * froze — the invocation, the target hosts or the rollout shape — voids the
+   * step's plan grants (the hashes no longer match) and returns the step to
+   * `pending`: an edited step re-enters approval (spec.md §3.1).
    */
   applyEdits(
     planId: string,
@@ -283,8 +376,7 @@ export class OpsPlanStore {
       const patch = edits[step.id];
       if (!patch) return step;
       touched = true;
-      const invocationChanged = patch.invocation !== undefined
-        && canonicalJson(patch.invocation) !== canonicalJson(step.invocation ?? null);
+      const invocationChanged = changesFrozenExecution(step, patch);
       if (invocationChanged) invocationChangedAny = true;
       const next: PlanStep = { ...step, ...patch, id: step.id, status: step.status };
       if (invocationChanged) {

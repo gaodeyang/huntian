@@ -60,14 +60,39 @@ export interface PlanStepInvocationView {
   args?: Record<string, unknown>;
 }
 
+/** The gate a rollout must pass before the next batch is released. */
+export interface PlanHealthCheckView {
+  kind: 'exit-code' | 'command' | 'ask';
+  command?: string;
+}
+
+/**
+ * How a step spreads over its hosts. The card renders `summary` — the harness
+ * computes it from the same batch planner the scheduler uses, so what the user
+ * reads is literally the layout that will run.
+ */
+export interface PlanStepRolloutView {
+  strategy: 'all' | 'batch';
+  batchSize?: number;
+  canaryHosts?: string[];
+  healthCheck?: PlanHealthCheckView;
+  onFailure: 'pause' | 'rollback' | 'continue';
+  summary?: string;
+}
+
 export interface PlanStepView {
   id: string;
   title: string;
   detail?: string;
   hosts?: string[];
+  /** Display names keyed by host id, for hosts a group expansion resolved. */
+  hostLabels?: Record<string, string>;
+  /** Vault group the hosts were resolved from, when the step named one. */
+  group?: string;
   capabilityId?: string;
   dependsOn?: string[];
   invocation?: PlanStepInvocationView;
+  rollout?: PlanStepRolloutView;
 }
 
 /** The machine the question is about — same scope key the memory store uses. */

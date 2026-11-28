@@ -15,18 +15,22 @@ import type {
   InteractionRequest,
   InteractionScope,
   InteractionStatus,
+  PlanStepRolloutView,
   PlanStepView,
 } from '../../shared/interaction/types';
 import {
-  canonicalJson,
+  changesFrozenExecution,
   globalOpsPlanStore,
   invocationHash,
   sharedPlanGrantStore,
+  stepInvocations,
   type OpsPlan,
   type OpsPlanStore,
   type PlanStep,
+  type RolloutPolicy,
 } from './planStore';
 import type { InMemoryPlanGrantStore } from './permissionEngine';
+import { describeRollout } from '../orchestration/rollout';
 
 /** Approval-transition sink — the driver maps these onto audit records. */
 export interface PlanApprovalEvent {
@@ -58,6 +62,33 @@ export interface PlanApprovalOptions {
   timeoutMs?: number;
 }
 
+/** The card renders the rollout the step will walk, without the derived text. */
+function toRolloutView(step: PlanStep): PlanStepRolloutView | undefined {
+  const rollout = step.rollout;
+  if (!rollout) return undefined;
+  // Names over ids: the summary is what the user reads when deciding.
+  const summary = describeRollout(
+    step.hosts,
+    rollout,
+    host => step.hostLabels?.[host] ?? host,
+  );
+  return {
+    strategy: rollout.strategy,
+    ...(rollout.batchSize !== undefined ? { batchSize: rollout.batchSize } : {}),
+    ...(rollout.canaryHosts?.length ? { canaryHosts: [...rollout.canaryHosts] } : {}),
+    ...(rollout.healthCheck
+      ? {
+        healthCheck: {
+          kind: rollout.healthCheck.kind,
+          ...(rollout.healthCheck.command ? { command: rollout.healthCheck.command } : {}),
+        },
+      }
+      : {}),
+    onFailure: rollout.onFailure,
+    ...(summary ? { summary } : {}),
+  };
+}
+
 /** The card renders exactly what will run — frozen invocations included. */
 export function toPlanStepViews(plan: OpsPlan): PlanStepView[] {
   return plan.steps.map((step) => ({
@@ -65,11 +96,14 @@ export function toPlanStepViews(plan: OpsPlan): PlanStepView[] {
     title: step.title,
     ...(step.detail ? { detail: step.detail } : {}),
     ...(step.hosts.length ? { hosts: [...step.hosts] } : {}),
+    ...(step.hostLabels ? { hostLabels: { ...step.hostLabels } } : {}),
+    ...(step.group ? { group: step.group } : {}),
     ...(step.capabilityId ? { capabilityId: step.capabilityId } : {}),
     ...(step.dependsOn.length ? { dependsOn: [...step.dependsOn] } : {}),
     ...(step.invocation
       ? { invocation: { capabilityId: step.invocation.capabilityId, args: step.invocation.args } }
       : {}),
+    ...(step.rollout ? { rollout: toRolloutView(step)! } : {}),
   }));
 }
 
@@ -107,13 +141,32 @@ export interface PlanApprovalOutcome {
   summary: string;
 }
 
+/** Drops the derived `summary` — the store keeps only what the scheduler reads. */
+function toRolloutPolicy(view: PlanStepRolloutView): RolloutPolicy {
+  return {
+    strategy: view.strategy,
+    ...(view.batchSize !== undefined ? { batchSize: view.batchSize } : {}),
+    ...(view.canaryHosts?.length ? { canaryHosts: [...view.canaryHosts] } : {}),
+    ...(view.healthCheck
+      ? {
+        healthCheck: {
+          kind: view.healthCheck.kind,
+          ...(view.healthCheck.command ? { command: view.healthCheck.command } : {}),
+        },
+      }
+      : {}),
+    onFailure: view.onFailure,
+  };
+}
+
 function toStepPatch(patch: Partial<PlanStepView>): Partial<Omit<PlanStep, 'id' | 'status'>> {
-  const { invocation, ...rest } = patch;
+  const { invocation, rollout, ...rest } = patch;
   return {
     ...rest,
     ...(invocation
       ? { invocation: { capabilityId: invocation.capabilityId, args: invocation.args ?? {} } }
       : {}),
+    ...(rollout ? { rollout: toRolloutPolicy(rollout) } : {}),
   };
 }
 
@@ -141,12 +194,14 @@ function summarize(plan: OpsPlan): string {
 /**
  * Applies an approval answer to the store (spec.md §3.1):
  *
- * 1. Edits first — an edit that changes a frozen invocation revokes that
- *    step's grant (hash mismatch) and returns the step to `pending`.
+ * 1. Edits first — an edit that changes anything the approval froze (the
+ *    invocation, the target hosts, the rollout shape) revokes that step's
+ *    grants (hash mismatch) and returns the step to `pending`.
  * 2. Then decisions — rejection cascades to transitive dependents inside the
  *    store; contradictions are reported but cannot be persisted.
- * 3. Finally grants are (re-)issued for every step that ended `approved`
- *    with a frozen invocation — one-shot keys spent at engine stage 4.
+ * 3. Finally grants are (re-)issued for every step that ended `approved`:
+ *    one one-shot key per frozen invocation, which is one per target host
+ *    (plus the health probe) — spent at engine stage 4.
  */
 export async function applyPlanAnswer(
   planId: string,
@@ -180,24 +235,24 @@ export async function applyPlanAnswer(
     };
   }
 
-  // 1. Edits — revoke grants whose frozen invocation is about to change.
+  // 1. Edits — revoke the grants of anything the approval froze. A changed
+  //    command, a changed target list or a changed rollout shape all void the
+  //    step's per-host grants, because none of them is what the user approved.
   if (answer.edits) {
     const patches: Record<string, Partial<Omit<PlanStep, 'id' | 'status'>>> = {};
     for (const [stepId, patch] of Object.entries(answer.edits)) {
       const step = plan.steps.find(candidate => candidate.id === stepId);
-      const nextInvocation = patch.invocation
-        ? { capabilityId: patch.invocation.capabilityId, args: patch.invocation.args ?? {} }
-        : undefined;
-      const invocationChanged = step?.invocation !== undefined && nextInvocation !== undefined
-        && canonicalJson(nextInvocation) !== canonicalJson(step.invocation);
-      if (step?.invocation && invocationChanged) {
-        grants.revoke({
-          planId,
-          stepId,
-          invocationHash: await invocationHash(step.invocation),
-        });
+      const stepPatch = toStepPatch(patch);
+      if (step && changesFrozenExecution(step, stepPatch)) {
+        for (const invocation of stepInvocations(step)) {
+          grants.revoke({
+            planId,
+            stepId,
+            invocationHash: await invocationHash(invocation),
+          });
+        }
       }
-      patches[stepId] = toStepPatch(patch);
+      patches[stepId] = stepPatch;
     }
     store.applyEdits(planId, patches);
   }
@@ -210,16 +265,20 @@ export async function applyPlanAnswer(
     deps.onEvent?.({ type: 'approval', planId, stepId, decision });
   }
 
-  // 3. Issue one-shot grants for every approved frozen invocation.
+  // 3. Issue one-shot grants for every approved frozen invocation — one per
+  //    target host (plus the health probe the card showed), each bound to that
+  //    machine by the hash. A grant never covers a host the user did not see.
   const updated = store.getById(planId);
   if (updated) {
     for (const step of updated.steps) {
-      if (step.status !== 'approved' || !step.invocation) continue;
-      grants.add({
-        planId,
-        stepId: step.id,
-        invocationHash: await invocationHash(step.invocation),
-      });
+      if (step.status !== 'approved') continue;
+      for (const invocation of stepInvocations(step)) {
+        grants.add({
+          planId,
+          stepId: step.id,
+          invocationHash: await invocationHash(invocation),
+        });
+      }
     }
   }
 

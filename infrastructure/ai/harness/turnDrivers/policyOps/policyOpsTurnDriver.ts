@@ -85,7 +85,9 @@ import { initGlobalAuditLog } from '../../policy/auditLog';
 import { createOperatorPermissionEngine } from '../../policy/operatorRules';
 import type { ActingContext } from '../../middleware/types';
 import { requestInteraction } from '../../../shared/interaction/gate';
-import type { StepSessionResolution } from '../../orchestration/waveScheduler';
+import { createFleetSessions } from '../../fleet/sessionRegistry';
+import type { FleetSessionProvider } from '../../fleet/sessionPool';
+import type { RolloutGateRequest, StepSessionResolution } from '../../orchestration/waveScheduler';
 import type { MiddlewareBase } from '../../middleware/types';
 import { buildHuntianSystemPrompt } from './promptBuilder';
 import { createPolicyOpsToolsBundle } from './opsTools';
@@ -339,6 +341,13 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     mcpPool?.snapshot() ?? EMPTY_EXTERNAL_TOOL_SNAPSHOT,
     pluginPool?.snapshot() ?? EMPTY_EXTERNAL_TOOL_SNAPSHOT,
   );
+  // The fleet's ephemeral sessions are scoped to this turn: a rollout that
+  // halts closes exactly the connections it dialed, never another chat's.
+  let fleetScope: FleetSessionProvider | undefined;
+  const fleetSessions = (): FleetSessionProvider | undefined => {
+    fleetScope ??= createFleetSessions();
+    return fleetScope;
+  };
   const toolsBundle = createPolicyOpsToolsBundle({
     bridge: huntianBridge,
     getExecutorContext,
@@ -368,9 +377,11 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       permissionMode: effectivePermissionMode,
       pushUserNotice: text => userNotices.push(text),
       ...(auditLog ? { audit: auditLog } : {}),
-      // v1 session acquisition (spec.md §3.1): bind the step to an already-open
-      // session for the host; starting one from vault credentials arrives with
-      // the data home (Phase 10). No match is a STEP failure, never a plan abort.
+      // Session acquisition (spec.md §3.1): an already-open session for the host
+      // wins; otherwise the fleet pool dials a headless one from vault
+      // credentials — no tab, and closed again when the rollout ends. A host
+      // that is neither open nor in the vault is a HOST failure, never a plan
+      // abort.
       resolveSession: async (host): Promise<StepSessionResolution> => {
         const sessions = getExecutorContext().sessions;
         const match = sessions.find(session =>
@@ -378,9 +389,51 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
           || session.hostId === host
           || session.hostname === host
           || session.label === host);
-        if (!match) return { error: `no open terminal session for ${host}` };
-        if (!match.connected) return { error: `session for ${host} is disconnected` };
-        return { sessionId: match.sessionId };
+        if (match) {
+          if (!match.connected) return { error: `session for ${host} is disconnected` };
+          return { sessionId: match.sessionId };
+        }
+        const pool = fleetSessions();
+        if (!pool) return { error: `no open terminal session for ${host}` };
+        const acquired = await pool.acquire(
+          { hostId: host, hostname: host, label: host },
+          { signal },
+        );
+        if (acquired.ok === false) return { error: acquired.message };
+        return { sessionId: acquired.session.sessionId };
+      },
+      releaseSessions: async () => {
+        await fleetScope?.releaseAll?.();
+      },
+      requestGateApproval: async (request: RolloutGateRequest): Promise<boolean> => {
+        const answer = await requestInteraction({
+          interactionId: `rollout-gate_${request.planId}_${request.stepId}_b${request.batch}`,
+          // `select`, not `confirm`: a huntian `confirm` is only rendered inside
+          // its tool-call card (it carries `metadata.approval`), so a bare one
+          // would never reach the user and the gate would hang.
+          kind: 'select',
+          source: 'huntian',
+          backend: 'policy-ops',
+          chatSessionId: sessionId,
+          turnId: ctx.turnId,
+          title: `Release the next batch of "${request.title}"?`,
+          description: request.outcomes.join('\n'),
+          why: `Batch ${request.batch + 1} finished on ${request.hosts.length === 0
+            ? 'no host'
+            : request.hosts.join(', ')}. The rollout health gate is set to ask you before continuing.`,
+          options: [
+            { value: 'continue', label: 'Continue the rollout' },
+            { value: 'halt', label: 'Stop here', description: 'The remaining hosts are not touched.' },
+          ],
+          // The gate outlives the turn: a rollout can run long enough for the
+          // model to finish while the user is still reading the outcomes.
+          persistence: 'session',
+          allowDefer: false,
+        });
+        if (answer.status !== 'answered') return false;
+        // The card submits the chosen option's stable value. Anything else —
+        // a typed-in "other", a timeout, a cancelled card — holds the fleet back.
+        return answer.value === 'continue';
       },
     },
   });

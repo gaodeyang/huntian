@@ -309,6 +309,8 @@ export const zhTWAiMessages: Messages = {
   'ai.plan.autoRejected': '已自動拒絕：其依賴的步驟 {stepId} 被拒絕。',
   'ai.plan.invocationLabel': '執行',
   'ai.plan.hostsLabel': '主機',
+  'ai.plan.groupLabel': '主機群組',
+  'ai.plan.rolloutLabel': '發布策略',
   'ai.plan.dependsOnLabel': '依賴於',
   'ai.plan.missingInvocation': '該步驟沒有凍結的調用，無法批准。',
   'ai.plan.stepTitleLabel': '標題',
