@@ -1,6 +1,6 @@
 import { STORAGE_KEY_FLEET_RUNS } from '../../../config/storageKeys';
 import { localStorageAdapter } from '../../../persistence/localStorageAdapter';
-import type { FleetHostResult, FleetHostStatus, FleetTarget } from './types';
+import type { FleetHostStatus } from './types';
 
 /**
  * The per-machine state of a rollout.
@@ -10,32 +10,83 @@ import type { FleetHostResult, FleetHostStatus, FleetTarget } from './types';
  * an interrupted rollout is still readable afterwards.
  */
 
-export type FleetRunStatus = 'running' | 'completed' | 'failed' | 'aborted';
+export type FleetRunStatus =
+  | 'running'
+  | 'paused'
+  | 'rolling_back'
+  | 'completed'
+  | 'failed'
+  | 'aborted';
 
 export interface FleetHostRecord {
   hostId: string;
-  hostname: string;
   label: string;
+  hostname?: string;
   groupPath?: string;
+  /** The plan step that ran on this machine, when the run came from a plan. */
+  stepId?: string;
   status: FleetHostStatus;
   exitCode: number | null;
-  stdout: string;
-  stderr: string;
+  /**
+   * Captured output. A plan-driven rollout leaves these empty: its per-host
+   * output travels with the step's tool result and the audit record.
+   */
+  stdout?: string;
+  stderr?: string;
   reason?: string;
   durationMs: number;
   startedAt?: number;
   finishedAt?: number;
 }
 
+/** The verdict of the gate between two batches. */
+export interface FleetGateRecord {
+  stepId: string;
+  batch: number;
+  kind: 'exit-code' | 'command' | 'ask';
+  passed: boolean;
+  reason?: string;
+  at: number;
+}
+
 export interface FleetRunRecord {
   runId: string;
+  /** What ran — the plan goal for a rollout. */
+  title: string;
+  planId?: string;
   chatSessionId?: string;
   groupPath?: string;
-  command: string;
   status: FleetRunStatus;
   createdAt: number;
   updatedAt: number;
   hosts: FleetHostRecord[];
+  /** Kept with the run so a closed-out rollout still shows why it stopped. */
+  gates: FleetGateRecord[];
+}
+
+/** Identifies one machine's record; a plan may run the same host in two steps. */
+export interface FleetHostKey {
+  hostId: string;
+  stepId?: string;
+}
+
+export interface FleetHostInit {
+  hostId: string;
+  label: string;
+  hostname?: string;
+  groupPath?: string;
+  stepId?: string;
+}
+
+export interface FleetHostPatch {
+  status: FleetHostStatus;
+  exitCode?: number | null;
+  stdout?: string;
+  stderr?: string;
+  reason?: string;
+  durationMs?: number;
+  startedAt?: number;
+  finishedAt?: number;
 }
 
 /** The persistence seam; the default writes through localStorageAdapter. */
@@ -97,40 +148,45 @@ export class FleetRunStore {
   private load(): FleetRunRecord[] {
     const raw = this.storage.read();
     if (!Array.isArray(raw)) return [];
-    return raw.filter(run => run && typeof run.runId === 'string' && Array.isArray(run.hosts));
+    return raw
+      .filter(run => run && typeof run.runId === 'string' && Array.isArray(run.hosts))
+      // A record written before gates were tracked still describes a run.
+      .map(run => (Array.isArray(run.gates) ? run : { ...run, gates: [] }));
   }
 
   private persist(): void {
     this.storage.write(this.runs);
   }
 
-  /** Starts a run with one pending record per target. */
+  /** Starts a run with one pending record per machine. */
   createRun(init: {
     runId?: string;
-    command: string;
-    groupPath?: string;
+    title: string;
+    planId?: string;
     chatSessionId?: string;
-    targets: readonly FleetTarget[];
+    groupPath?: string;
+    hosts: readonly FleetHostInit[];
   }): FleetRunRecord {
     const createdAt = this.now();
     const record: FleetRunRecord = {
       runId: init.runId ?? createFleetRunId(createdAt),
-      command: init.command,
+      title: init.title,
       status: 'running',
       createdAt,
       updatedAt: createdAt,
-      hosts: init.targets.map(target => ({
-        hostId: target.hostId,
-        hostname: target.hostname,
-        label: target.label,
-        ...(target.groupPath ? { groupPath: target.groupPath } : {}),
+      hosts: init.hosts.map(host => ({
+        hostId: host.hostId,
+        label: host.label,
+        ...(host.hostname ? { hostname: host.hostname } : {}),
+        ...(host.groupPath ? { groupPath: host.groupPath } : {}),
+        ...(host.stepId ? { stepId: host.stepId } : {}),
         status: 'pending',
         exitCode: null,
-        stdout: '',
-        stderr: '',
         durationMs: 0,
       })),
+      gates: [],
     };
+    if (init.planId) record.planId = init.planId;
     if (init.chatSessionId) record.chatSessionId = init.chatSessionId;
     if (init.groupPath) record.groupPath = init.groupPath;
 
@@ -149,9 +205,9 @@ export class FleetRunStore {
     return [...this.runs];
   }
 
-  /** Marks a host as running; the record must already exist. */
-  markRunning(runId: string, hostId: string): void {
-    const host = this.findHost(runId, hostId);
+  /** Marks a machine as running; the record must already exist. */
+  markRunning(runId: string, key: FleetHostKey): void {
+    const host = this.findHost(runId, key);
     if (!host) return;
     host.status = 'running';
     host.startedAt = this.now();
@@ -159,26 +215,34 @@ export class FleetRunStore {
   }
 
   /** Writes the outcome of one machine and persists the run. */
-  recordHostResult(runId: string, result: FleetHostResult): void {
-    const host = this.findHost(runId, result.hostId);
+  recordHost(runId: string, key: FleetHostKey, patch: FleetHostPatch): void {
+    const host = this.findHost(runId, key);
     if (!host) return;
-    host.status = result.status;
-    host.exitCode = result.exitCode;
-    host.stdout = result.stdout;
-    host.stderr = result.stderr;
-    host.durationMs = result.durationMs;
-    if (result.reason) host.reason = result.reason;
+    host.status = patch.status;
+    if (patch.exitCode !== undefined) host.exitCode = patch.exitCode;
+    if (patch.stdout !== undefined) host.stdout = patch.stdout;
+    if (patch.stderr !== undefined) host.stderr = patch.stderr;
+    if (patch.durationMs !== undefined) host.durationMs = patch.durationMs;
+    if (patch.reason) host.reason = patch.reason;
     else delete host.reason;
-    if (result.startedAt !== undefined) host.startedAt = result.startedAt;
-    host.finishedAt = result.finishedAt ?? this.now();
+    if (patch.startedAt !== undefined) host.startedAt = patch.startedAt;
+    host.finishedAt = patch.finishedAt ?? this.now();
+    this.touch(runId);
+  }
+
+  /** Appends a gate verdict. A run nobody knows is ignored, like a host. */
+  appendGate(runId: string, gate: FleetGateRecord): void {
+    const run = this.getRun(runId);
+    if (!run) return;
+    run.gates.push(gate);
     this.touch(runId);
   }
 
   /**
-   * Closes the run. A run whose machines all succeeded is 'completed';
-   * otherwise the caller decides whether it 'failed' or was 'aborted'.
+   * Moves the run to a new status. Terminal statuses close it out; 'paused'
+   * and 'rolling_back' are states the run passes through and comes back from.
    */
-  finishRun(runId: string, status: FleetRunStatus): void {
+  setRunStatus(runId: string, status: FleetRunStatus): void {
     const run = this.getRun(runId);
     if (!run) return;
     run.status = status;
@@ -190,8 +254,11 @@ export class FleetRunStore {
     this.persist();
   }
 
-  private findHost(runId: string, hostId: string): FleetHostRecord | undefined {
-    return this.getRun(runId)?.hosts.find(host => host.hostId === hostId);
+  private findHost(runId: string, key: FleetHostKey): FleetHostRecord | undefined {
+    return this.getRun(runId)?.hosts.find(host => (
+      host.hostId === key.hostId
+      && (key.stepId === undefined || host.stepId === key.stepId)
+    ));
   }
 
   private touch(runId: string): void {

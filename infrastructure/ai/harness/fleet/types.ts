@@ -22,7 +22,7 @@ export interface FleetTarget {
  */
 export type FleetTargetResolver = (group: string) => FleetTarget[];
 
-/** The outcome of running one command on one machine. */
+/** Where one machine stands in a rollout. */
 export type FleetHostStatus =
   | 'pending'
   | 'running'
@@ -33,20 +33,3 @@ export type FleetHostStatus =
   | 'unreachable'
   | 'auth-required'
   | 'error';
-
-/** The per-machine record of a rollout. */
-export interface FleetHostResult {
-  hostId: string;
-  hostname: string;
-  label: string;
-  groupPath?: string;
-  status: FleetHostStatus;
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-  /** Why the host ended in this state (rule id, approval refusal, dial error). */
-  reason?: string;
-  durationMs: number;
-  startedAt?: number;
-  finishedAt?: number;
-}

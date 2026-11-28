@@ -16,6 +16,8 @@ import {
   _resetFleetTargetResolverForTests,
   setFleetTargetResolver,
 } from '../../../fleet/targetRegistry';
+import { FleetRolloutRegistry } from '../../../fleet/rolloutRegistry';
+import { FleetRunStore, type FleetRunRecord } from '../../../fleet/runStore';
 import type { FleetTarget } from '../../../fleet/types';
 import { INTERRUPTED_REASON } from '../../../orchestration/planReconcile';
 import { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
@@ -120,6 +122,19 @@ interface SetupOptions {
   maxApprovalRounds?: number;
   outcomeFor?: (call: RunnerToolCall) => ActingOutcome;
   resolveSession?: (host: string) => Promise<{ sessionId?: string; error?: string }>;
+  rollouts?: FleetRolloutRegistry;
+}
+
+/** The registry the app hands the plan tool, over storage that never persists. */
+function makeRegistry(): FleetRolloutRegistry {
+  let runs: FleetRunRecord[] = [];
+  return new FleetRolloutRegistry({
+    runs: new FleetRunStore({
+      storage: { read: () => runs, write: next => { runs = next; } },
+      now: () => 1000,
+    }),
+    now: () => 1000,
+  });
 }
 
 function setup(options: SetupOptions = {}) {
@@ -152,6 +167,7 @@ function setup(options: SetupOptions = {}) {
     requestInteraction,
     ...(options.resolveSession ? { resolveSession: options.resolveSession } : {}),
     ...(options.maxApprovalRounds ? { maxApprovalRounds: options.maxApprovalRounds } : {}),
+    ...(options.rollouts ? { rollouts: options.rollouts } : {}),
   };
   const planTool = createPlanProposeTool(planToolDeps);
   const resumeTool = createPlanResumeTool(planToolDeps);
@@ -713,4 +729,163 @@ test('plan_resume refuses a plan that halted for rollback', async () => {
   assert.match(result, /call plan_propose with the inverse operations/);
   assert.equal(requests.length, 0);
   assert.equal(store.get('chat-1')!.status, 'rolling_back');
+});
+
+// --- the live rollout the fleet capabilities drive --------------------------
+
+test('an approved rollout is registered in the fleet registry and closed out', async () => {
+  await withGroup(WEB_TIER, async () => {
+    const rollouts = makeRegistry();
+    const { execute } = setup({
+      rollouts,
+      resolveSession: async host => ({ sessionId: host }),
+    });
+
+    const result = await execute({
+      goal: 'Upgrade nginx on prod/web',
+      steps: [{
+        id: 's1',
+        title: 'Upgrade nginx',
+        group: 'prod/web',
+        invocation: { capabilityId: 'terminal.execute', args: { command: 'upgrade' } },
+        rollout: {
+          strategy: 'batch',
+          batchSize: 2,
+          canaryHosts: ['id-1'],
+          healthCheck: { kind: 'exit-code' },
+          onFailure: 'pause',
+        },
+      }],
+    }, { toolCallId: 'call-reg1' });
+
+    assert.match(result, /completed/);
+    const [run] = rollouts.history();
+    assert.equal(run.title, 'Upgrade nginx on prod/web');
+    assert.equal(run.chatSessionId, 'chat-1');
+    assert.equal(run.groupPath, 'prod/web');
+    assert.equal(run.status, 'completed');
+    assert.deepEqual(run.hosts.map(host => host.label), ['web-01', 'web-02', 'web-03']);
+    assert.deepEqual(run.hosts.map(host => host.stepId), ['s1', 's1', 's1']);
+    assert.deepEqual(run.hosts.map(host => host.status), ['succeeded', 'succeeded', 'succeeded']);
+
+    const snapshot = rollouts.list()[0];
+    assert.equal(snapshot.live, false, 'the scheduler is gone, so nothing is left to control');
+    // Canary first, then the rest — the gate ran once, between the two.
+    assert.deepEqual(
+      snapshot.gates.map(gate => ({ batch: gate.batch, kind: gate.kind, passed: gate.passed })),
+      [{ batch: 0, kind: 'exit-code', passed: true }],
+    );
+  });
+});
+
+test('a plan that names no host is not registered as a fleet rollout', async () => {
+  const rollouts = makeRegistry();
+  const { execute } = setup({ rollouts });
+
+  const result = await execute({
+    goal: 'Read a file on the open terminal',
+    steps: [{
+      id: 's1',
+      title: 'Read it',
+      invocation: { capabilityId: 'terminal.execute', args: { command: 'cat /etc/hosts' } },
+    }],
+  }, { toolCallId: 'call-reg2' });
+
+  assert.match(result, /completed/);
+  assert.deepEqual(rollouts.history(), []);
+});
+
+const BATCHED_WEB_PLAN: PlanProposeInput = {
+  goal: 'Upgrade nginx on prod/web',
+  steps: [{
+    id: 's1',
+    title: 'Upgrade nginx',
+    group: 'prod/web',
+    invocation: { capabilityId: 'terminal.execute', args: { command: 'upgrade' } },
+    rollout: { strategy: 'batch', batchSize: 1, onFailure: 'pause' },
+  }],
+};
+
+test('a pause raised from outside the turn holds the rollout at the next batch', async () => {
+  await withGroup(WEB_TIER, async () => {
+    const rollouts = makeRegistry();
+    let paused = false;
+    const { execute } = setup({
+      rollouts,
+      resolveSession: async host => ({ sessionId: host }),
+      outcomeFor: () => {
+        // What the fleet capability does, from another chat session, mid-rollout.
+        if (!paused) {
+          paused = true;
+          rollouts.pause(rollouts.list()[0].runId);
+        }
+        return execOutcome(0);
+      },
+    });
+
+    const pending = execute(BATCHED_WEB_PLAN, { toolCallId: 'call-reg3' });
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    const runId = rollouts.list()[0].runId;
+    assert.equal(rollouts.snapshot(runId)!.phase, 'paused');
+    assert.deepEqual(
+      rollouts.snapshot(runId)!.hosts.map(host => host.status),
+      ['succeeded', 'pending', 'pending'],
+      'the first machine ran; the rest wait at the batch boundary',
+    );
+
+    rollouts.resume(runId);
+    const result = await pending;
+    assert.match(result, /completed/);
+    assert.deepEqual(
+      rollouts.history()[0].hosts.map(host => host.status),
+      ['succeeded', 'succeeded', 'succeeded'],
+    );
+  });
+});
+
+test('an abort raised from outside the turn stops the rollout and closes it out', async () => {
+  await withGroup(WEB_TIER, async () => {
+    const rollouts = makeRegistry();
+    let aborted = false;
+    const { execute } = setup({
+      rollouts,
+      resolveSession: async host => ({ sessionId: host }),
+      outcomeFor: () => {
+        if (!aborted) {
+          aborted = true;
+          rollouts.abort(rollouts.list()[0].runId, 'The user stopped the rollout.');
+        }
+        return execOutcome(0);
+      },
+    });
+
+    const result = await execute(BATCHED_WEB_PLAN, { toolCallId: 'call-reg4' });
+
+    assert.match(result, /was aborted/);
+    const run = rollouts.history()[0];
+    assert.equal(run.status, 'aborted');
+    assert.deepEqual(run.hosts.map(host => host.status), ['succeeded', 'pending', 'pending']);
+    assert.equal(rollouts.pause(run.runId).ok, false, 'a finished rollout is not controllable');
+  });
+});
+
+test('a rollout that halted for rollback is closed out as rolling_back', async () => {
+  const rollouts = makeRegistry();
+  const { execute } = setup({ rollouts, outcomeFor: () => execOutcome(1) });
+
+  const result = await execute({
+    goal: 'Upgrade nginx',
+    steps: [{
+      id: 's1',
+      title: 'Upgrade nginx',
+      hosts: ['id-1'],
+      invocation: { capabilityId: 'terminal.execute', args: { command: 'upgrade' } },
+      rollout: { strategy: 'all', onFailure: 'rollback' },
+    }],
+  }, { toolCallId: 'call-reg5' });
+
+  assert.match(result, /halted for rollback/);
+  assert.equal(rollouts.history()[0].status, 'rolling_back');
+  assert.equal(rollouts.list()[0].live, false);
 });

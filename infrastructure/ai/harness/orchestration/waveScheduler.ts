@@ -69,6 +69,17 @@ export interface WaveStepBoundaryEvent {
   durationMs?: number;
 }
 
+/** One machine about to run inside a batch. */
+export interface WaveHostStartEvent {
+  type: 'host-start';
+  planId: string;
+  stepId: string;
+  /** The machine, as the step names it. Absent for a step with no hosts. */
+  host?: string;
+  batch: number;
+  canary: boolean;
+}
+
 /** One machine's outcome inside a batch. */
 export interface WaveHostEvent {
   type: 'host-end';
@@ -94,7 +105,11 @@ export interface WaveGateEvent {
   reason?: string;
 }
 
-export type WaveStepEvent = WaveStepBoundaryEvent | WaveHostEvent | WaveGateEvent;
+export type WaveStepEvent =
+  | WaveStepBoundaryEvent
+  | WaveHostStartEvent
+  | WaveHostEvent
+  | WaveGateEvent;
 
 /** What an `ask` health gate puts in front of the user. */
 export interface RolloutGateRequest {
@@ -122,7 +137,7 @@ export interface WaveSchedulerDeps {
    * one from vault credentials (driver-provided, spec.md §3.1).
    */
   resolveSession?: (host: string, step: PlanStep) => Promise<StepSessionResolution>;
-  /** Optional audit sink for step boundaries, per-host results and gates. */
+  /** Optional sink for step boundaries, per-host starts and results, and gates. */
   onStepEvent?: (event: WaveStepEvent) => void;
   /** Hosts executed at the same time inside one batch (default: the fleet pool cap). */
   maxConcurrency?: number;
@@ -137,6 +152,12 @@ export interface WaveSchedulerDeps {
    * SSH connections behind. The user's own sessions are never touched.
    */
   releaseSessions?: () => Promise<void>;
+  /**
+   * Holds at the next batch boundary while the rollout is paused from outside
+   * (a fleet capability or the rollout card). Hosts already running are never
+   * interrupted — a pause is a gate, not a kill.
+   */
+  waitWhilePaused?: (signal: AbortSignal) => Promise<void>;
 }
 
 export interface WaveHostFailure {
@@ -409,8 +430,18 @@ async function runPlan(
     fanOut: boolean,
   ): Promise<HostTaskResult> => {
     const startedAt = Date.now();
+    // A step with no hosts has no per-machine story to tell.
+    if (batch.hosts.length > 0) {
+      deps.onStepEvent?.({
+        type: 'host-start',
+        planId,
+        stepId: live.id,
+        ...(host !== undefined ? { host } : {}),
+        batch: batch.index,
+        canary: batch.canary,
+      });
+    }
     const report = (status: 'done' | 'failed', reason?: string): HostTaskResult => {
-      // A step with no hosts has no per-machine story to tell.
       if (batch.hosts.length > 0) {
         deps.onStepEvent?.({
           type: 'host-end',
@@ -552,6 +583,8 @@ async function runPlan(
     const touched: string[] = [];
 
     for (const batch of batches) {
+      if (deps.signal.aborted) return { status: 'aborted' };
+      if (deps.waitWhilePaused) await deps.waitWhilePaused(deps.signal);
       if (deps.signal.aborted) return { status: 'aborted' };
       const slots: Array<string | undefined> = batch.hosts.length > 0 ? [...batch.hosts] : [undefined];
       const results = await mapWithConcurrency(slots, concurrency, (host, slot) =>

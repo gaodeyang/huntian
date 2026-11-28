@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { FleetRunStore, type FleetRunRecord, type FleetRunStorage } from './runStore';
-import type { FleetTarget } from './types';
+import { FleetRunStore, type FleetHostInit, type FleetRunRecord, type FleetRunStorage } from './runStore';
 
-const TARGETS: FleetTarget[] = [
-  { hostId: 'web-1', hostname: '10.0.0.10', label: 'web-1', groupPath: 'prod/web' },
-  { hostId: 'api-1', hostname: '10.0.0.11', label: 'api-1', groupPath: 'prod/web' },
+const HOSTS: FleetHostInit[] = [
+  { hostId: 'web-1', hostname: '10.0.0.10', label: 'web-01', groupPath: 'prod/web' },
+  { hostId: 'api-1', hostname: '10.0.0.11', label: 'api-01', groupPath: 'prod/web' },
 ];
 
 function makeStorage(): FleetRunStorage & { snapshot: () => FleetRunRecord[] } {
@@ -21,38 +20,37 @@ function makeStorage(): FleetRunStorage & { snapshot: () => FleetRunRecord[] } {
 test('a run starts with one pending record per machine', () => {
   const store = new FleetRunStore({ storage: makeStorage(), now: () => 1000 });
   const run = store.createRun({
-    command: 'nginx -t',
+    title: 'Upgrade nginx on prod/web',
+    planId: 'plan-1',
     groupPath: 'prod/web',
     chatSessionId: 'chat-1',
-    targets: TARGETS,
+    hosts: HOSTS,
   });
 
   assert.equal(run.status, 'running');
   assert.equal(run.hosts.length, 2);
   assert.equal(run.hosts[0].status, 'pending');
+  assert.equal(run.hosts[0].label, 'web-01');
   assert.equal(run.hosts[0].groupPath, 'prod/web');
   assert.equal(run.chatSessionId, 'chat-1');
   assert.equal(run.groupPath, 'prod/web');
-  assert.equal(run.command, 'nginx -t');
+  assert.equal(run.planId, 'plan-1');
+  assert.equal(run.title, 'Upgrade nginx on prod/web');
 });
 
 test('a machine result is written back to the run', () => {
   const store = new FleetRunStore({ storage: makeStorage(), now: () => 1000 });
-  const run = store.createRun({ command: 'nginx -t', targets: TARGETS });
+  const run = store.createRun({ title: 'nginx -t', hosts: HOSTS });
 
-  store.markRunning(run.runId, 'web-1');
-  store.recordHostResult(run.runId, {
-    hostId: 'web-1',
-    hostname: '10.0.0.10',
-    label: 'web-1',
+  store.markRunning(run.runId, { hostId: 'web-1' });
+  store.recordHost(run.runId, { hostId: 'web-1' }, {
     status: 'succeeded',
     exitCode: 0,
     stdout: 'ok',
-    stderr: '',
     durationMs: 42,
     finishedAt: 1100,
   });
-  store.finishRun(run.runId, 'completed');
+  store.setRunStatus(run.runId, 'completed');
 
   const stored = store.getRun(run.runId);
   assert.equal(stored?.status, 'completed');
@@ -64,17 +62,50 @@ test('a machine result is written back to the run', () => {
   assert.equal(stored?.hosts[1].status, 'pending', 'the other machine is untouched');
 });
 
+test('the same machine in two steps keeps two records', () => {
+  const store = new FleetRunStore({ storage: makeStorage(), now: () => 1000 });
+  const run = store.createRun({
+    title: 'restart then verify',
+    hosts: [
+      { hostId: 'web-1', label: 'web-01', stepId: 's1' },
+      { hostId: 'web-1', label: 'web-01', stepId: 's2' },
+    ],
+  });
+
+  store.recordHost(run.runId, { hostId: 'web-1', stepId: 's2' }, { status: 'succeeded', exitCode: 0 });
+
+  const [first, second] = store.getRun(run.runId)!.hosts;
+  assert.equal(first.status, 'pending');
+  assert.equal(second.status, 'succeeded');
+});
+
+test('a gate verdict is kept with the run', () => {
+  const store = new FleetRunStore({ storage: makeStorage(), now: () => 1000 });
+  const run = store.createRun({ title: 'rollout', hosts: HOSTS });
+  assert.deepEqual(run.gates, []);
+
+  store.appendGate(run.runId, { stepId: 's1', batch: 0, kind: 'exit-code', passed: true, at: 1000 });
+  store.appendGate('no-such-run', { stepId: 's1', batch: 0, kind: 'ask', passed: false, at: 1000 });
+
+  assert.deepEqual(store.getRun(run.runId)?.gates, [
+    { stepId: 's1', batch: 0, kind: 'exit-code', passed: true, at: 1000 },
+  ]);
+});
+
+test('a pause is a status the run comes back from', () => {
+  const store = new FleetRunStore({ storage: makeStorage() });
+  const run = store.createRun({ title: 'rollout', hosts: HOSTS });
+  store.setRunStatus(run.runId, 'paused');
+  assert.equal(store.getRun(run.runId)?.status, 'paused');
+  store.setRunStatus(run.runId, 'running');
+  assert.equal(store.getRun(run.runId)?.status, 'running');
+});
+
 test('a result for an unknown machine or run is ignored', () => {
   const store = new FleetRunStore({ storage: makeStorage() });
-  const run = store.createRun({ command: 'nginx -t', targets: TARGETS });
-  store.recordHostResult(run.runId, {
-    hostId: 'nope', hostname: 'x', label: 'x', status: 'succeeded',
-    exitCode: 0, stdout: '', stderr: '', durationMs: 1,
-  });
-  store.recordHostResult('no-such-run', {
-    hostId: 'web-1', hostname: 'x', label: 'x', status: 'succeeded',
-    exitCode: 0, stdout: '', stderr: '', durationMs: 1,
-  });
+  const run = store.createRun({ title: 'nginx -t', hosts: HOSTS });
+  store.recordHost(run.runId, { hostId: 'nope' }, { status: 'succeeded', exitCode: 0 });
+  store.recordHost('no-such-run', { hostId: 'web-1' }, { status: 'succeeded', exitCode: 0 });
   assert.equal(store.getRun(run.runId)?.hosts.length, 2);
   assert.equal(store.getRun(run.runId)?.hosts.every(host => host.status === 'pending'), true);
 });
@@ -82,9 +113,9 @@ test('a result for an unknown machine or run is ignored', () => {
 test('only the most recent runs are kept', () => {
   const storage = makeStorage();
   const store = new FleetRunStore({ storage, maxRuns: 2 });
-  const first = store.createRun({ command: 'a', targets: TARGETS });
-  const second = store.createRun({ command: 'b', targets: TARGETS });
-  const third = store.createRun({ command: 'c', targets: TARGETS });
+  const first = store.createRun({ title: 'a', hosts: HOSTS });
+  const second = store.createRun({ title: 'b', hosts: HOSTS });
+  const third = store.createRun({ title: 'c', hosts: HOSTS });
 
   const ids = store.listRuns().map(run => run.runId);
   assert.equal(ids.length, 2);
@@ -97,16 +128,20 @@ test('only the most recent runs are kept', () => {
 test('a run survives a restart', () => {
   const storage = makeStorage();
   const first = new FleetRunStore({ storage, now: () => 1000 });
-  const run = first.createRun({ command: 'nginx -t', targets: TARGETS });
-  first.recordHostResult(run.runId, {
-    hostId: 'web-1', hostname: '10.0.0.10', label: 'web-1', status: 'succeeded',
-    exitCode: 0, stdout: 'ok', stderr: '', durationMs: 10, finishedAt: 1050,
+  const run = first.createRun({ title: 'nginx -t', planId: 'plan-1', hosts: HOSTS });
+  first.recordHost(run.runId, { hostId: 'web-1' }, {
+    status: 'succeeded',
+    exitCode: 0,
+    stdout: 'ok',
+    durationMs: 10,
+    finishedAt: 1050,
   });
 
   // A new store over the same storage is what the app sees after a restart.
   const restarted = new FleetRunStore({ storage });
   const restored = restarted.getRun(run.runId);
-  assert.equal(restored?.command, 'nginx -t');
+  assert.equal(restored?.title, 'nginx -t');
+  assert.equal(restored?.planId, 'plan-1');
   assert.equal(restored?.hosts[0].status, 'succeeded');
   assert.equal(restored?.hosts[0].stdout, 'ok');
 });
@@ -120,7 +155,7 @@ test('a corrupt storage payload is ignored rather than crashing', () => {
 
 test('clearing drops every run', () => {
   const store = new FleetRunStore({ storage: makeStorage() });
-  store.createRun({ command: 'a', targets: TARGETS });
+  store.createRun({ title: 'a', hosts: HOSTS });
   store.clear();
   assert.deepEqual(store.listRuns(), []);
 });

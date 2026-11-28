@@ -7,6 +7,7 @@ import type {
   StepSessionResolution,
   WaveGateEvent,
   WaveHostEvent,
+  WaveHostStartEvent,
   WaveSchedulerDeps,
   WaveStepBoundaryEvent,
   WaveStepEvent,
@@ -614,6 +615,57 @@ test('gate and host events carry the batch layout', async () => {
   assert.deepEqual(gates.map(event => `${event.batch}:${event.kind}:${event.passed}`), ['0:exit-code:true']);
   const hosts = stepEvents.filter((event): event is WaveHostEvent => event.type === 'host-end');
   assert.deepEqual(hosts.map(event => `${event.host}:b${event.batch}`), ['h1:b0', 'h2:b0', 'h3:b1', 'h4:b1']);
+  // Every machine is announced before its outcome, so a card can show it running.
+  const starts = stepEvents.filter((event): event is WaveHostStartEvent => event.type === 'host-start');
+  assert.deepEqual(starts.map(event => `${event.host}:b${event.batch}`), ['h1:b0', 'h2:b0', 'h3:b1', 'h4:b1']);
+});
+
+test('a pause from outside holds the rollout at the next batch boundary', async () => {
+  const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0), delayMs: 2 });
+  let boundaries = 0;
+  let release!: () => void;
+  const resumed = new Promise<void>(resolve => { release = resolve; });
+  const { deps } = setup(planOf([fleetStep()]), {
+    runner,
+    resolveSession: hostSessions,
+    // The first boundary is before batch 0; the second is where a pause bites.
+    waitWhilePaused: async () => {
+      boundaries += 1;
+      if (boundaries === 2) await resumed;
+    },
+  });
+
+  const pending = executePlan('plan-1', deps);
+  await new Promise(resolve => { setTimeout(resolve, 30); });
+  assert.equal(boundaries, 2);
+  assert.deepEqual(recording.calls.map(hostOf), ['h1', 'h2'], 'batch 1 waits for the resume');
+
+  release();
+  const result = await pending;
+
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(recording.calls.map(hostOf), ['h1', 'h2', 'h3', 'h4']);
+});
+
+test('an abort that lands while the rollout is parked stops it before the next batch', async () => {
+  const controller = new AbortController();
+  const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0) });
+  let boundaries = 0;
+  const { store, deps } = setup(planOf([fleetStep()]), {
+    runner,
+    resolveSession: hostSessions,
+    signal: controller.signal,
+    waitWhilePaused: async () => {
+      boundaries += 1;
+      if (boundaries === 2) controller.abort('The user stopped the rollout.');
+    },
+  });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'aborted');
+  assert.deepEqual(recording.calls.map(hostOf), ['h1', 'h2'], 'the parked batch never ran');
+  assert.equal(store.getById('plan-1')?.status, 'aborted');
 });
 
 test('the ephemeral sessions are released on every exit path', async () => {
