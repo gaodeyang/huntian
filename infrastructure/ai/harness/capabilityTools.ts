@@ -16,7 +16,7 @@ import {
 } from '../shared/toolExecutors';
 import { reserveSessionSlot } from '../shared/sessionExecutionQueue';
 import { fitTerminalExecuteResultForModel } from './terminalCompression';
-import { getFleetTargetResolver } from './fleet/targetRegistry';
+import { executeFleetCapability } from './fleet/tools';
 import { fitLargeToolResultForModel } from './toolResultFitting';
 import { redactSecretsForModel } from './modelSecretRedaction';
 import { assertModelPrivacySession, type ModelPrivacyBridge } from './modelPrivacy';
@@ -362,6 +362,19 @@ async function executeLocalAgentCapability(ctx: LocalExecutionContext): Promise<
       }
       return raw;
     }
+    // Fleet rollouts are deliberately not deduplicated: their whole purpose is
+    // to be polled, and a cached "same as last time" would hide progress.
+    case 'fleet.targets.resolve':
+    case 'fleet.rollout.status':
+    case 'fleet.rollout.pause':
+    case 'fleet.rollout.resume':
+    case 'fleet.rollout.abort':
+    case 'fleet.rollout.rollback':
+      return executeFleetCapability({
+        capabilityId: spec.capabilityId,
+        args,
+        ...(chatSessionId ? { chatSessionId } : {}),
+      });
     default:
       return { error: `No local executor registered for "${spec.capabilityId}".` };
   }
@@ -732,7 +745,6 @@ export function buildAgentToolContext(input: {
       : () => input.context as ExecutorContext,
     toolOutputStore: input.toolOutputStore,
     toolResultDedup: input.toolResultDedup,
-    resolveFleetTargets: getFleetTargetResolver(),
   };
 }
 

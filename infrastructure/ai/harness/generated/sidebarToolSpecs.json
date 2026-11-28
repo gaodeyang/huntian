@@ -2441,5 +2441,163 @@
       "bypassesApproval": true,
       "bypassesChatCancel": true
     }
+  },
+  {
+    "capabilityId": "fleet.targets.resolve",
+    "toolName": "fleet_targets_resolve",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Resolve a host group path (for example prod/web) into the machines a fleet rollout would run on, with hostId, hostname and label. Read-only: it never connects. Use before proposing a rollout so the user sees how many machines a group holds. To run something on them, put the group on a plan_propose step instead of looping over this list yourself.",
+    "inputShape": {
+      "group": {
+        "type": "string",
+        "optional": false,
+        "description": "Host group path, slash-separated (e.g. \"prod/web\"). Matches the group and every nested subgroup."
+      }
+    },
+    "policy": {
+      "write": false,
+      "sensitiveRead": true,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": true,
+      "bypassesChatCancel": true
+    }
+  },
+  {
+    "capabilityId": "fleet.rollout.status",
+    "toolName": "fleet_rollout_status",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Read a fleet rollout: per-host status and exit codes, the batch layout, and every gate verdict. Defaults to the rollout this chat is running; pass runId or planId for another one.",
+    "inputShape": {
+      "runId": {
+        "type": "string",
+        "optional": true,
+        "description": "Rollout id from a prior fleet tool result. Omit for the rollout this chat is running."
+      },
+      "planId": {
+        "type": "string",
+        "optional": true,
+        "description": "Plan id, when the rollout id is unknown."
+      },
+      "limit": {
+        "type": "number",
+        "optional": true,
+        "description": "With neither runId nor planId: return up to this many rollouts, newest first, instead of resolving one."
+      }
+    },
+    "policy": {
+      "write": false,
+      "sensitiveRead": true,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": true,
+      "bypassesChatCancel": true
+    }
+  },
+  {
+    "capabilityId": "fleet.rollout.pause",
+    "toolName": "fleet_rollout_pause",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Pause a fleet rollout. Hosts already running finish; the rollout holds at the next batch boundary until it is resumed.",
+    "inputShape": {
+      "runId": {
+        "type": "string",
+        "optional": true,
+        "description": "Rollout id. Omit for the rollout this chat is running."
+      }
+    },
+    "policy": {
+      "write": true,
+      "sensitiveRead": false,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": false,
+      "bypassesChatCancel": false
+    }
+  },
+  {
+    "capabilityId": "fleet.rollout.resume",
+    "toolName": "fleet_rollout_resume",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Resume a paused fleet rollout from the batch boundary it is holding at.",
+    "inputShape": {
+      "runId": {
+        "type": "string",
+        "optional": true,
+        "description": "Rollout id. Omit for the rollout this chat is running."
+      }
+    },
+    "policy": {
+      "write": true,
+      "sensitiveRead": false,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": false,
+      "bypassesChatCancel": false
+    }
+  },
+  {
+    "capabilityId": "fleet.rollout.abort",
+    "toolName": "fleet_rollout_abort",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Stop a fleet rollout at its next batch boundary. Hosts already changed stay changed — abort is not a rollback.",
+    "inputShape": {
+      "runId": {
+        "type": "string",
+        "optional": true,
+        "description": "Rollout id. Omit for the rollout this chat is running."
+      },
+      "reason": {
+        "type": "string",
+        "optional": true,
+        "description": "Why the rollout is being stopped; recorded with the run."
+      }
+    },
+    "policy": {
+      "write": true,
+      "sensitiveRead": false,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": false,
+      "bypassesChatCancel": false
+    }
+  },
+  {
+    "capabilityId": "fleet.rollout.rollback",
+    "toolName": "fleet_rollout_rollback",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Halt a fleet rollout and report the hosts it already changed. Nothing is undone automatically: the inverse operations are a new plan the user approves. Propose the inverse operations with plan_propose for exactly the hosts this returned — changedHosts and inconclusiveHosts — so the rollback covers every machine the rollout touched and nothing else.",
+    "inputShape": {
+      "runId": {
+        "type": "string",
+        "optional": true,
+        "description": "Rollout id. Omit for the rollout this chat is running."
+      },
+      "reason": {
+        "type": "string",
+        "optional": true,
+        "description": "Why the rollout is being rolled back; recorded with the run."
+      }
+    },
+    "policy": {
+      "write": true,
+      "sensitiveRead": false,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": false,
+      "bypassesChatCancel": false
+    }
   }
 ]

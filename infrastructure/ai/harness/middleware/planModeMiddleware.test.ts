@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createPlanModeMiddleware } from './planModeMiddleware';
+import { createPlanModeMiddleware, PLAN_MODE_EXEMPT_TOOLS } from './planModeMiddleware';
 import type { ActingContext, ActingOutcome } from './types';
 import { OpsPlanStore, type OpsPlan, type PlanStatus } from '../policy/planStore';
+import sidebarToolSpecs from '../generated/sidebarToolSpecs.json';
 
 function actingContext(overrides: Partial<ActingContext['call']> = {}): ActingContext {
   return {
@@ -111,6 +112,31 @@ test('meta tools stay callable while a plan is live', async () => {
       actingContext({ toolName, capabilityId: toolName, policy: { write: true } }),
     );
     assert.equal(nextCalled, true, `${toolName} must be exempt`);
+  }
+});
+
+test('the fleet controls stay callable while the rollout they drive is live', async () => {
+  for (const toolName of [
+    'fleet_rollout_pause',
+    'fleet_rollout_resume',
+    'fleet_rollout_abort',
+    'fleet_rollout_rollback',
+  ]) {
+    const { nextCalled } = await run(
+      storeWithPlan('executing'),
+      actingContext({ toolName, capabilityId: toolName.replace(/_/g, '.'), policy: { write: true } }),
+    );
+    assert.equal(nextCalled, true, `${toolName} must be exempt: a live rollout is a live plan`);
+  }
+});
+
+test('every fleet write tool the catalog exposes is exempt from the plan gate', () => {
+  const fleetWrites = sidebarToolSpecs.filter(
+    spec => spec.capabilityId.startsWith('fleet.') && spec.policy.write,
+  );
+  assert.equal(fleetWrites.length, 4);
+  for (const spec of fleetWrites) {
+    assert.ok(PLAN_MODE_EXEMPT_TOOLS.has(spec.toolName), `${spec.toolName} would be gated mid-rollout`);
   }
 });
 

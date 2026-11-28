@@ -16,6 +16,7 @@ import {
   MEMORY_UPDATE_TOOL_NAME,
   SKILL_PROPOSE_TOOL_NAME,
 } from '../../memory/memoryTools';
+import sidebarToolSpecs from '../../generated/sidebarToolSpecs.json';
 
 test('inputShapeToJsonSchema maps the closed catalog shape domain', () => {
   const schema = inputShapeToJsonSchema({
@@ -105,6 +106,34 @@ test('system prompt teaches ask_user for missing human decisions', () => {
   });
   assert.ok(prompt.includes('`ask_user`'));
   assert.ok(prompt.includes('Never use `ask_user` to seek approval'));
+});
+
+test('system prompt teaches the fleet rollout path, and only names real tools', () => {
+  const prompt = buildHuntianSystemPrompt({ scopeType: 'global', hosts, permissionMode: 'confirm' });
+  assert.ok(prompt.includes('**Fleet rollouts (many machines at once):**'));
+  // The group carve-out has to beat the "stay inside your open sessions" rule,
+  // or the model asks the user to open every machine instead of proposing a
+  // rollout.
+  assert.ok(prompt.includes('The one exception is a plan step that targets a host group'));
+  assert.ok(prompt.includes('without any session being open'));
+
+  const known = new Set(sidebarToolSpecs.map(spec => spec.toolName));
+  const mentioned = [...prompt.matchAll(/`(fleet_[a-z_]+)`/g)].map(match => match[1]);
+  assert.ok(mentioned.length >= 6, `the prompt should name the fleet tools, saw ${mentioned.length}`);
+  for (const toolName of mentioned) {
+    assert.ok(known.has(toolName), `${toolName} is not a catalog tool the agent can call`);
+  }
+});
+
+test('a delegated turn is never told about the fleet tools it cannot call', () => {
+  const prompt = buildHuntianSystemPrompt({
+    scopeType: 'global',
+    hosts,
+    permissionMode: 'confirm',
+    delegated: true,
+  });
+  assert.ok(!prompt.includes('fleet_rollout_status'));
+  assert.ok(!prompt.includes('plan_propose'));
 });
 
 test('system prompt renders permission-mode rules and empty-session guidance', () => {

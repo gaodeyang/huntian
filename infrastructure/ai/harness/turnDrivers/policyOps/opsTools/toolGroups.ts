@@ -200,6 +200,25 @@ export const BUILTIN_TOOL_GROUPS: readonly ToolGroup[] = Object.freeze([
     capabilityIds: ['harness.web.search', 'harness.url.fetch'],
     enabled: true,
   },
+  {
+    id: 'fleet.read',
+    label: 'Fleet targets and rollout status (read-only)',
+    scope: 'meta',
+    capabilityIds: ['fleet.targets.resolve', 'fleet.rollout.status'],
+    enabled: true,
+  },
+  {
+    id: 'fleet.control',
+    label: 'Fleet rollout control',
+    scope: 'meta',
+    capabilityIds: [
+      'fleet.rollout.pause',
+      'fleet.rollout.resume',
+      'fleet.rollout.abort',
+      'fleet.rollout.rollback',
+    ],
+    enabled: true,
+  },
 ] as const);
 
 /** Ids of the built-in meta groups, in declaration order. */

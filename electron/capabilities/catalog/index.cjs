@@ -6,6 +6,7 @@ const { SFTP_CAPABILITIES } = require("./sftp.cjs");
 const { VAULT_CAPABILITIES } = require("./vault.cjs");
 const { PORT_FORWARD_CAPABILITIES } = require("./portforward.cjs");
 const { HARNESS_CAPABILITIES } = require("./harness.cjs");
+const { FLEET_CAPABILITIES } = require("./fleet.cjs");
 
 const ALL_CAPABILITIES = Object.freeze([
   ...META_CAPABILITIES,
@@ -14,6 +15,7 @@ const ALL_CAPABILITIES = Object.freeze([
   ...VAULT_CAPABILITIES,
   ...PORT_FORWARD_CAPABILITIES,
   ...HARNESS_CAPABILITIES,
+  ...FLEET_CAPABILITIES,
 ]);
 
 module.exports = {
@@ -23,5 +25,6 @@ module.exports = {
   VAULT_CAPABILITIES,
   PORT_FORWARD_CAPABILITIES,
   HARNESS_CAPABILITIES,
+  FLEET_CAPABILITIES,
   ALL_CAPABILITIES,
 };

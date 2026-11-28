@@ -15,12 +15,24 @@ import {
 } from '../policy/planStore';
 import type { ActingContext, ActingOutcome, MiddlewareBase } from './types';
 
-/** Harness-local meta tools that must keep working while a plan is live. */
+/**
+ * Harness-local meta tools that must keep working while a plan is live.
+ *
+ * The fleet controls are here because a live rollout IS a live plan: pausing,
+ * resuming, aborting and halting it are the model's only handle on the run, so
+ * gating them would strand the user mid-rollout. They write to the rollout
+ * registry, never to a machine — the machines only change through the
+ * scheduler replaying approved plan steps.
+ */
 export const PLAN_MODE_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   'ask_user',
   'plan_propose',
   'todo_write',
   'todo_read',
+  'fleet_rollout_pause',
+  'fleet_rollout_resume',
+  'fleet_rollout_abort',
+  'fleet_rollout_rollback',
 ]);
 
 /** Plan statuses during which direct writes are blocked. */

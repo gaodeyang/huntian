@@ -8,6 +8,14 @@ import {
 import { ToolOutputStore } from './toolOutputStore';
 import { buildTerminalWriteFingerprint, ToolResultDedup } from './toolResultDedup';
 import { collectPreservedTerminalWriteFingerprints } from './turnDrivers/messageBuilder';
+import { getFleetRolloutRegistry, setFleetRolloutRegistry } from './fleet/rolloutRegistry';
+import { _resetFleetTargetResolverForTests, setFleetTargetResolver } from './fleet/targetRegistry';
+import type {
+  FleetControlView,
+  FleetRollbackView,
+  FleetRolloutView,
+  FleetTargetsView,
+} from './fleet/tools';
 
 describe('capabilityTools session queue keys', () => {
   it('does not queue read-only harness tools behind terminal session writes', () => {
@@ -639,5 +647,69 @@ describe('capabilityTools terminal polling', () => {
     const result = await poll.execute({ jobId: 'quiet-monitor-job', offset: 0 }) as { output: string };
 
     assert.equal(result.output, 'first new line');
+  });
+});
+
+describe('capabilityTools fleet rollout tools', () => {
+  const FLEET_HOSTS = [
+    { hostId: 'web-1', label: 'web-01', hostname: '10.0.0.10', groupPath: 'prod/web' },
+    { hostId: 'web-2', label: 'web-02', hostname: '10.0.0.11', groupPath: 'prod/web' },
+  ];
+
+  function fleetBundle(chatSessionId: string) {
+    return createAgentToolsFromCatalog(
+      { aiCapability: async () => ({ ok: true }) },
+      { sessions: [] },
+      [],
+      'auto',
+      undefined,
+      chatSessionId,
+    );
+  }
+
+  it('routes the catalog fleet tools to the renderer-local executor', async () => {
+    setFleetRolloutRegistry(undefined);
+    setFleetTargetResolver(group => (group === 'prod/web'
+      ? FLEET_HOSTS.map(({ hostId, hostname, groupPath, label }) => ({ hostId, hostname, groupPath, label }))
+      : []));
+    try {
+      const registry = getFleetRolloutRegistry();
+      const control = registry.begin({
+        planId: 'plan-1',
+        title: 'Upgrade nginx on prod/web',
+        chatSessionId: 'chat-fleet',
+        groupPath: 'prod/web',
+        hosts: FLEET_HOSTS,
+      });
+      const { tools, toolsContext } = fleetBundle('chat-fleet');
+      const call = (toolName: string, args: Record<string, unknown>) => withAgentToolContext(
+        tools[toolName],
+        toolsContext[toolName],
+      ).execute(args);
+
+      const targets = await call('fleet_targets_resolve', { group: 'prod/web' }) as FleetTargetsView;
+      assert.equal(targets.hostCount, 2);
+
+      const status = await call('fleet_rollout_status', {}) as FleetRolloutView;
+      assert.equal(status.runId, control.runId);
+      assert.equal(status.phase, 'running');
+      assert.equal(status.groupPath, 'prod/web');
+
+      const paused = await call('fleet_rollout_pause', {}) as FleetControlView;
+      assert.equal(paused.phase, 'paused');
+      assert.equal(registry.snapshot(control.runId)?.phase, 'paused');
+
+      await call('fleet_rollout_resume', {});
+      registry.recordHostEnd(control.runId, { hostId: 'web-1' }, { status: 'succeeded', exitCode: 0 });
+
+      const rolledBack = await call('fleet_rollout_rollback', {}) as FleetRollbackView;
+      assert.equal(rolledBack.stopped, true);
+      assert.equal(registry.snapshot(control.runId)?.phase, 'aborted');
+      assert.deepEqual(rolledBack.changedHosts, [{ hostId: 'web-1', label: 'web-01' }]);
+      assert.match(rolledBack.nextStep, /plan_propose/);
+    } finally {
+      _resetFleetTargetResolverForTests();
+      setFleetRolloutRegistry(undefined);
+    }
   });
 });

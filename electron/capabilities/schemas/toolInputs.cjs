@@ -413,6 +413,28 @@ const TOOL_INPUT_FIELDS = Object.freeze({
     url: { type: "string", description: "The HTTPS URL to fetch." },
     maxLength: { type: "number", optional: true, description: "Maximum characters to return (default 50000)." },
   },
+  "fleet.targets.resolve": {
+    group: { type: "string", description: "Host group path, slash-separated (e.g. \"prod/web\"). Matches the group and every nested subgroup." },
+  },
+  "fleet.rollout.status": {
+    runId: { type: "string", optional: true, description: "Rollout id from a prior fleet tool result. Omit for the rollout this chat is running." },
+    planId: { type: "string", optional: true, description: "Plan id, when the rollout id is unknown." },
+    limit: { type: "number", optional: true, description: "With neither runId nor planId: return up to this many rollouts, newest first, instead of resolving one." },
+  },
+  "fleet.rollout.pause": {
+    runId: { type: "string", optional: true, description: "Rollout id. Omit for the rollout this chat is running." },
+  },
+  "fleet.rollout.resume": {
+    runId: { type: "string", optional: true, description: "Rollout id. Omit for the rollout this chat is running." },
+  },
+  "fleet.rollout.abort": {
+    runId: { type: "string", optional: true, description: "Rollout id. Omit for the rollout this chat is running." },
+    reason: { type: "string", optional: true, description: "Why the rollout is being stopped; recorded with the run." },
+  },
+  "fleet.rollout.rollback": {
+    runId: { type: "string", optional: true, description: "Rollout id. Omit for the rollout this chat is running." },
+    reason: { type: "string", optional: true, description: "Why the rollout is being rolled back; recorded with the run." },
+  },
 });
 
 /** Long-form model guidance appended to terminal tool descriptions from catalog. */
@@ -459,6 +481,10 @@ const MODEL_DESCRIPTION_HINTS = Object.freeze({
     "Returns full Huntian automation script syntax reference (nct API, triggers, host targeting). Read before authoring scripts.",
   "vault.host.connectScripts.set":
     "Sets per-host onConnect script queue order. Global and matching dynamic-group scripts run first automatically.",
+  "fleet.targets.resolve":
+    "Use before proposing a rollout so the user sees how many machines a group holds. To run something on them, put the group on a plan_propose step instead of looping over this list yourself.",
+  "fleet.rollout.rollback":
+    "Propose the inverse operations with plan_propose for exactly the hosts this returned — changedHosts and inconclusiveHosts — so the rollback covers every machine the rollout touched and nothing else.",
 });
 
 module.exports = {

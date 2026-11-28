@@ -214,6 +214,54 @@ test("only terminal reading is exposed from harness on MCP", () => {
   }
 });
 
+test("fleet rollouts reach both agents locally, and never MCP or the CLI", () => {
+  const { AGENT_KINDS, listAgentToolSpecs } = require("./toolSurfaces.cjs");
+  const fleetIds = ALL_CAPABILITIES
+    .filter((capability) => capability.domain === "fleet")
+    .map((capability) => capability.id);
+  assert.equal(fleetIds.length, 6);
+
+  for (const kind of [AGENT_KINDS.SIDEBAR, AGENT_KINDS.GLOBAL]) {
+    const specs = listAgentToolSpecs(kind);
+    for (const capabilityId of fleetIds) {
+      const spec = specs.find((entry) => entry.capabilityId === capabilityId);
+      assert.ok(spec, `${capabilityId} should reach the ${kind} agent`);
+      assert.equal(spec.localExecution, true, `${capabilityId} executes in the renderer`);
+      assert.equal(spec.rpcMethod, null);
+      assert.equal(spec.toolName, capabilityId.replace(/\./g, "_"));
+    }
+  }
+
+  // A rollout only lives in the app instance that ran it, so there is nothing
+  // for another process to call.
+  assert.ok(!listMcpTools().some((tool) => tool.capabilityId.startsWith("fleet.")));
+  for (const capability of ALL_CAPABILITIES.filter((entry) => entry.domain === "fleet")) {
+    assert.equal(capability.surfaces.cli, undefined);
+    assert.equal(capability.surfaces.public, undefined);
+    assert.equal(capability.surfaces.global, undefined);
+    assert.equal(capability.surfaces.builtin, undefined);
+  }
+});
+
+test("fleet reads bypass approval while the control verbs do not", () => {
+  const byId = new Map(ALL_CAPABILITIES.map((capability) => [capability.id, capability]));
+  for (const capabilityId of ["fleet.targets.resolve", "fleet.rollout.status"]) {
+    assert.equal(byId.get(capabilityId).policy.write, false);
+    assert.equal(byId.get(capabilityId).policy.bypassesApproval, true);
+  }
+  for (const capabilityId of [
+    "fleet.rollout.pause",
+    "fleet.rollout.resume",
+    "fleet.rollout.abort",
+    "fleet.rollout.rollback",
+  ]) {
+    const { policy } = byId.get(capabilityId);
+    assert.equal(policy.write, true);
+    assert.equal(policy.bypassesApproval, false);
+    assert.equal(policy.bypassesObserverBlock, false, "observer mode must block rollout control");
+  }
+});
+
 test("listMcpTools descriptions stay aligned with catalog capability ids", () => {
   const mcpTools = listMcpTools();
   assert.ok(mcpTools.length >= 35);
