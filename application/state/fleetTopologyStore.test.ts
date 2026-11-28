@@ -1,0 +1,227 @@
+import test, { afterEach, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { STORAGE_KEY_FLEET_TOPOLOGY } from '../../infrastructure/config/storageKeys';
+import {
+  _resetFleetTopologyStoreForTests,
+  clearTopologyPositions,
+  getFleetTopologySnapshot,
+  pruneTopologyPositions,
+  setTopologyGroupCollapsed,
+  setTopologyNodePosition,
+  setTopologyNodePositions,
+  setTopologyViewport,
+  subscribeFleetTopology,
+} from './fleetTopologyStore';
+
+const KEY = STORAGE_KEY_FLEET_TOPOLOGY;
+
+let storage: Map<string, string>;
+let hadLocalStorage: boolean;
+let originalLocalStorage: unknown;
+
+beforeEach(() => {
+  hadLocalStorage = 'localStorage' in globalThis;
+  originalLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  storage = new Map<string, string>();
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+    clear: () => { storage.clear(); },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    get length() { return storage.size; },
+  };
+  _resetFleetTopologyStoreForTests();
+});
+
+afterEach(() => {
+  _resetFleetTopologyStoreForTests();
+  if (hadLocalStorage) {
+    (globalThis as { localStorage?: unknown }).localStorage = originalLocalStorage;
+  } else {
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
+const persisted = () => JSON.parse(storage.get(KEY) ?? 'null');
+
+test('an untouched store reports the same empty snapshot every time', () => {
+  const first = getFleetTopologySnapshot();
+  const second = getFleetTopologySnapshot();
+
+  assert.strictEqual(first, second);
+  assert.deepEqual(first, { positions: {}, collapsedGroups: [], viewport: null });
+  assert.equal(storage.has(KEY), false);
+});
+
+test('saving a coordinate changes the snapshot reference and notifies subscribers', () => {
+  const before = getFleetTopologySnapshot();
+  let notifications = 0;
+  const unsubscribe = subscribeFleetTopology(() => { notifications += 1; });
+
+  setTopologyNodePosition('host:web-01', { x: 12, y: 34 });
+
+  const after = getFleetTopologySnapshot();
+  assert.notStrictEqual(after, before);
+  assert.deepEqual(after.positions, { 'host:web-01': { x: 12, y: 34 } });
+  assert.equal(notifications, 1);
+  assert.deepEqual(persisted().positions, { 'host:web-01': { x: 12, y: 34 } });
+
+  unsubscribe();
+});
+
+test('writing the same coordinate again leaves the snapshot reference alone', () => {
+  setTopologyNodePosition('host:web-01', { x: 12, y: 34 });
+  const before = getFleetTopologySnapshot();
+  let notifications = 0;
+  const unsubscribe = subscribeFleetTopology(() => { notifications += 1; });
+
+  setTopologyNodePositions({ 'host:web-01': { x: 12, y: 34 } });
+
+  // A drag that ends where it began must not re-render the canvas.
+  assert.strictEqual(getFleetTopologySnapshot(), before);
+  assert.equal(notifications, 0);
+
+  unsubscribe();
+});
+
+test('an unsubscribed listener stops being notified', () => {
+  let notifications = 0;
+  const unsubscribe = subscribeFleetTopology(() => { notifications += 1; });
+
+  setTopologyNodePosition('host:a', { x: 1, y: 1 });
+  unsubscribe();
+  setTopologyNodePosition('host:b', { x: 2, y: 2 });
+
+  assert.equal(notifications, 1);
+});
+
+test('a non-finite coordinate is dropped instead of persisted', () => {
+  setTopologyNodePositions({
+    'host:good': { x: 1, y: 2 },
+    'host:nan': { x: Number.NaN, y: 2 },
+    'host:infinity': { x: 1, y: Number.POSITIVE_INFINITY },
+  });
+
+  assert.deepEqual(Object.keys(getFleetTopologySnapshot().positions), ['host:good']);
+});
+
+test('pruning forgets nodes the topology no longer has', () => {
+  setTopologyNodePositions({
+    'host:kept': { x: 1, y: 1 },
+    'host:deleted': { x: 2, y: 2 },
+    'group:gone': { x: 3, y: 3 },
+  });
+
+  const changed = pruneTopologyPositions(['host:kept', 'host:new']);
+
+  assert.equal(changed, true);
+  assert.deepEqual(Object.keys(getFleetTopologySnapshot().positions), ['host:kept']);
+  assert.deepEqual(Object.keys(persisted().positions), ['host:kept']);
+});
+
+test('pruning an empty vault clears every saved coordinate', () => {
+  setTopologyNodePosition('host:a', { x: 1, y: 1 });
+
+  assert.equal(pruneTopologyPositions([]), true);
+  assert.deepEqual(getFleetTopologySnapshot().positions, {});
+});
+
+test('pruning reports false and writes nothing when no node is stale', () => {
+  setTopologyNodePosition('host:a', { x: 1, y: 1 });
+  const before = getFleetTopologySnapshot();
+  const written = storage.get(KEY);
+
+  assert.equal(pruneTopologyPositions(['host:a']), false);
+  assert.strictEqual(getFleetTopologySnapshot(), before);
+  assert.equal(storage.get(KEY), written);
+});
+
+test('resetting the layout keeps collapse state and the viewport', () => {
+  setTopologyNodePosition('host:a', { x: 1, y: 1 });
+  setTopologyGroupCollapsed('prod', true);
+  setTopologyViewport({ x: 10, y: 20, zoom: 1.5 });
+  const before = getFleetTopologySnapshot();
+
+  clearTopologyPositions();
+
+  const after = getFleetTopologySnapshot();
+  assert.notStrictEqual(after, before);
+  assert.deepEqual(after.positions, {});
+  assert.deepEqual(after.collapsedGroups, ['prod']);
+  assert.deepEqual(after.viewport, { x: 10, y: 20, zoom: 1.5 });
+});
+
+test('resetting an already automatic layout is a no-op', () => {
+  const before = getFleetTopologySnapshot();
+
+  clearTopologyPositions();
+
+  assert.strictEqual(getFleetTopologySnapshot(), before);
+  assert.equal(storage.has(KEY), false);
+});
+
+test('collapsing and expanding a group round-trips', () => {
+  setTopologyGroupCollapsed('prod', true);
+  setTopologyGroupCollapsed('prod/web', true);
+  assert.deepEqual(getFleetTopologySnapshot().collapsedGroups, ['prod', 'prod/web']);
+
+  // Setting the same state again must not churn the reference.
+  const before = getFleetTopologySnapshot();
+  setTopologyGroupCollapsed('prod', true);
+  assert.strictEqual(getFleetTopologySnapshot(), before);
+
+  setTopologyGroupCollapsed('prod', false);
+  assert.deepEqual(getFleetTopologySnapshot().collapsedGroups, ['prod/web']);
+});
+
+test('a viewport that cannot be rendered is rejected', () => {
+  setTopologyViewport({ x: 0, y: 0, zoom: 0 });
+  assert.equal(getFleetTopologySnapshot().viewport, null);
+
+  setTopologyViewport({ x: 0, y: 0, zoom: Number.NaN });
+  assert.equal(getFleetTopologySnapshot().viewport, null);
+
+  setTopologyViewport({ x: 5, y: 6, zoom: 0.75 });
+  assert.deepEqual(getFleetTopologySnapshot().viewport, { x: 5, y: 6, zoom: 0.75 });
+});
+
+test('coordinates survive a reload from storage', () => {
+  setTopologyNodePositions({ 'host:a': { x: 1, y: 2 }, 'host:b': { x: 3, y: 4 } });
+  setTopologyGroupCollapsed('prod', true);
+  setTopologyViewport({ x: 5, y: 6, zoom: 2 });
+
+  // A fresh renderer: drop the in-memory cache and read the blob back.
+  _resetFleetTopologyStoreForTests();
+
+  assert.deepEqual(getFleetTopologySnapshot(), {
+    positions: { 'host:a': { x: 1, y: 2 }, 'host:b': { x: 3, y: 4 } },
+    collapsedGroups: ['prod'],
+    viewport: { x: 5, y: 6, zoom: 2 },
+  });
+});
+
+test('a corrupted blob is dropped rather than carried into the canvas', () => {
+  storage.set(KEY, 'not json at all');
+  _resetFleetTopologyStoreForTests();
+  assert.deepEqual(getFleetTopologySnapshot().positions, {});
+
+  storage.set(KEY, '[1,2,3]');
+  _resetFleetTopologyStoreForTests();
+  assert.deepEqual(getFleetTopologySnapshot().positions, {});
+
+  // A NaN coordinate would put a node somewhere it cannot be dragged back from.
+  storage.set(KEY, '{"positions":{"host:a":{"x":null,"y":1},"host:b":{"x":2,"y":3}}}');
+  _resetFleetTopologyStoreForTests();
+  assert.deepEqual(getFleetTopologySnapshot().positions, { 'host:b': { x: 2, y: 3 } });
+});
+
+test('the store still works in memory when localStorage is unavailable', () => {
+  delete (globalThis as { localStorage?: unknown }).localStorage;
+  _resetFleetTopologyStoreForTests();
+
+  setTopologyNodePosition('host:a', { x: 7, y: 8 });
+
+  assert.deepEqual(getFleetTopologySnapshot().positions, { 'host:a': { x: 7, y: 8 } });
+});

@@ -1,0 +1,201 @@
+/**
+ * Fleet topology view state: where an operator put each node, which group
+ * containers are collapsed, and where the canvas was last looking.
+ *
+ * None of this is vault data. It never reaches `host.group` and the rollout
+ * authorization path never reads it, so dragging a node across the canvas
+ * changes a picture rather than a cluster. Membership changes go through
+ * `moveHostToGroup`, which is a different door with a confirmation on it.
+ */
+
+import { useSyncExternalStore } from 'react';
+
+import type { TopologyPosition } from '../../domain/fleetTopologyLayout';
+import { STORAGE_KEY_FLEET_TOPOLOGY } from '../../infrastructure/config/storageKeys';
+import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+
+export type TopologyViewport = { x: number; y: number; zoom: number };
+
+export type FleetTopologySnapshot = {
+  /** Manual coordinates keyed by topology node id. Absent means auto-layout. */
+  positions: Readonly<Record<string, TopologyPosition>>;
+  collapsedGroups: readonly string[];
+  viewport: TopologyViewport | null;
+};
+
+const EMPTY_SNAPSHOT: FleetTopologySnapshot = {
+  positions: {},
+  collapsedGroups: [],
+  viewport: null,
+};
+
+let snapshot: FleetTopologySnapshot = EMPTY_SNAPSHOT;
+let loaded = false;
+const listeners = new Set<() => void>();
+
+/** Checked per call, not once at import, so tests can install a fake late. */
+const hasLocalStorage = (): boolean => typeof globalThis.localStorage !== 'undefined';
+
+function sanitizePosition(value: unknown): TopologyPosition | null {
+  if (!value || typeof value !== 'object') return null;
+  const { x, y } = value as { x?: unknown; y?: unknown };
+  if (typeof x !== 'number' || typeof y !== 'number') return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
+function sanitizeViewport(value: unknown): TopologyViewport | null {
+  if (!value || typeof value !== 'object') return null;
+  const { x, y, zoom } = value as { x?: unknown; y?: unknown; zoom?: unknown };
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof zoom !== 'number') return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(zoom)) return null;
+  if (zoom <= 0) return null;
+  return { x, y, zoom };
+}
+
+/**
+ * A stored blob is untrusted input: it may have been written by an older build
+ * or edited by hand. Anything unusable is dropped rather than carried into the
+ * canvas, where a NaN coordinate puts a node somewhere it cannot be dragged back
+ * from. Returns null when nothing survived, so the shared empty snapshot stays
+ * the stable reference `useSyncExternalStore` needs.
+ */
+function sanitizeSnapshot(raw: unknown): FleetTopologySnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const source = raw as {
+    positions?: unknown;
+    collapsedGroups?: unknown;
+    viewport?: unknown;
+  };
+
+  const positions: Record<string, TopologyPosition> = {};
+  if (source.positions && typeof source.positions === 'object') {
+    for (const [nodeId, value] of Object.entries(source.positions)) {
+      const position = sanitizePosition(value);
+      if (position) positions[nodeId] = position;
+    }
+  }
+
+  const collapsedGroups = Array.isArray(source.collapsedGroups)
+    ? source.collapsedGroups.filter(
+      (path): path is string => typeof path === 'string' && path.length > 0,
+    )
+    : [];
+
+  const viewport = sanitizeViewport(source.viewport);
+
+  if (!Object.keys(positions).length && !collapsedGroups.length && !viewport) return null;
+  return { positions, collapsedGroups, viewport };
+}
+
+function load(): FleetTopologySnapshot {
+  if (loaded) return snapshot;
+  loaded = true;
+  if (!hasLocalStorage()) return snapshot;
+  snapshot = sanitizeSnapshot(localStorageAdapter.read(STORAGE_KEY_FLEET_TOPOLOGY)) ?? EMPTY_SNAPSHOT;
+  return snapshot;
+}
+
+function publish(next: FleetTopologySnapshot): void {
+  snapshot = next;
+  if (hasLocalStorage()) {
+    localStorageAdapter.write(STORAGE_KEY_FLEET_TOPOLOGY, next);
+  }
+  for (const listener of listeners) listener();
+}
+
+export function getFleetTopologySnapshot(): FleetTopologySnapshot {
+  return load();
+}
+
+export function subscribeFleetTopology(listener: () => void): () => void {
+  load();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useFleetTopology(): FleetTopologySnapshot {
+  return useSyncExternalStore(
+    subscribeFleetTopology,
+    getFleetTopologySnapshot,
+    getFleetTopologySnapshot,
+  );
+}
+
+export function setTopologyNodePositions(
+  entries: Readonly<Record<string, TopologyPosition | undefined>>,
+): void {
+  const current = load();
+  const positions: Record<string, TopologyPosition> = { ...current.positions };
+  let changed = false;
+  for (const [nodeId, value] of Object.entries(entries)) {
+    const position = sanitizePosition(value);
+    if (!position) continue;
+    const previous = positions[nodeId];
+    if (previous && previous.x === position.x && previous.y === position.y) continue;
+    positions[nodeId] = position;
+    changed = true;
+  }
+  if (changed) publish({ ...current, positions });
+}
+
+export function setTopologyNodePosition(nodeId: string, position: TopologyPosition): void {
+  setTopologyNodePositions({ [nodeId]: position });
+}
+
+/**
+ * Drop coordinates for nodes the topology no longer has. This is what keeps the
+ * stored blob bounded: a host deleted from the vault stops being remembered here
+ * on the next visit to the fleet page, and an emptied vault clears it out.
+ */
+export function pruneTopologyPositions(liveNodeIds: Iterable<string>): boolean {
+  const current = load();
+  const live = liveNodeIds instanceof Set ? liveNodeIds : new Set(liveNodeIds);
+  const stale = Object.keys(current.positions).filter((nodeId) => !live.has(nodeId));
+  if (!stale.length) return false;
+  const positions = { ...current.positions };
+  for (const nodeId of stale) delete positions[nodeId];
+  publish({ ...current, positions });
+  return true;
+}
+
+/** "Reset layout": forget every manual coordinate, keep collapse and viewport. */
+export function clearTopologyPositions(): void {
+  const current = load();
+  if (!Object.keys(current.positions).length) return;
+  publish({ ...current, positions: {} });
+}
+
+export function setTopologyGroupCollapsed(groupPath: string, collapsed: boolean): void {
+  const current = load();
+  if (current.collapsedGroups.includes(groupPath) === collapsed) return;
+  publish({
+    ...current,
+    collapsedGroups: collapsed
+      ? [...current.collapsedGroups, groupPath]
+      : current.collapsedGroups.filter((path) => path !== groupPath),
+  });
+}
+
+export function setTopologyViewport(viewport: TopologyViewport): void {
+  const current = load();
+  const previous = current.viewport;
+  if (
+    previous
+    && previous.x === viewport.x
+    && previous.y === viewport.y
+    && previous.zoom === viewport.zoom
+  ) return;
+  const next = sanitizeViewport(viewport);
+  if (!next) return;
+  publish({ ...current, viewport: next });
+}
+
+/** Drops the cached snapshot; tests install a fresh storage fake per case. */
+export function _resetFleetTopologyStoreForTests(): void {
+  listeners.clear();
+  snapshot = EMPTY_SNAPSHOT;
+  loaded = false;
+}
