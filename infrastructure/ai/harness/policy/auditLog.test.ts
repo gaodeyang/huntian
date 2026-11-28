@@ -229,7 +229,49 @@ test('readAudit returns the durable records', async () => {
   assert.deepEqual(records[0].args, { command: 'uptime' });
 });
 
+test('rollout records keep their fleet fields and redact the text they carry', async () => {
+  const bridge = new FakeAuditBridge();
+  const log = createRendererAuditLog({ bridge });
+  log.record('chat-1', {
+    kind: 'rollout',
+    rolloutId: 'run_1',
+    planId: 'plan-1',
+    stepId: 's1',
+    groupPath: 'prod/web',
+    batch: 2,
+    status: 'host-end',
+    isError: true,
+    durationMs: 40,
+    target: { hostId: 'web-1', hostname: '10.0.0.10' },
+    message: 'web-01 ended failed: curl -H "Authorization: Bearer abcdefghijklmnop" /health exited 22',
+  });
+  await log.flush('chat-1');
+
+  const [record] = bridge.files.get('chat-1')!;
+  assert.equal(record.kind, 'rollout');
+  assert.equal(record.rolloutId, 'run_1');
+  assert.equal(record.groupPath, 'prod/web');
+  assert.equal(record.batch, 2);
+  assert.equal(record.status, 'host-end');
+  assert.equal(record.isError, true);
+  assert.equal(record.durationMs, 40);
+  assert.deepEqual(record.target, { hostId: 'web-1', hostname: '10.0.0.10' });
+  // A health probe can carry a credential; it is redacted like any other text.
+  assert.ok(!record.message!.includes('abcdefghijklmnop'), 'the bearer token leaked into the audit');
+  assert.match(record.message!, /\[REDACTED\]/);
+});
+
 // --- replay (plan §4.8: rebuild a transcript from the audit) ---------------------------
+
+test('replaying an audit skips rollout records — they are not model messages', () => {
+  const records: AuditRecord[] = [
+    { id: '1', chatSessionId: 'chat-1', seq: 0, at: 1, kind: 'tool-call', toolCallId: 'c1', toolName: 'terminal_execute', args: { command: 'uptime' } },
+    { id: '2', chatSessionId: 'chat-1', seq: 1, at: 2, kind: 'rollout', rolloutId: 'run_1', status: 'host-start', batch: 0 },
+    { id: '3', chatSessionId: 'chat-1', seq: 2, at: 3, kind: 'tool-result', toolCallId: 'c1', resultPreview: 'up 3 days' },
+    { id: '4', chatSessionId: 'chat-1', seq: 3, at: 4, kind: 'rollout', rolloutId: 'run_1', status: 'completed' },
+  ];
+  assert.equal(rebuildMessagesFromAudit(records).length, 2);
+});
 
 test('rebuildMessagesFromAudit pairs calls with results and flags missing ones', () => {
   const records: AuditRecord[] = [

@@ -11,18 +11,41 @@
  * rollout that was interrupted by a restart is still readable afterwards. Only
  * the control state — the abort controller and the pause flag — lives in
  * memory, because it only means something while the rollout is running.
+ *
+ * The registry is also the rollout's single audit writer (spec.md §3.1): it is
+ * the one place that sees every transition, whoever caused it — the scheduler
+ * walking a batch, a fleet capability called by the model, or the rollout card
+ * clicked by the user. A control raised from outside a turn would otherwise
+ * leave no durable trace at all.
  */
 
+import {
+  getGlobalAuditLog,
+  initGlobalAuditLog,
+  type AuditInput,
+  type AuditSink,
+  type RolloutAuditStatus,
+} from '../policy/auditLog';
 import {
   FleetRunStore,
   type FleetGateRecord,
   type FleetHostKey,
   type FleetHostPatch,
+  type FleetHostRecord,
   type FleetRunRecord,
   type FleetRunStatus,
 } from './runStore';
 
 export type RolloutPhase = FleetRunStatus;
+
+/** The phases a rollout is closed out on; the others are states it passes through. */
+export type RolloutEndPhase = Extract<RolloutPhase, 'completed' | 'failed' | 'aborted' | 'rolling_back'>;
+
+/** Where in the rollout a host task sits — recorded with its audit trail. */
+export interface RolloutHostMeta {
+  batch?: number;
+  canary?: boolean;
+}
 
 export type RolloutGateRecord = FleetGateRecord;
 
@@ -85,20 +108,38 @@ interface LiveRollout {
   waiters: Array<() => void>;
 }
 
+/** The machine an audit record is about, named the way the run record names it. */
+function hostTarget(
+  host: FleetHostRecord | undefined,
+  key: FleetHostKey,
+): { target?: { hostId: string; hostname?: string } } {
+  const hostId = host?.hostId ?? key.hostId;
+  const hostname = host?.hostname;
+  return { target: hostname ? { hostId, hostname } : { hostId } };
+}
+
+function batchField(meta?: RolloutHostMeta): { batch?: number } {
+  return meta?.batch === undefined ? {} : { batch: meta.batch };
+}
+
 export interface FleetRolloutRegistryOptions {
   runs?: FleetRunStore;
   now?: () => number;
+  /** Injectable for tests; defaults to the app-wide audit log, if the preload exposes one. */
+  audit?: AuditSink;
 }
 
 export class FleetRolloutRegistry {
   private readonly runs: FleetRunStore;
   private readonly now: () => number;
+  private readonly auditSink: AuditSink | undefined;
   private readonly live = new Map<string, LiveRollout>();
   private readonly listeners = new Set<() => void>();
 
   constructor(options: FleetRolloutRegistryOptions = {}) {
     this.runs = options.runs ?? new FleetRunStore();
     this.now = options.now ?? (() => Date.now());
+    this.auditSink = options.audit;
   }
 
   /** Starts tracking a rollout; the scheduler is handed the control back. */
@@ -126,6 +167,10 @@ export class FleetRolloutRegistry {
     };
     this.live.set(run.runId, entry);
     this.notify();
+    const where = run.groupPath ? ` in ${run.groupPath}` : '';
+    this.audit(run.runId, 'started', {
+      message: `Fleet rollout started on ${run.hosts.length} host(s)${where}.`,
+    });
 
     return {
       runId: run.runId,
@@ -170,6 +215,9 @@ export class FleetRolloutRegistry {
     entry.value.paused = true;
     this.runs.setRunStatus(runId, 'paused');
     this.notify();
+    this.audit(runId, 'paused', {
+      message: 'The rollout holds at its next batch boundary; hosts already running finish.',
+    });
     return { ok: true, snapshot: this.snapshot(runId) };
   }
 
@@ -181,6 +229,9 @@ export class FleetRolloutRegistry {
     this.runs.setRunStatus(runId, 'running');
     const waiters = entry.value.waiters.splice(0);
     this.notify();
+    this.audit(runId, 'resumed', {
+      message: 'The rollout continues from the batch boundary it was holding at.',
+    });
     for (const wake of waiters) wake();
     return { ok: true, snapshot: this.snapshot(runId) };
   }
@@ -189,29 +240,60 @@ export class FleetRolloutRegistry {
   abort(runId: string, reason?: string): RolloutActionResult {
     const entry = this.requireLive(runId);
     if (entry.ok === false) return entry;
-    entry.value.controller.abort(reason ?? 'The rollout was aborted.');
+    const why = reason ?? 'The rollout was aborted.';
+    entry.value.controller.abort(why);
     // A paused rollout has waiters nobody will resume — the abort wakes them.
     entry.value.paused = false;
     const waiters = entry.value.waiters.splice(0);
     this.runs.setRunStatus(runId, 'aborted');
     this.notify();
+    this.audit(runId, 'aborted', {
+      message: `The rollout stops at its next batch boundary; hosts already changed stay changed. ${why}`,
+    });
     for (const wake of waiters) wake();
     return { ok: true, snapshot: this.snapshot(runId) };
   }
 
-  recordHostStart(runId: string, key: FleetHostKey): void {
+  recordHostStart(runId: string, key: FleetHostKey, meta?: RolloutHostMeta): void {
     this.runs.markRunning(runId, key);
     this.notify();
+    const host = this.runs.getHost(runId, key);
+    this.audit(runId, 'host-start', {
+      ...hostTarget(host, key),
+      ...batchField(meta),
+      ...(host?.stepId ? { stepId: host.stepId } : {}),
+      message: `${host?.label ?? key.hostId} started${meta?.canary ? ' as the canary' : ''}.`,
+    });
   }
 
-  recordHostEnd(runId: string, key: FleetHostKey, patch: FleetHostPatch): void {
+  recordHostEnd(runId: string, key: FleetHostKey, patch: FleetHostPatch, meta?: RolloutHostMeta): void {
     this.runs.recordHost(runId, key, patch);
     this.notify();
+    const host = this.runs.getHost(runId, key);
+    const succeeded = patch.status === 'succeeded';
+    const detail = patch.reason
+      ?? (patch.exitCode === undefined || patch.exitCode === null ? '' : `exit code ${patch.exitCode}`);
+    this.audit(runId, 'host-end', {
+      ...hostTarget(host, key),
+      ...batchField(meta),
+      ...(host?.stepId ? { stepId: host.stepId } : {}),
+      isError: !succeeded,
+      ...(patch.durationMs !== undefined ? { durationMs: patch.durationMs } : {}),
+      message: `${host?.label ?? key.hostId} ${succeeded ? 'succeeded' : `ended ${patch.status}`}`
+        + `${detail ? `: ${detail}` : ''}.`,
+    });
   }
 
   recordGate(runId: string, gate: Omit<RolloutGateRecord, 'at'>): void {
     this.runs.appendGate(runId, { ...gate, at: this.now() });
     this.notify();
+    this.audit(runId, gate.passed ? 'gate-passed' : 'gate-failed', {
+      stepId: gate.stepId,
+      batch: gate.batch,
+      isError: !gate.passed,
+      message: `The ${gate.kind} gate for batch ${gate.batch} ${gate.passed ? 'passed' : 'failed'}`
+        + `${gate.reason ? `: ${gate.reason}` : '.'}`,
+    });
   }
 
   /**
@@ -219,7 +301,7 @@ export class FleetRolloutRegistry {
    * a phase the scheduler ends on: the rollout halted and now waits for the
    * inverse plan the model proposes and the user approves (spec.md §3).
    */
-  end(runId: string, phase: RolloutPhase): void {
+  end(runId: string, phase: RolloutEndPhase): void {
     const entry = this.live.get(runId);
     this.runs.setRunStatus(runId, phase);
     if (entry) {
@@ -231,6 +313,13 @@ export class FleetRolloutRegistry {
       for (const wake of waiters) wake();
     }
     this.notify();
+    const hosts = this.runs.getRun(runId)?.hosts ?? [];
+    const succeeded = hosts.filter(host => host.status === 'succeeded').length;
+    const failed = hosts.filter(host => host.status === 'failed').length;
+    this.audit(runId, phase, {
+      message: `Rollout ${phase}: ${succeeded} of ${hosts.length} host(s) succeeded`
+        + `${failed ? `, ${failed} failed` : ''}.`,
+    });
   }
 
   /** Persisted history, newest first — what the fleet panel lists. */
@@ -242,6 +331,29 @@ export class FleetRolloutRegistry {
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
+  }
+
+  /**
+   * Appends one rollout transition to the durable audit trail. Records are
+   * keyed by the chat session that owns the run — a rollout begun without one
+   * has no audit file to land in, and so is not recorded.
+   */
+  private audit(
+    runId: string,
+    status: RolloutAuditStatus,
+    extra?: Omit<AuditInput, 'kind' | 'status' | 'rolloutId'>,
+  ): void {
+    const run = this.runs.getRun(runId);
+    if (!run?.chatSessionId) return;
+    const sink = this.auditSink ?? getGlobalAuditLog() ?? initGlobalAuditLog();
+    sink?.record(run.chatSessionId, {
+      kind: 'rollout',
+      rolloutId: runId,
+      status,
+      ...(run.planId ? { planId: run.planId } : {}),
+      ...(run.groupPath ? { groupPath: run.groupPath } : {}),
+      ...extra,
+    });
   }
 
   private requireLive(runId: string): { ok: true; value: LiveRollout } | { ok: false; reason: string } {

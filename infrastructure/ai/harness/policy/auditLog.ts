@@ -38,12 +38,33 @@ export type AuditKind =
   | 'plan'
   | 'step-start'
   | 'step-end'
+  | 'rollout'
   | 'tool-call'
   | 'tool-result'
   | 'permission-decision'
   | 'approval'
   | 'error'
   | 'export';
+
+/**
+ * The transitions a `kind: 'rollout'` record names, written by the rollout
+ * registry — the single writer, so a transition triggered by the fleet
+ * capabilities, the rollout card or the scheduler is recorded exactly once.
+ * `host-end` carries `isError` for a machine that did not succeed, and the
+ * closing record carries the phase the rollout ended on.
+ */
+export type RolloutAuditStatus =
+  | 'started'
+  | 'host-start'
+  | 'host-end'
+  | 'gate-passed'
+  | 'gate-failed'
+  | 'paused'
+  | 'resumed'
+  | 'aborted'
+  | 'completed'
+  | 'failed'
+  | 'rolling_back';
 
 /** The persisted ndjson line (main-side type: HuntianAgentAuditRecord). */
 export type AuditRecord = {
@@ -56,6 +77,12 @@ export type AuditRecord = {
   turnId?: string;
   planId?: string;
   stepId?: string;
+  /** The fleet rollout a `kind: 'rollout'` record belongs to. */
+  rolloutId?: string;
+  /** Host group the rollout was aimed at, when it was aimed at one. */
+  groupPath?: string;
+  /** Batch index inside the step's rollout; the canary batch, if any, is 0. */
+  batch?: number;
   /** Set when the record was produced by a subagent (spec.md §7). */
   subagentId?: string;
   capabilityId?: string;
@@ -75,7 +102,10 @@ export type AuditRecord = {
     reason: string;
     approval?: 'approved' | 'denied';
   };
-  /** Plan status, step terminal status, or an approval decision word. */
+  /**
+   * Plan status, step terminal status, rollout transition (`RolloutAuditStatus`),
+   * or an approval decision word.
+   */
   status?: string;
   durationMs?: number;
   isError?: boolean;
@@ -166,7 +196,8 @@ function maxSeqOnDisk(records: Array<Record<string, unknown>>): number {
 function redactInput(chatSessionId: string, input: AuditInput): Partial<AuditRecord> {
   const out: Partial<AuditRecord> = { kind: input.kind };
   const passthrough = [
-    'turnId', 'planId', 'stepId', 'capabilityId', 'toolName', 'toolCallId',
+    'turnId', 'planId', 'stepId', 'rolloutId', 'groupPath', 'batch',
+    'capabilityId', 'toolName', 'toolCallId',
     'status', 'durationMs', 'isError',
   ] as const;
   for (const key of passthrough) {

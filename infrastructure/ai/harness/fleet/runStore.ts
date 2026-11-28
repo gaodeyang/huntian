@@ -200,6 +200,11 @@ export class FleetRunStore {
     return this.runs.find(run => run.runId === runId);
   }
 
+  /** One machine's record; a plan may run the same host in two steps. */
+  getHost(runId: string, key: FleetHostKey): FleetHostRecord | undefined {
+    return this.findHost(runId, key);
+  }
+
   /** Newest first. */
   listRuns(): FleetRunRecord[] {
     return [...this.runs];

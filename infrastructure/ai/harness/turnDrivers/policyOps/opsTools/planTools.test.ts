@@ -21,6 +21,7 @@ import { FleetRunStore, type FleetRunRecord } from '../../../fleet/runStore';
 import type { FleetTarget } from '../../../fleet/types';
 import { INTERRUPTED_REASON } from '../../../orchestration/planReconcile';
 import { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
+import type { AuditInput, AuditSink } from '../../../policy/auditLog';
 import type {
   InteractionAnswer,
   InteractionRequest,
@@ -126,7 +127,7 @@ interface SetupOptions {
 }
 
 /** The registry the app hands the plan tool, over storage that never persists. */
-function makeRegistry(): FleetRolloutRegistry {
+function makeRegistry(audit?: AuditSink): FleetRolloutRegistry {
   let runs: FleetRunRecord[] = [];
   return new FleetRolloutRegistry({
     runs: new FleetRunStore({
@@ -134,7 +135,18 @@ function makeRegistry(): FleetRolloutRegistry {
       now: () => 1000,
     }),
     now: () => 1000,
+    ...(audit ? { audit } : {}),
   });
+}
+
+/** Every rollout audit record the registry wrote, with the session it was keyed under. */
+interface AuditEntry {
+  chatSessionId: string;
+  input: AuditInput;
+}
+
+function recordingSink(entries: AuditEntry[]): AuditSink {
+  return { record: (chatSessionId, input) => { entries.push({ chatSessionId, input }); } };
 }
 
 function setup(options: SetupOptions = {}) {
@@ -775,6 +787,58 @@ test('an approved rollout is registered in the fleet registry and closed out', a
       snapshot.gates.map(gate => ({ batch: gate.batch, kind: gate.kind, passed: gate.passed })),
       [{ batch: 0, kind: 'exit-code', passed: true }],
     );
+  });
+});
+
+test('a plan-driven rollout writes its audit trail as it walks the batches', async () => {
+  await withGroup(WEB_TIER, async () => {
+    const entries: AuditEntry[] = [];
+    const rollouts = makeRegistry(recordingSink(entries));
+    const { execute } = setup({
+      rollouts,
+      resolveSession: async host => ({ sessionId: host }),
+    });
+
+    const result = await execute({
+      goal: 'Upgrade nginx on prod/web',
+      steps: [{
+        id: 's1',
+        title: 'Upgrade nginx',
+        group: 'prod/web',
+        invocation: { capabilityId: 'terminal.execute', args: { command: 'upgrade' } },
+        rollout: {
+          strategy: 'batch',
+          batchSize: 2,
+          canaryHosts: ['id-1'],
+          healthCheck: { kind: 'exit-code' },
+          onFailure: 'pause',
+        },
+      }],
+    }, { toolCallId: 'call-audit1' });
+
+    assert.match(result, /completed/);
+    assert.ok(
+      entries.every(entry => entry.chatSessionId === 'chat-1'),
+      'the rollout is audited under the chat that owns it',
+    );
+    const records = entries.map(entry => entry.input);
+    assert.ok(records.every(record => record.kind === 'rollout'));
+    assert.ok(records.every(record => record.groupPath === 'prod/web'));
+    assert.equal(records[0].status, 'started');
+    assert.equal(records[records.length - 1].status, 'completed');
+    assert.match(records[records.length - 1].message!, /3 of 3 host\(s\) succeeded/);
+
+    const started = records.filter(record => record.status === 'host-start');
+    assert.deepEqual(started.map(record => record.target?.hostId).sort(), ['id-1', 'id-2', 'id-3']);
+    assert.deepEqual(started.map(record => record.batch).sort(), [0, 1, 1]);
+    assert.match(started[0].message!, /as the canary/);
+    assert.deepEqual(
+      records.filter(record => record.status === 'gate-passed').map(record => record.batch),
+      [0],
+      'the gate between the canary and the rest is the only one this rollout walked',
+    );
+    assert.equal(records.filter(record => record.status === 'host-end').length, 3);
+    assert.ok(records.every(record => record.rolloutId === rollouts.history()[0].runId));
   });
 });
 

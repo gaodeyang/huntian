@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { FleetRunStore, type FleetRunRecord } from './runStore';
 import { FleetRolloutRegistry, type RolloutHostInit } from './rolloutRegistry';
+import type { AuditInput } from '../policy/auditLog';
 
 const HOSTS: RolloutHostInit[] = [
   { hostId: 'web-1', label: 'web-01', hostname: '10.0.0.10', groupPath: 'prod/web', stepId: 's1' },
@@ -208,4 +209,128 @@ test('subscribers hear every change until they unsubscribe', () => {
   registry.resume(control.runId);
 
   assert.equal(calls, 2);
+});
+
+// --- the audit trail (spec.md §3.1) ------------------------------------------
+//
+// The registry is the single writer, so a transition is recorded exactly once
+// whether the scheduler, a fleet capability or the rollout card caused it.
+
+interface AuditEntry {
+  chatSessionId: string;
+  input: AuditInput;
+}
+
+function makeAuditedRegistry(): { registry: FleetRolloutRegistry; entries: AuditEntry[] } {
+  let runs: FleetRunRecord[] = [];
+  const entries: AuditEntry[] = [];
+  const registry = new FleetRolloutRegistry({
+    runs: new FleetRunStore({
+      storage: { read: () => runs, write: next => { runs = next; } },
+      now: () => 1000,
+    }),
+    now: () => 1000,
+    audit: { record: (chatSessionId, input) => { entries.push({ chatSessionId, input }); } },
+  });
+  return { registry, entries };
+}
+
+test('a rollout writes its whole life to the audit trail of the chat that owns it', () => {
+  const { registry, entries } = makeAuditedRegistry();
+  const control = registry.begin({
+    planId: 'plan-1',
+    title: 'Upgrade nginx on prod/web',
+    chatSessionId: 'chat-1',
+    groupPath: 'prod/web',
+    hosts: HOSTS,
+  });
+  registry.recordHostStart(control.runId, { hostId: 'web-1', stepId: 's1' }, { batch: 0, canary: true });
+  registry.recordHostEnd(
+    control.runId,
+    { hostId: 'web-1', stepId: 's1' },
+    { status: 'succeeded', exitCode: 0, durationMs: 12 },
+    { batch: 0, canary: true },
+  );
+  registry.recordGate(control.runId, { stepId: 's1', batch: 0, kind: 'command', passed: true });
+  registry.pause(control.runId);
+  registry.resume(control.runId);
+  registry.recordHostStart(control.runId, { hostId: 'api-1', stepId: 's1' }, { batch: 1 });
+  registry.recordHostEnd(
+    control.runId,
+    { hostId: 'api-1', stepId: 's1' },
+    { status: 'failed', reason: 'nginx -t failed' },
+    { batch: 1 },
+  );
+  registry.recordGate(control.runId, {
+    stepId: 's1', batch: 1, kind: 'exit-code', passed: false, reason: 'api-01 exited 1',
+  });
+  registry.end(control.runId, 'failed');
+
+  const records = entries.map(entry => entry.input);
+  assert.deepEqual(records.map(record => record.status), [
+    'started', 'host-start', 'host-end', 'gate-passed', 'paused', 'resumed',
+    'host-start', 'host-end', 'gate-failed', 'failed',
+  ]);
+  assert.ok(
+    entries.every(entry => entry.chatSessionId === 'chat-1'),
+    'the chat session that owns the run is the audit key',
+  );
+  for (const record of records) {
+    assert.equal(record.kind, 'rollout');
+    assert.equal(record.rolloutId, control.runId);
+    assert.equal(record.planId, 'plan-1');
+    assert.equal(record.groupPath, 'prod/web');
+  }
+
+  assert.match(records[0].message!, /2 host\(s\) in prod\/web/);
+  assert.deepEqual(records[1].target, { hostId: 'web-1', hostname: '10.0.0.10' });
+  assert.equal(records[1].batch, 0);
+  assert.equal(records[1].stepId, 's1');
+  assert.match(records[1].message!, /web-01 started as the canary/);
+  assert.equal(records[2].isError, false);
+  assert.equal(records[2].durationMs, 12);
+  assert.equal(records[7].isError, true);
+  assert.equal(records[7].batch, 1);
+  assert.match(records[7].message!, /api-01 ended failed: nginx -t failed/);
+  assert.match(records[8].message!, /exit-code gate for batch 1 failed: api-01 exited 1/);
+  assert.match(records[9].message!, /1 of 2 host\(s\) succeeded, 1 failed/);
+});
+
+test('an abort raised from outside the turn is audited with its reason', () => {
+  const { registry, entries } = makeAuditedRegistry();
+  const control = registry.begin({
+    planId: 'plan-1', title: 'rollout', chatSessionId: 'chat-1', hosts: HOSTS,
+  });
+
+  registry.abort(control.runId, 'The user asked to stop.');
+
+  const aborted = entries[1].input;
+  assert.equal(aborted.status, 'aborted');
+  assert.match(aborted.message!, /The user asked to stop\./);
+  assert.match(aborted.message!, /hosts already changed stay changed/);
+});
+
+test('a control that changes nothing writes nothing', () => {
+  const { registry, entries } = makeAuditedRegistry();
+  const control = registry.begin({
+    planId: 'plan-1', title: 'rollout', chatSessionId: 'chat-1', hosts: HOSTS,
+  });
+
+  registry.pause(control.runId);
+  registry.pause(control.runId);
+  registry.resume(control.runId);
+  registry.resume(control.runId);
+
+  assert.deepEqual(entries.map(entry => entry.input.status), ['started', 'paused', 'resumed']);
+});
+
+test('a rollout with no chat session has no audit file to land in', () => {
+  const { registry, entries } = makeAuditedRegistry();
+  const control = registry.begin({ planId: 'plan-1', title: 'rollout', hosts: HOSTS });
+
+  registry.recordHostStart(control.runId, { hostId: 'web-1' }, { batch: 0 });
+  registry.pause(control.runId);
+  registry.end(control.runId, 'completed');
+
+  assert.deepEqual(entries, []);
 });

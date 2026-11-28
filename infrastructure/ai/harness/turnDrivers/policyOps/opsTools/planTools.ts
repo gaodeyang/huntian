@@ -45,7 +45,7 @@ import {
   type FleetRolloutRegistry,
   type RolloutControl,
   type RolloutHostInit,
-  type RolloutPhase,
+  type RolloutEndPhase,
 } from '../../../fleet/rolloutRegistry';
 import {
   MAX_ROLLOUT_BATCH_SIZE,
@@ -340,11 +340,21 @@ function beginRollout(
   return { runId: control.runId, control };
 }
 
-/** Mirrors the scheduler's per-host and gate events into the run record. */
+/**
+ * Mirrors the scheduler's per-host and gate events into the run record, which
+ * is also where they reach the audit trail — the registry writes those records,
+ * so a transition looks the same however it was caused.
+ */
 function feedRollout(registry: FleetRolloutRegistry, runId: string, event: WaveStepEvent): void {
   switch (event.type) {
     case 'host-start':
-      if (event.host) registry.recordHostStart(runId, { hostId: event.host, stepId: event.stepId });
+      if (event.host) {
+        registry.recordHostStart(
+          runId,
+          { hostId: event.host, stepId: event.stepId },
+          { batch: event.batch, canary: event.canary },
+        );
+      }
       break;
     case 'host-end':
       if (event.host) {
@@ -352,7 +362,7 @@ function feedRollout(registry: FleetRolloutRegistry, runId: string, event: WaveS
           status: event.status === 'done' ? 'succeeded' : 'failed',
           ...(event.reason ? { reason: event.reason } : {}),
           ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
-        });
+        }, { batch: event.batch, canary: event.canary });
       }
       break;
     case 'gate':
@@ -370,7 +380,7 @@ function feedRollout(registry: FleetRolloutRegistry, runId: string, event: WaveS
   }
 }
 
-function phaseFor(result: WaveSchedulerResult): RolloutPhase {
+function phaseFor(result: WaveSchedulerResult): RolloutEndPhase {
   switch (result.status) {
     case 'completed':
       // It finished, but some machines did not — the history must say so.
@@ -511,8 +521,8 @@ async function approveAndExecute(
             ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
           });
           break;
-        // Per-host and gate records arrive with the fleet audit kinds (F4);
-        // until then they live in the rollout's run record.
+        // Per-host and gate transitions are audited by the rollout registry,
+        // which sees them however they were caused — see feedRollout.
         default:
           break;
       }
