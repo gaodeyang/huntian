@@ -133,6 +133,10 @@ function VaultConnectionLogsSection({
  * Fleet section: subscribes to fleetRunsStore itself, so rollout transitions
  * never travel through the App vault domain bag. The panel reports its own
  * outcomes through `onNotify`; the toast stays here, in the host.
+ *
+ * It also hands the panel the same `moveHostToGroup` / `moveHostsToGroup` the
+ * host tree drags into, so re-homing a machine from the topology writes through
+ * one door and keeps the managed-source handling that lives behind it.
  */
 function FleetSection({
   FleetPanel,
@@ -140,12 +144,16 @@ function FleetSection({
   customGroups,
   groupConfigs,
   proxyProfiles,
+  moveHostToGroup,
+  moveHostsToGroup,
 }: {
   FleetPanel: React.ComponentType<any>;
   hosts: any[];
   customGroups: string[];
   groupConfigs: any[];
   proxyProfiles: any[];
+  moveHostToGroup?: (hostId: string, groupPath: string | null) => void;
+  moveHostsToGroup?: (hostIds: ReadonlySet<string>, groupPath: string | null) => void;
 }) {
   return (
     <FleetPanel
@@ -154,6 +162,8 @@ function FleetSection({
       groupConfigs={groupConfigs}
       proxyProfiles={proxyProfiles}
       isActive
+      {...(moveHostToGroup ? { moveHostToGroup } : {})}
+      {...(moveHostsToGroup ? { moveHostsToGroup } : {})}
       onNotify={(message: string, tone?: 'info' | 'error') => {
         if (tone === 'error') toast.error(message);
         else toast.success(message);
@@ -1541,6 +1551,8 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                     customGroups={customGroups}
                     groupConfigs={groupConfigs}
                     proxyProfiles={proxyProfiles}
+                    moveHostToGroup={moveHostToGroup}
+                    moveHostsToGroup={moveHostsToGroup}
                   />
                 </Suspense>
               </LazyLoadBoundary>

@@ -1198,7 +1198,7 @@ export const zhTWVaultMessages: Messages = {
   'vault.fleet.gatePassed': '通過',
   'vault.fleet.gateFailed': '未通過',
   'vault.fleet.topology.title': '拓撲',
-  'vault.fleet.topology.hint': '由你的主機推導：分組是容器，箭號是跳板鏈和代理出口。拖動節點只是整理這張圖，不會移動機器本身。',
+  'vault.fleet.topology.hint': '由你的主機推導：分組是容器，箭號是跳板鏈和代理出口。拖動節點只是整理這張圖，不會移動機器本身。把主機放進分組會改變它的歸屬，操作前會先向你確認。',
   'vault.fleet.topology.empty': '沒有可繪製的主機。先在主機區新增機器，它們的分組、跳板鏈和代理會出現在這裡。',
   'vault.fleet.topology.loading': '正在佈局拓撲…',
   'vault.fleet.topology.failed': '拓撲佈局失敗。',
@@ -1211,5 +1211,10 @@ export const zhTWVaultMessages: Messages = {
   'vault.fleet.topology.legend.jumps-through': '跳板鏈',
   'vault.fleet.topology.legend.via-proxy': '代理出口',
   'vault.fleet.topology.legend.same-subnet': '同 /24 網段',
+  'vault.fleet.topology.moveTitle': '改變分組歸屬',
+  'vault.fleet.topology.moveOne': '{label} 將歸屬於 {group}。這會改寫 Vault 中的這台主機。',
+  'vault.fleet.topology.moveMany': '{count} 台主機將歸屬於 {group}。這會改寫 Vault 中的這些主機。',
+  'vault.fleet.topology.moveConfirm': '移動',
+  'vault.fleet.topology.moveFailed': '無法移動這些主機。',
 
 };

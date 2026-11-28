@@ -1244,7 +1244,7 @@ export const ruVaultMessages: Messages = {
   'vault.fleet.gatePassed': 'пройдена',
   'vault.fleet.gateFailed': 'провалена',
   'vault.fleet.topology.title': 'Топология',
-  'vault.fleet.topology.hint': 'Выведена из вашего хранилища: группы — это контейнеры, стрелки — цепочки переходов и выходы через прокси. Перетаскивание узла меняет рисунок, а не саму машину.',
+  'vault.fleet.topology.hint': 'Выведена из вашего хранилища: группы — это контейнеры, стрелки — цепочки переходов и выходы через прокси. Перетаскивание узла меняет рисунок, а не саму машину. Чтобы перенести машину в другую группу, опустите её в контейнер группы; сначала появится запрос подтверждения.',
   'vault.fleet.topology.empty': 'Нет хостов для отрисовки. Добавьте машины в разделе «Хосты», и их группы, цепочки переходов и прокси появятся здесь.',
   'vault.fleet.topology.loading': 'Раскладка топологии…',
   'vault.fleet.topology.failed': 'Не удалось выполнить раскладку топологии.',
@@ -1257,5 +1257,10 @@ export const ruVaultMessages: Messages = {
   'vault.fleet.topology.legend.jumps-through': 'Цепочка переходов',
   'vault.fleet.topology.legend.via-proxy': 'Выход через прокси',
   'vault.fleet.topology.legend.same-subnet': 'Та же подсеть /24',
+  'vault.fleet.topology.moveTitle': 'Изменить принадлежность к группе',
+  'vault.fleet.topology.moveOne': '{label} будет относиться к {group}. Это перезапишет машину в вашем хранилище.',
+  'vault.fleet.topology.moveMany': 'Машин, которые будут относиться к {group}: {count}. Это перезапишет их в вашем хранилище.',
+  'vault.fleet.topology.moveConfirm': 'Переместить',
+  'vault.fleet.topology.moveFailed': 'Не удалось переместить машины.',
 
 };

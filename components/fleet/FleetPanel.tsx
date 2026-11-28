@@ -13,6 +13,12 @@
  * their last outcome, and the rollout history. All three come from stores the
  * registry already publishes, so this section re-renders on rollout transitions
  * without polling and without the App vault bag knowing about them.
+ *
+ * The one thing it writes is cluster membership, and only through the vault's
+ * own door: dragging a machine onto a group in the topology asks first, then
+ * calls the same `moveHostsToGroup` the host tree uses. Nothing here writes a
+ * host object itself, so managed-source semantics cannot drift between the two
+ * surfaces.
  */
 
 import React, { Suspense, lazy, useCallback, useMemo, useState } from 'react';
@@ -21,14 +27,16 @@ import { Download, Network, Radar, Server } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { submitFleetRolloutDraft } from '../../application/fleetRolloutBridge';
 import { useFleetRuns } from '../../application/state/fleetRunsStore';
+import { releaseTopologyPositions } from '../../application/state/fleetTopologyStore';
 import {
   buildFleetRolloutPlan,
   type FleetRolloutDraft,
   type FleetRolloutDraftError,
 } from '../../application/state/fleetRolloutDraft';
-import { buildFleetTopology } from '../../domain/fleetTopology';
+import { buildFleetTopology, topologyHostId } from '../../domain/fleetTopology';
 import { applyGroupDefaults, resolveGroupDefaults } from '../../domain/groupConfig';
 import { buildHostGroupTree, collectGroupTreePaths } from '../../domain/hostGroupTree';
+import { dispatchVaultHostGroupMove } from '../../domain/vaultHostDrag';
 import { buildFleetTargets } from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import { describeRollout } from '../../infrastructure/ai/harness/orchestration/rollout';
 import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
@@ -36,9 +44,11 @@ import type { RolloutFailurePolicy } from '../../infrastructure/ai/harness/polic
 import type { GroupConfig, Host, ProxyProfile } from '../../types';
 import { VaultPageHeader, vaultSectionTitleClass } from '../vault/VaultPageHeader';
 import { Button } from '../ui/button';
+import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Input } from '../ui/input';
 import { LazyLoadBoundary } from '../ui/lazy-load-boundary';
 import { lastOutcomeFor, STATUS_TONE } from './fleetStatusTone';
+import type { PendingGroupMove } from './topology/dropTarget';
 
 /** The canvas pulls in React Flow and ELK, so it is its own chunk. */
 const FleetTopologyCanvas = lazy(() => import('./topology/FleetTopologyCanvas'));
@@ -60,6 +70,13 @@ export interface FleetPanelProps {
   proxyProfiles?: ProxyProfile[];
   /** False while the section is retained but hidden: drops the store subscription. */
   isActive: boolean;
+  /**
+   * The vault's own group-move door, the one the host tree drags into. Without
+   * them the topology is read-only and dragging a machine onto a container only
+   * tidies the picture.
+   */
+  moveHostToGroup?: (hostId: string, groupPath: string | null) => void;
+  moveHostsToGroup?: (hostIds: ReadonlySet<string>, groupPath: string | null) => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
 }
 
@@ -83,6 +100,8 @@ export function FleetPanel({
   groupConfigs,
   proxyProfiles,
   isActive,
+  moveHostToGroup,
+  moveHostsToGroup,
   onNotify,
 }: FleetPanelProps) {
   const { t } = useI18n();
@@ -123,6 +142,45 @@ export function FleetPanel({
     (hostId: string) => lastOutcomeFor(runs, hostId),
     [runs],
   );
+
+  // A drop inside a group container is a real change to `host.group`, so it is
+  // held here until the operator confirms it. The canvas has already undone the
+  // drawing, so cancelling leaves nothing behind.
+  const [pendingMove, setPendingMove] = useState<PendingGroupMove | null>(null);
+  const canMoveHosts = Boolean(moveHostsToGroup) || Boolean(moveHostToGroup);
+
+  const handleConfirmMove = useCallback(() => {
+    const move = pendingMove;
+    setPendingMove(null);
+    if (!move) return;
+    const moved = dispatchVaultHostGroupMove({
+      hostIds: move.hostIds,
+      groupPath: move.groupPath,
+      ...(moveHostToGroup ? { moveHostToGroup } : {}),
+      ...(moveHostsToGroup ? { moveHostsToGroup } : {}),
+    });
+    // `moveHostsToGroup` reports its own success toast; a refusal has no voice.
+    if (!moved) {
+      onNotify?.(t('vault.fleet.topology.moveFailed'), 'error');
+      return;
+    }
+    // The machines are about to be re-parented, and a hand placement is stored
+    // relative to the container it was made in, so let the next layout seat
+    // them with their new group rather than at a stale offset.
+    releaseTopologyPositions(move.hostIds.map(topologyHostId));
+  }, [pendingMove, moveHostToGroup, moveHostsToGroup, onNotify, t]);
+
+  const moveMessage = pendingMove
+    ? (pendingMove.hostIds.length === 1
+      ? t('vault.fleet.topology.moveOne', {
+        label: pendingMove.labels[0],
+        group: pendingMove.groupPath,
+      })
+      : t('vault.fleet.topology.moveMany', {
+        count: pendingMove.hostIds.length,
+        group: pendingMove.groupPath,
+      }))
+    : '';
 
   // The same resolver the agent's `fleet.targets.resolve` uses, on the same
   // vault hosts: what the composer previews is what the plan will freeze.
@@ -451,7 +509,11 @@ export function FleetPanel({
             }
           >
             <LazyLoadBoundary name={t('vault.fleet.topology.title')}>
-              <FleetTopologyCanvas topology={topology} statusFor={statusFor} />
+              <FleetTopologyCanvas
+                topology={topology}
+                statusFor={statusFor}
+                {...(canMoveHosts ? { onPlanGroupMove: setPendingMove } : {})}
+              />
             </LazyLoadBoundary>
           </Suspense>
         </section>
@@ -538,6 +600,17 @@ export function FleetPanel({
           })}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={pendingMove !== null}
+        title={t('vault.fleet.topology.moveTitle')}
+        {...(moveMessage ? { message: moveMessage } : {})}
+        confirmLabel={t('vault.fleet.topology.moveConfirm')}
+        onOpenChange={open => {
+          if (!open) setPendingMove(null);
+        }}
+        onConfirm={handleConfirmMove}
+      />
     </div>
   );
 }

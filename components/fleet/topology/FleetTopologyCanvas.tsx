@@ -37,10 +37,21 @@ import {
 } from '../../../domain/fleetTopologyLayout';
 import type { FleetHostStatus } from '../../../infrastructure/ai/harness/fleet/types';
 import { Button } from '../../ui/button';
+import {
+  resolveNodeDrag,
+  type DraggedTopologyNode,
+  type GroupDropRect,
+  type PendingGroupMove,
+} from './dropTarget';
 import GroupNode from './GroupNode';
 import HostNode from './HostNode';
 import InfraNode from './InfraNode';
-import { toFlowGraph, type TopologyFlowNode } from './toFlowGraph';
+import {
+  isGroupFlowNode,
+  isHostFlowNode,
+  toFlowGraph,
+  type TopologyFlowNode,
+} from './toFlowGraph';
 
 /**
  * Module scope on purpose: a fresh object identity here makes React Flow treat
@@ -63,11 +74,19 @@ export interface FleetTopologyCanvasProps {
   topology: FleetTopology;
   /** Live rollout status per machine. Callers must memoize this. */
   statusFor?: (hostId: string) => FleetHostStatus | undefined;
+  /**
+   * The operator let go of one or more machines inside a group container.
+   * Reporting the gesture is all the canvas does -- asking and then writing
+   * `host.group` belong to the panel, so no drag here can change the vault on
+   * its own. Absent when the vault is read-only, and then a drop into a group
+   * is just another way of tidying the picture.
+   */
+  onPlanGroupMove?: (move: PendingGroupMove) => void;
 }
 
-function TopologyFlow({ topology, statusFor }: FleetTopologyCanvasProps) {
+function TopologyFlow({ topology, statusFor, onPlanGroupMove }: FleetTopologyCanvasProps) {
   const { t } = useI18n();
-  const { fitView } = useReactFlow();
+  const { fitView, getInternalNode, getNodes } = useReactFlow<TopologyFlowNode>();
   const { positions, collapsedGroups } = useFleetTopology();
 
   // Read once, at mount. React Flow re-applies `defaultViewport` whenever the
@@ -85,6 +104,9 @@ function TopologyFlow({ topology, statusFor }: FleetTopologyCanvasProps) {
   const draggingRef = useRef(false);
   const pendingGraphRef = useRef<{ nodes: TopologyFlowNode[]; edges: Edge[] } | null>(null);
   const fittedCountRef = useRef<number | null>(null);
+  // Where the grabbed nodes were before the gesture, so a drop that turns out
+  // to mean a membership change can be undone instead of left half-done.
+  const dragOriginRef = useRef<Map<string, { x: number; y: number }> | null>(null);
 
   // The automatic pass is the expensive one (ELK), so it runs only when the
   // topology itself changes. Manual coordinates are overlaid synchronously
@@ -152,26 +174,111 @@ function TopologyFlow({ topology, statusFor }: FleetTopologyCanvasProps) {
     });
   }, [graph, fitView]);
 
-  const onNodeDragStart = useCallback(() => {
+  /**
+   * React Flow keeps a child's `position` relative to its container, while the
+   * drop decision is about where a node sits on the canvas. The framework
+   * already maintains the absolute box, so read that rather than walking the
+   * parent chain a second time.
+   */
+  const boxOf = useCallback((node: TopologyFlowNode) => {
+    const internal = getInternalNode(node.id);
+    const absolute = internal?.internals.positionAbsolute;
+    return {
+      x: absolute?.x ?? node.position.x,
+      y: absolute?.y ?? node.position.y,
+      width: internal?.measured.width ?? node.measured?.width ?? node.width ?? 0,
+      height: internal?.measured.height ?? node.measured?.height ?? node.height ?? 0,
+    };
+  }, [getInternalNode]);
+
+  const draggedOf = useCallback((node: TopologyFlowNode): DraggedTopologyNode => {
+    const box = boxOf(node);
+    const centre = { centerX: box.x + box.width / 2, centerY: box.y + box.height / 2 };
+    if (isHostFlowNode(node)) {
+      return {
+        id: node.id,
+        kind: 'host',
+        label: node.data.label,
+        hostId: node.data.hostId,
+        ...(node.data.groupPath ? { groupPath: node.data.groupPath } : {}),
+        ...centre,
+      };
+    }
+    if (isGroupFlowNode(node)) {
+      return {
+        id: node.id,
+        kind: 'group',
+        label: node.data.label,
+        groupPath: node.data.groupPath,
+        ...centre,
+      };
+    }
+    // A subnet or a proxy can be dragged but can never re-home anything, so
+    // the planner only needs to be able to recognise it and skip it.
+    return { id: node.id, kind: node.data.kind, label: node.data.label, ...centre };
+  }, [boxOf]);
+
+  /**
+   * Every container on the canvas, not just the dragged ones: the target of a
+   * drop is by definition something the operator did not grab.
+   */
+  const groupRects = useCallback((): GroupDropRect[] => {
+    const rects: GroupDropRect[] = [];
+    for (const node of getNodes()) {
+      if (!isGroupFlowNode(node)) continue;
+      rects.push({ id: node.id, groupPath: node.data.groupPath, ...boxOf(node) });
+    }
+    return rects;
+  }, [getNodes, boxOf]);
+
+  const onNodeDragStart: OnNodeDrag<TopologyFlowNode> = useCallback((_event, _node, dragged) => {
     draggingRef.current = true;
+    const grabbed = Array.isArray(dragged) ? dragged : [dragged];
+    dragOriginRef.current = new Map(
+      grabbed.map((node) => [node.id, { x: node.position.x, y: node.position.y }]),
+    );
   }, []);
 
   const onNodeDragStop: OnNodeDrag<TopologyFlowNode> = useCallback((_event, _node, dragged) => {
     draggingRef.current = false;
     const moved = Array.isArray(dragged) ? dragged : [dragged];
-    setTopologyNodePositions(
-      Object.fromEntries(moved.map((node) => [
-        node.id,
-        { x: node.position.x, y: node.position.y },
-      ])),
-    );
+    const origins = dragOriginRef.current;
+    dragOriginRef.current = null;
+
     const pending = pendingGraphRef.current;
     pendingGraphRef.current = null;
     if (pending) {
       setNodes(pending.nodes);
       setEdges(pending.edges);
     }
-  }, [setNodes, setEdges]);
+
+    const outcome = resolveNodeDrag({
+      dragged: moved.map(draggedOf),
+      groups: groupRects(),
+      positions: Object.fromEntries(moved.map((node) => [
+        node.id,
+        { x: node.position.x, y: node.position.y },
+      ])),
+      canMoveHosts: Boolean(onPlanGroupMove),
+    });
+
+    if (outcome.kind === 'repositioned') {
+      setTopologyNodePositions(outcome.positions);
+      return;
+    }
+
+    // The gesture meant "re-home these machines", not "put the drawing here",
+    // so undo the drawing: if the panel confirms, the vault change re-derives
+    // the topology and the machines move for real; if the operator cancels,
+    // nothing has happened at all.
+    if (origins) {
+      setNodes((current) => current.map((node) => {
+        const origin = origins.get(node.id);
+        return origin ? { ...node, position: origin } : node;
+      }));
+    }
+    onPlanGroupMove?.(outcome.move);
+  }, [onPlanGroupMove, draggedOf, groupRects, setNodes, setEdges]);
 
   const onMoveEnd: OnMoveEnd = useCallback((_event, viewport) => {
     setTopologyViewport(viewport);
@@ -275,10 +382,10 @@ function TopologyFlow({ topology, statusFor }: FleetTopologyCanvasProps) {
  * The canvas: a picture of the cluster derived from the vault, with every
  * machine's live rollout status on it.
  *
- * It owns no cluster data. Repositioning a node writes coordinates to the
- * topology store and nothing else; changing which group a machine belongs to
- * goes through `moveHostToGroup` behind a confirmation, which is a different
- * door and lives outside this component.
+ * It owns no cluster data and can change none. Repositioning a node writes
+ * coordinates to the topology store; dropping machines inside a group container
+ * is reported upward through `onPlanGroupMove` and the drawing snaps back, so
+ * both the confirmation and the write to `host.group` live in the panel.
  */
 export function FleetTopologyCanvas(props: FleetTopologyCanvasProps) {
   return (

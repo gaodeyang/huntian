@@ -161,6 +161,27 @@ export function pruneTopologyPositions(liveNodeIds: Iterable<string>): boolean {
   return true;
 }
 
+/**
+ * Forget the manual coordinates of particular nodes.
+ *
+ * A hand placement is stored relative to the container the node sat in, so once
+ * a machine is re-homed the old offset means nothing in the new one: keeping it
+ * would drop the node at an arbitrary spot and stretch the new container around
+ * it. Releasing lets the next layout seat it with its new group.
+ */
+export function releaseTopologyPositions(nodeIds: Iterable<string>): boolean {
+  const current = load();
+  const positions = { ...current.positions };
+  let changed = false;
+  for (const nodeId of nodeIds) {
+    if (!Object.hasOwn(positions, nodeId)) continue;
+    delete positions[nodeId];
+    changed = true;
+  }
+  if (changed) publish({ ...current, positions });
+  return changed;
+}
+
 /** "Reset layout": forget every manual coordinate, keep collapse and viewport. */
 export function clearTopologyPositions(): void {
   const current = load();

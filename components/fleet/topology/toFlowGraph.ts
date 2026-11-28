@@ -46,6 +46,18 @@ export type SubnetFlowNode = Node<InfraNodeData, 'subnet'>;
 export type ProxyFlowNode = Node<InfraNodeData, 'proxy'>;
 export type TopologyFlowNode = HostFlowNode | GroupFlowNode | SubnetFlowNode | ProxyFlowNode;
 
+/**
+ * This project compiles without `strictNullChecks`, which makes `undefined
+ * extends NodeType` true for every node type and collapses React Flow's `type`
+ * discriminant to plain `string`. Comparing `node.type` therefore narrows
+ * nothing; these guards do.
+ */
+export const isHostFlowNode = (node: TopologyFlowNode): node is HostFlowNode =>
+  node.type === 'host';
+
+export const isGroupFlowNode = (node: TopologyFlowNode): node is GroupFlowNode =>
+  node.type === 'group';
+
 export type FlowGraphInput = {
   nodes: readonly LaidOutTopologyNode[];
   edges: readonly TopologyEdge[];

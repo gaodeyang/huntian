@@ -24,17 +24,48 @@ test('the node type table is module scope, so nodes are not remounted every rend
 test('the canvas holds no door into the vault', () => {
   // Repositioning a node writes coordinates to the topology store and nothing
   // else. Changing which group a machine belongs to is a different door, with a
-  // confirmation on it, and it does not live in this component. Matched as call
-  // sites so the doc comment above may still name the door it is not.
+  // confirmation on it, and it does not live in this component: the canvas can
+  // only report the gesture upward. Matched as call sites so the doc comment
+  // above may still name the door it is not.
   for (const forbidden of [
     /moveHosts?ToGroup\s*\(/,
     /onUpdateHosts\s*[?(]/,
     /onUpdateCustomGroups\s*[?(]/,
     /updateHosts\s*\(/,
+    /dispatchVaultHostGroupMove/,
+    /useVaultGroupDragHandlers/,
+    /ConfirmDialog/,
   ]) {
     assert.doesNotMatch(canvas, forbidden);
   }
   assert.match(canvas, /setTopologyNodePositions\(/);
+});
+
+test('every drag ends in exactly one of the two outcomes', () => {
+  // `resolveNodeDrag` is a discriminated union, so handling one branch cannot
+  // quietly do the other's work as well. Tidying the picture writes coordinates
+  // and stops; re-homing reports the plan and puts the drawing back.
+  assert.match(canvas, /resolveNodeDrag\(\{/);
+  assert.match(canvas, /canMoveHosts: Boolean\(onPlanGroupMove\)/);
+  assert.match(canvas, /if \(outcome\.kind === 'repositioned'\) \{/);
+  assert.match(canvas, /setTopologyNodePositions\(outcome\.positions\);/);
+  assert.match(canvas, /onPlanGroupMove\?\.\(outcome\.move\);/);
+});
+
+test('the panel asks before it writes, and writes through the vault door', () => {
+  // Two separate guarantees: the drop is never applied silently, and the panel
+  // never spreads a host object itself -- `dispatchVaultHostGroupMove` prefers
+  // the batch mutator, which is the one that keeps managed-source semantics.
+  assert.match(panel, /<ConfirmDialog/);
+  assert.match(panel, /dispatchVaultHostGroupMove\(\{/);
+  assert.match(panel, /canMoveHosts \? \{ onPlanGroupMove: setPendingMove \}/);
+});
+
+test('a confirmed move lets go of the hand placement it invalidates', () => {
+  // A saved coordinate is relative to the container the node sat in, so keeping
+  // it across a re-homing would seat the machine at a stale offset inside its
+  // new group and stretch that container around it.
+  assert.match(panel, /releaseTopologyPositions\(move\.hostIds\.map\(topologyHostId\)\)/);
 });
 
 test('the React Flow attribution stays on screen', () => {

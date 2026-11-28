@@ -1229,7 +1229,7 @@ export const esVaultMessages: Messages = {
   'vault.fleet.gatePassed': 'superada',
   'vault.fleet.gateFailed': 'fallida',
   'vault.fleet.topology.title': 'Topología',
-  'vault.fleet.topology.hint': 'Derivada de tus servidores: los grupos son contenedores y las flechas son cadenas de salto y salidas por proxy. Arrastra un nodo para ordenar el dibujo; eso mueve el dibujo, no la máquina.',
+  'vault.fleet.topology.hint': 'Derivada de tus servidores: los grupos son contenedores y las flechas son cadenas de salto y salidas por proxy. Arrastra un nodo para ordenar el dibujo; eso mueve el dibujo, no la máquina. Suelta una máquina dentro de un grupo para cambiarla de grupo; antes se te pedirá confirmación.',
   'vault.fleet.topology.empty': 'No hay servidores que dibujar. Añade máquinas en la sección Servidores y aquí aparecerán sus grupos, cadenas de salto y proxies.',
   'vault.fleet.topology.loading': 'Calculando el trazado de la topología…',
   'vault.fleet.topology.failed': 'No se pudo trazar la topología.',
@@ -1242,5 +1242,10 @@ export const esVaultMessages: Messages = {
   'vault.fleet.topology.legend.jumps-through': 'Cadena de salto',
   'vault.fleet.topology.legend.via-proxy': 'Salida por proxy',
   'vault.fleet.topology.legend.same-subnet': 'Misma subred /24',
+  'vault.fleet.topology.moveTitle': 'Cambiar la pertenencia a un grupo',
+  'vault.fleet.topology.moveOne': '{label} pasará a pertenecer a {group}. Esto reescribe la máquina en tu vault.',
+  'vault.fleet.topology.moveMany': '{count} máquinas pasarán a pertenecer a {group}. Esto las reescribe en tu vault.',
+  'vault.fleet.topology.moveConfirm': 'Mover',
+  'vault.fleet.topology.moveFailed': 'No se pudieron mover las máquinas.',
 
 };

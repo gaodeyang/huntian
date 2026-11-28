@@ -1227,7 +1227,7 @@ export const enVaultMessages: Messages = {
   'vault.fleet.gatePassed': 'passed',
   'vault.fleet.gateFailed': 'failed',
   'vault.fleet.topology.title': 'Topology',
-  'vault.fleet.topology.hint': 'Derived from your vault: groups are containers, arrows are jump chains and proxy egresses. Drag a node to tidy the picture — that moves the drawing, not the machine.',
+  'vault.fleet.topology.hint': 'Derived from your vault: groups are containers, arrows are jump chains and proxy egresses. Drag a node to tidy the picture — that moves the drawing, not the machine. Drop a machine inside a group to re-home it; you will be asked first.',
   'vault.fleet.topology.empty': 'No hosts to draw. Add machines in the Hosts section and their groups, jump chains and proxies appear here.',
   'vault.fleet.topology.loading': 'Laying out the topology…',
   'vault.fleet.topology.failed': 'The topology could not be laid out.',
@@ -1240,5 +1240,10 @@ export const enVaultMessages: Messages = {
   'vault.fleet.topology.legend.jumps-through': 'Jump chain',
   'vault.fleet.topology.legend.via-proxy': 'Proxy egress',
   'vault.fleet.topology.legend.same-subnet': 'Same /24 subnet',
+  'vault.fleet.topology.moveTitle': 'Change group membership',
+  'vault.fleet.topology.moveOne': '{label} will belong to {group}. This rewrites the machine in your vault.',
+  'vault.fleet.topology.moveMany': '{count} machines will belong to {group}. This rewrites them in your vault.',
+  'vault.fleet.topology.moveConfirm': 'Move',
+  'vault.fleet.topology.moveFailed': 'The machines could not be moved.',
 
 };

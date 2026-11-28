@@ -7,6 +7,7 @@ import {
   clearTopologyPositions,
   getFleetTopologySnapshot,
   pruneTopologyPositions,
+  releaseTopologyPositions,
   setTopologyGroupCollapsed,
   setTopologyNodePosition,
   setTopologyNodePositions,
@@ -134,6 +135,42 @@ test('pruning reports false and writes nothing when no node is stale', () => {
   const written = storage.get(KEY);
 
   assert.equal(pruneTopologyPositions(['host:a']), false);
+  assert.strictEqual(getFleetTopologySnapshot(), before);
+  assert.equal(storage.get(KEY), written);
+});
+
+test('releasing forgets only the nodes it is given, so a re-homed machine is laid out afresh', () => {
+  setTopologyNodePositions({
+    'host:moved': { x: 1, y: 1 },
+    'host:stayed': { x: 2, y: 2 },
+  });
+
+  const changed = releaseTopologyPositions(['host:moved']);
+
+  assert.equal(changed, true);
+  assert.deepEqual(Object.keys(getFleetTopologySnapshot().positions), ['host:stayed']);
+  assert.deepEqual(Object.keys(persisted().positions), ['host:stayed']);
+});
+
+test('releasing keeps collapse state and the viewport', () => {
+  setTopologyNodePosition('host:a', { x: 1, y: 1 });
+  setTopologyGroupCollapsed('prod', true);
+  setTopologyViewport({ x: 10, y: 20, zoom: 1.5 });
+
+  releaseTopologyPositions(['host:a']);
+
+  const after = getFleetTopologySnapshot();
+  assert.deepEqual(after.positions, {});
+  assert.deepEqual(after.collapsedGroups, ['prod']);
+  assert.deepEqual(after.viewport, { x: 10, y: 20, zoom: 1.5 });
+});
+
+test('releasing reports false and writes nothing when no node was placed by hand', () => {
+  setTopologyNodePosition('host:a', { x: 1, y: 1 });
+  const before = getFleetTopologySnapshot();
+  const written = storage.get(KEY);
+
+  assert.equal(releaseTopologyPositions(['host:never-placed']), false);
   assert.strictEqual(getFleetTopologySnapshot(), before);
   assert.equal(storage.get(KEY), written);
 });

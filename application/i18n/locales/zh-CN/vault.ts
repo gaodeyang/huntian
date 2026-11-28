@@ -1198,7 +1198,7 @@ export const zhCNVaultMessages: Messages = {
   'vault.fleet.gatePassed': '通过',
   'vault.fleet.gateFailed': '未通过',
   'vault.fleet.topology.title': '拓扑',
-  'vault.fleet.topology.hint': '由你的主机推导：分组是容器，箭头是跳板链和代理出口。拖动节点只是整理这张图，不会移动机器本身。',
+  'vault.fleet.topology.hint': '由你的主机推导：分组是容器，箭头是跳板链和代理出口。拖动节点只是整理这张图，不会移动机器本身。把机器放进分组会改变它的归属，操作前会先向你确认。',
   'vault.fleet.topology.empty': '没有可绘制的主机。先在主机分区添加机器，它们的分组、跳板链和代理会出现在这里。',
   'vault.fleet.topology.loading': '正在布局拓扑…',
   'vault.fleet.topology.failed': '拓扑布局失败。',
@@ -1211,5 +1211,10 @@ export const zhCNVaultMessages: Messages = {
   'vault.fleet.topology.legend.jumps-through': '跳板链',
   'vault.fleet.topology.legend.via-proxy': '代理出口',
   'vault.fleet.topology.legend.same-subnet': '同 /24 网段',
+  'vault.fleet.topology.moveTitle': '改变分组归属',
+  'vault.fleet.topology.moveOne': '{label} 将归属于 {group}。这会改写 Vault 中的这台主机。',
+  'vault.fleet.topology.moveMany': '{count} 台主机将归属于 {group}。这会改写 Vault 中的这些主机。',
+  'vault.fleet.topology.moveConfirm': '移动',
+  'vault.fleet.topology.moveFailed': '无法移动这些主机。',
 
 };
