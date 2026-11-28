@@ -177,17 +177,6 @@ test('a broken jump chain flags the machine, matched by host id not node id', ()
   assert.equal(host(graph, 'host:b')?.data.broken, false);
 });
 
-test('selection is a node flag, not data, so React Flow owns the highlight', () => {
-  const graph = toFlowGraph({
-    nodes: [laid('host:a', { hostId: 'a' }), laid('host:b', { hostId: 'b' })],
-    edges: [],
-    selectedHostIds: new Set(['a']),
-  });
-
-  assert.equal(host(graph, 'host:a')?.selected, true);
-  assert.equal(host(graph, 'host:b')?.selected, undefined);
-});
-
 test('the rollout status reaches the node through the injected lookup', () => {
   const graph = toFlowGraph({
     nodes: [laid('host:a', { hostId: 'a' }), laid('host:b', { hostId: 'b' })],

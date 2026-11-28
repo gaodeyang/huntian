@@ -1216,5 +1216,9 @@ export const zhCNVaultMessages: Messages = {
   'vault.fleet.topology.moveMany': '{count} 台主机将归属于 {group}。这会改写 Vault 中的这些主机。',
   'vault.fleet.topology.moveConfirm': '移动',
   'vault.fleet.topology.moveFailed': '无法移动这些主机。',
+  'vault.fleet.topology.selected': '已选 {count} 项',
+  'vault.fleet.topology.useAsTarget': '设为目标分组',
+  'vault.fleet.topology.useAsCanary': '设为金丝雀',
+  'vault.fleet.topology.ambiguousGroups': '只选中一个分组才能设为目标',
 
 };

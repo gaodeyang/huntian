@@ -1216,5 +1216,9 @@ export const zhTWVaultMessages: Messages = {
   'vault.fleet.topology.moveMany': '{count} 台主機將歸屬於 {group}。這會改寫 Vault 中的這些主機。',
   'vault.fleet.topology.moveConfirm': '移動',
   'vault.fleet.topology.moveFailed': '無法移動這些主機。',
+  'vault.fleet.topology.selected': '已選 {count} 項',
+  'vault.fleet.topology.useAsTarget': '設為目標分組',
+  'vault.fleet.topology.useAsCanary': '設為金絲雀',
+  'vault.fleet.topology.ambiguousGroups': '只選取一個分組才能設為目標',
 
 };

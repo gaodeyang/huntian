@@ -15,8 +15,9 @@ import {
   type NodeTypes,
   type OnMoveEnd,
   type OnNodeDrag,
+  type OnSelectionChangeFunc,
 } from '@xyflow/react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Crosshair, FlaskConical, RotateCcw } from 'lucide-react';
 
 import '@xyflow/react/dist/style.css';
 
@@ -46,6 +47,11 @@ import {
 import GroupNode from './GroupNode';
 import HostNode from './HostNode';
 import InfraNode from './InfraNode';
+import {
+  EMPTY_TOPOLOGY_SELECTION,
+  topologySelectionOf,
+  type TopologySelection,
+} from './selection';
 import {
   isGroupFlowNode,
   isHostFlowNode,
@@ -82,9 +88,22 @@ export interface FleetTopologyCanvasProps {
    * is just another way of tidying the picture.
    */
   onPlanGroupMove?: (move: PendingGroupMove) => void;
+  /**
+   * The operator asked the composer below to use what is selected up here.
+   * Required rather than optional: with no composer to feed these buttons mean
+   * nothing, and there is no read-only version of them worth showing.
+   */
+  onUseSelectionAsTarget: (groupPath: string) => void;
+  onUseSelectionAsCanaries: (hostIds: string[]) => void;
 }
 
-function TopologyFlow({ topology, statusFor, onPlanGroupMove }: FleetTopologyCanvasProps) {
+function TopologyFlow({
+  topology,
+  statusFor,
+  onPlanGroupMove,
+  onUseSelectionAsTarget,
+  onUseSelectionAsCanaries,
+}: FleetTopologyCanvasProps) {
   const { t } = useI18n();
   const { fitView, getInternalNode, getNodes } = useReactFlow<TopologyFlowNode>();
   const { positions, collapsedGroups } = useFleetTopology();
@@ -100,6 +119,11 @@ function TopologyFlow({ topology, statusFor, onPlanGroupMove }: FleetTopologyCan
   const [layoutFailed, setLayoutFailed] = useState(false);
   const [nodes, setNodes, onNodesChange] = useNodesState<TopologyFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+
+  // Read from React Flow and never written back into it. The highlight and the
+  // box-selection belong to the framework; feeding a selection into
+  // `toFlowGraph` would drop it every time the graph is replaced wholesale.
+  const [selection, setSelection] = useState<TopologySelection>(EMPTY_TOPOLOGY_SELECTION);
 
   const draggingRef = useRef(false);
   const pendingGraphRef = useRef<{ nodes: TopologyFlowNode[]; edges: Edge[] } | null>(null);
@@ -231,6 +255,13 @@ function TopologyFlow({ topology, statusFor, onPlanGroupMove }: FleetTopologyCan
     return rects;
   }, [getNodes, boxOf]);
 
+  // The same mapper a finished drag goes through, so a node is described one way
+  // whichever gesture produced it.
+  const onSelectionChange: OnSelectionChangeFunc<TopologyFlowNode, Edge> = useCallback(
+    ({ nodes }) => { setSelection(topologySelectionOf(nodes.map(draggedOf))); },
+    [draggedOf],
+  );
+
   const onNodeDragStart: OnNodeDrag<TopologyFlowNode> = useCallback((_event, _node, dragged) => {
     draggingRef.current = true;
     const grabbed = Array.isArray(dragged) ? dragged : [dragged];
@@ -293,6 +324,10 @@ function TopologyFlow({ topology, statusFor, onPlanGroupMove }: FleetTopologyCan
 
   const issueCount = topology.issues.length;
   const hasHosts = topology.nodes.some((node) => node.kind === 'host');
+  const selectedCount = selection.hostIds.length + selection.groupCount;
+  // Non-null exactly when one container is selected, which is the only case the
+  // composer can be aimed without guessing between `prod` and `prod/web`.
+  const targetGroup = selection.groupPath;
 
   return (
     <div className="space-y-1.5">
@@ -322,6 +357,46 @@ function TopologyFlow({ topology, statusFor, onPlanGroupMove }: FleetTopologyCan
         </Button>
       </div>
 
+      {/* The selection is spent through buttons rather than bound live to the
+          composer: an automatic write would clobber a hand-ticked canary list on
+          every stray click in the background. */}
+      {selectedCount > 0 ? (
+        <div
+          className="flex flex-wrap items-center gap-2"
+          data-testid="fleet-topology-selection"
+        >
+          <span className="text-[11px] text-muted-foreground">
+            {t('vault.fleet.topology.selected', { count: selectedCount })}
+          </span>
+          {selection.groupCount > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="fleet-topology-use-target"
+              disabled={!targetGroup}
+              title={targetGroup ?? t('vault.fleet.topology.ambiguousGroups')}
+              onClick={() => { if (targetGroup) onUseSelectionAsTarget(targetGroup); }}
+            >
+              <Crosshair size={12} className="mr-1" />
+              {t('vault.fleet.topology.useAsTarget')}
+            </Button>
+          ) : null}
+          {selection.hostIds.length > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="fleet-topology-use-canary"
+              onClick={() => { onUseSelectionAsCanaries(selection.hostIds); }}
+            >
+              <FlaskConical size={12} className="mr-1" />
+              {t('vault.fleet.topology.useAsCanary')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <div
         className="h-[420px] w-full overflow-hidden rounded-md border border-border/70 bg-background"
         data-testid="fleet-topology-canvas"
@@ -347,6 +422,7 @@ function TopologyFlow({ topology, statusFor, onPlanGroupMove }: FleetTopologyCan
             onEdgesChange={onEdgesChange}
             onNodeDragStart={onNodeDragStart}
             onNodeDragStop={onNodeDragStop}
+            onSelectionChange={onSelectionChange}
             onMoveEnd={onMoveEnd}
             defaultViewport={defaultViewport}
             minZoom={0.1}
@@ -386,6 +462,10 @@ function TopologyFlow({ topology, statusFor, onPlanGroupMove }: FleetTopologyCan
  * coordinates to the topology store; dropping machines inside a group container
  * is reported upward through `onPlanGroupMove` and the drawing snaps back, so
  * both the confirmation and the write to `host.group` live in the panel.
+ *
+ * What is selected on the canvas is likewise only reported: the panel decides
+ * what a target group and a canary list mean, so the topology feeds the existing
+ * rollout composer instead of becoming a second way to start a rollout.
  */
 export function FleetTopologyCanvas(props: FleetTopologyCanvasProps) {
   return (

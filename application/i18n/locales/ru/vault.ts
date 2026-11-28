@@ -1262,5 +1262,9 @@ export const ruVaultMessages: Messages = {
   'vault.fleet.topology.moveMany': 'Машин, которые будут относиться к {group}: {count}. Это перезапишет их в вашем хранилище.',
   'vault.fleet.topology.moveConfirm': 'Переместить',
   'vault.fleet.topology.moveFailed': 'Не удалось переместить машины.',
+  'vault.fleet.topology.selected': 'выбрано: {count}',
+  'vault.fleet.topology.useAsTarget': 'Сделать целевой группой',
+  'vault.fleet.topology.useAsCanary': 'Сделать канарейкой',
+  'vault.fleet.topology.ambiguousGroups': 'Выберите ровно одну группу, чтобы сделать её целевой',
 
 };

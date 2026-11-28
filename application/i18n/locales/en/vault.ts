@@ -1245,5 +1245,9 @@ export const enVaultMessages: Messages = {
   'vault.fleet.topology.moveMany': '{count} machines will belong to {group}. This rewrites them in your vault.',
   'vault.fleet.topology.moveConfirm': 'Move',
   'vault.fleet.topology.moveFailed': 'The machines could not be moved.',
+  'vault.fleet.topology.selected': '{count} selected',
+  'vault.fleet.topology.useAsTarget': 'Use as target group',
+  'vault.fleet.topology.useAsCanary': 'Use as canary',
+  'vault.fleet.topology.ambiguousGroups': 'Select exactly one group to target it',
 
 };

@@ -1247,5 +1247,9 @@ export const esVaultMessages: Messages = {
   'vault.fleet.topology.moveMany': '{count} máquinas pasarán a pertenecer a {group}. Esto las reescribe en tu vault.',
   'vault.fleet.topology.moveConfirm': 'Mover',
   'vault.fleet.topology.moveFailed': 'No se pudieron mover las máquinas.',
+  'vault.fleet.topology.selected': '{count} seleccionado(s)',
+  'vault.fleet.topology.useAsTarget': 'Usar como grupo de destino',
+  'vault.fleet.topology.useAsCanary': 'Usar como canario',
+  'vault.fleet.topology.ambiguousGroups': 'Selecciona exactamente un grupo para usarlo como destino',
 
 };

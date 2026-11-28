@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import type { DraggedTopologyNode } from './dropTarget';
+import {
+  EMPTY_TOPOLOGY_SELECTION,
+  topologySelectionOf,
+  type SelectedTopologyNode,
+} from './selection';
+
+/**
+ * Built as `DraggedTopologyNode` on purpose: the canvas already has one mapper
+ * that turns a React Flow node into that shape, and the selection reducer reads
+ * the same objects rather than needing a second mapper.
+ */
+const host = (hostId: string): DraggedTopologyNode => ({
+  id: `host:${hostId}`, kind: 'host', label: hostId, hostId, centerX: 0, centerY: 0,
+});
+
+const group = (groupPath: string): DraggedTopologyNode => ({
+  id: `group:${groupPath}`, kind: 'group', label: groupPath, groupPath, centerX: 0, centerY: 0,
+});
+
+test('nothing selected is reported as the shared empty selection', () => {
+  // React Flow fires an empty selection on every pane click. Returning the same
+  // reference each time is what keeps the toolbar from re-rendering for nothing.
+  assert.strictEqual(topologySelectionOf([]), EMPTY_TOPOLOGY_SELECTION);
+  assert.deepEqual(EMPTY_TOPOLOGY_SELECTION, { hostIds: [], groupPath: null, groupCount: 0 });
+});
+
+test('selected machines are reported in canvas order', () => {
+  const selection = topologySelectionOf([host('web-3'), host('web-1'), host('db-2')]);
+
+  assert.deepEqual(selection.hostIds, ['web-3', 'web-1', 'db-2']);
+  assert.equal(selection.groupPath, null);
+});
+
+test('one selected container is offered as the rollout target', () => {
+  const selection = topologySelectionOf([group('prod/web')]);
+
+  assert.equal(selection.groupPath, 'prod/web');
+  assert.equal(selection.groupCount, 1);
+  assert.deepEqual(selection.hostIds, []);
+});
+
+test('a container and its machines can be aimed and canaried from one gesture', () => {
+  const selection = topologySelectionOf([group('prod'), host('web-1'), host('web-2')]);
+
+  assert.equal(selection.groupPath, 'prod');
+  assert.deepEqual(selection.hostIds, ['web-1', 'web-2']);
+});
+
+test('two selected containers leave the target unchosen rather than guessed', () => {
+  // Aiming a rollout at `prod` when the operator also grabbed `staging` would
+  // publish to machines they never meant to touch. The toolbar reports the
+  // ambiguity through `groupCount` and the button stays disabled.
+  const selection = topologySelectionOf([group('prod'), group('staging')]);
+
+  assert.equal(selection.groupPath, null);
+  assert.equal(selection.groupCount, 2);
+});
+
+test('a nested pair of containers is ambiguous too, not collapsed to the deepest', () => {
+  // The opposite of the drop rule: re-homing a machine has to land somewhere, so
+  // the deepest container wins there. Choosing a rollout target does not have to
+  // land anywhere, so refusing is the safer answer.
+  const selection = topologySelectionOf([group('prod'), group('prod/web')]);
+
+  assert.equal(selection.groupPath, null);
+  assert.equal(selection.groupCount, 2);
+});
+
+test('decoration neither counts as a target nor dilutes one', () => {
+  const infra = (kind: 'subnet' | 'proxy'): DraggedTopologyNode => ({
+    id: `${kind}:1`, kind, label: kind, centerX: 0, centerY: 0,
+  });
+
+  const selection = topologySelectionOf([
+    infra('subnet'), infra('proxy'), group('prod/web'), host('web-1'),
+  ]);
+
+  assert.equal(selection.groupPath, 'prod/web');
+  assert.deepEqual(selection.hostIds, ['web-1']);
+});
+
+test('a selection of nothing usable is still the shared empty selection', () => {
+  // A group node with no path has nothing to aim at and a host node with no id
+  // has nothing to canary, but neither should produce an empty-but-fresh object.
+  const unusable: SelectedTopologyNode[] = [{ kind: 'subnet' }, { kind: 'group' }, { kind: 'host' }];
+
+  assert.strictEqual(topologySelectionOf(unusable), EMPTY_TOPOLOGY_SELECTION);
+});

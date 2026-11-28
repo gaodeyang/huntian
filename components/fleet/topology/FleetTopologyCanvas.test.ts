@@ -68,6 +68,49 @@ test('a confirmed move lets go of the hand placement it invalidates', () => {
   assert.match(panel, /releaseTopologyPositions\(move\.hostIds\.map\(topologyHostId\)\)/);
 });
 
+test('the selection is read from the canvas and never written back into it', () => {
+  // The highlight and the box-selection belong to React Flow. Pushing a
+  // selection into `toFlowGraph` would drop it every time the graph is replaced
+  // wholesale, which is what a rollout status change does mid-gesture.
+  assert.match(canvas, /onSelectionChange=\{onSelectionChange\}/);
+  assert.match(canvas, /topologySelectionOf\(nodes\.map\(draggedOf\)\)/);
+  assert.doesNotMatch(canvas, /selectedHostIds/);
+});
+
+test('the toolbar hands the selection up rather than aiming a rollout itself', () => {
+  // The topology feeds the composer the panel already has; it is not a second
+  // way to start a rollout, so nothing that builds or submits a plan may appear
+  // in this file.
+  for (const forbidden of [
+    /submitFleetRolloutDraft/,
+    /buildFleetRolloutPlan/,
+    /planStore/,
+    /canaryHostIds/,
+  ]) {
+    assert.doesNotMatch(canvas, forbidden);
+  }
+  assert.match(canvas, /onUseSelectionAsTarget\(targetGroup\)/);
+  assert.match(canvas, /onUseSelectionAsCanaries\(selection\.hostIds\)/);
+  assert.match(panel, /onUseSelectionAsTarget=\{applySelectionAsTarget\}/);
+  assert.match(panel, /onUseSelectionAsCanaries=\{applySelectionAsCanaries\}/);
+});
+
+test('the toolbar will not choose between two selected containers', () => {
+  // `topologySelectionOf` returns a null `groupPath` unless exactly one group is
+  // selected, and the button is keyed off that: guessing between `prod` and
+  // `prod/web` would aim a rollout at machines nobody picked.
+  assert.match(canvas, /const targetGroup = selection\.groupPath;/);
+  assert.match(canvas, /disabled=\{!targetGroup\}/);
+});
+
+test('what a selection means is decided by the panel, not the canvas', () => {
+  // Retargeting clears the canaries picked for the old target, the same as the
+  // group list does; and a canary only exists in the batched strategy, so
+  // applying one switches to it instead of writing state nothing reads.
+  assert.match(panel, /setGroup\(groupPath\);/);
+  assert.match(panel, /setStrategy\('batch'\);/);
+});
+
 test('the React Flow attribution stays on screen', () => {
   // Hiding it requires a subscription the project does not have.
   assert.doesNotMatch(canvas, /hideAttribution:\s*true/);

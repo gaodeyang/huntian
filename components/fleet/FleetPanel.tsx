@@ -225,6 +225,23 @@ export function FleetPanel({
     ));
   };
 
+  // The two buttons on the topology toolbar. The canvas reports a selection
+  // rather than binding it live, so nothing here can overwrite a canary list the
+  // operator ticked by hand when they click empty canvas by accident.
+  const applySelectionAsTarget = (groupPath: string): void => {
+    // A new target invalidates the canaries picked for the old one, which is
+    // what clicking a group in the list above already does.
+    setGroup(groupPath);
+    setCanaryHostIds([]);
+  };
+
+  const applySelectionAsCanaries = (hostIds: string[]): void => {
+    // A canary only exists in the batched strategy, so applying one switches to
+    // it rather than writing state nothing will read.
+    setStrategy('batch');
+    setCanaryHostIds(hostIds);
+  };
+
   const handleSubmit = async (): Promise<void> => {
     setHandoffError(null);
     setSubmitting(true);
@@ -512,6 +529,8 @@ export function FleetPanel({
               <FleetTopologyCanvas
                 topology={topology}
                 statusFor={statusFor}
+                onUseSelectionAsTarget={applySelectionAsTarget}
+                onUseSelectionAsCanaries={applySelectionAsCanaries}
                 {...(canMoveHosts ? { onPlanGroupMove: setPendingMove } : {})}
               />
             </LazyLoadBoundary>

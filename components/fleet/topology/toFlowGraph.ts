@@ -63,7 +63,6 @@ export type FlowGraphInput = {
   edges: readonly TopologyEdge[];
   issues?: readonly TopologyIssue[];
   collapsedGroups?: readonly string[];
-  selectedHostIds?: ReadonlySet<string>;
   statusFor?: (hostId: string) => FleetHostStatus | undefined;
 };
 
@@ -117,7 +116,6 @@ export function toFlowGraph({
   edges,
   issues = [],
   collapsedGroups = [],
-  selectedHostIds,
   statusFor,
 }: FlowGraphInput): FlowGraph {
   const collapsed = new Set(collapsedGroups);
@@ -193,7 +191,6 @@ export function toFlowGraph({
         ...(node.parentId ? { parentId: node.parentId } : {}),
         ...sizeOf(node.width, node.height),
         selectable: true,
-        ...(selectedHostIds?.has(hostId) ? { selected: true } : {}),
         data: {
           hostId,
           label: node.label,
