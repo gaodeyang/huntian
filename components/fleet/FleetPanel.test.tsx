@@ -22,13 +22,13 @@ import type { Host } from '../../types';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
   .IS_REACT_ACT_ENVIRONMENT = true;
 
-function vaultHost(id: string, label: string, group: string): Host {
+function vaultHost(id: string, label: string, group?: string): Host {
   return {
     id,
     label,
     hostname: `10.0.0.${id.slice(1)}`,
     username: 'root',
-    group,
+    ...(group ? { group } : {}),
     tags: [],
     os: 'linux',
   };
@@ -115,6 +115,23 @@ test('the group list is the vault tree, nested paths included', () => {
   for (const path of ['prod', 'prod/web', 'prod/web/canary', 'prod/db']) {
     assert.ok(markup.includes(`>${path}<`), `the group list is missing ${path}`);
   }
+});
+
+test('a machine with no group still yields a topology', () => {
+  // The group path the panel hands to `resolveGroupDefaults` is optional, and that
+  // function splits it. The derivation runs before anything paints, so an ungrouped
+  // machine took the whole panel down into the lazy-load boundary.
+  const markup = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <FleetPanel
+        hosts={[vaultHost('h1', 'web-01', 'prod/web'), vaultHost('h9', 'lonely-01')]}
+        customGroups={['prod/web']}
+        groupConfigs={[]}
+        isActive
+      />
+    </I18nProvider>,
+  );
+  assert.match(markup, /data-testid="fleet-topology"/);
 });
 
 test('picking a group lists its members, including the ones nested below it', async () => {

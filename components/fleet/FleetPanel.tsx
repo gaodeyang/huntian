@@ -132,9 +132,11 @@ export function FleetPanel({
     customGroups,
     groupConfigs,
     ...(proxyProfiles ? { proxyProfiles } : {}),
+    // An ungrouped machine has no ancestor chain to walk, and `resolveGroupDefaults`
+    // splits the path it is given -- the same guard every other caller has.
     resolveEffectiveHost: host => applyGroupDefaults(
       host,
-      resolveGroupDefaults(host.group, groupConfigs),
+      host.group ? resolveGroupDefaults(host.group, groupConfigs) : {},
     ),
   }), [hosts, customGroups, groupConfigs, proxyProfiles]);
 
