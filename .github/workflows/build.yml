@@ -356,6 +356,13 @@ jobs:
       - name: Build package
         env:
           ELECTRON_BUILDER_PUBLISH: "never"
+          # The renderer build peaks while Rollup minifies a multi-megabyte chunk
+          # graph, and Node's default old-space ceiling aborts the process (exit
+          # 134) rather than slowing down. macos-latest has the least RAM of the
+          # three runners, so it is the one that hits the ceiling first. The pack
+          # scripts re-set NODE_OPTIONS via cross-env, so this reaches `vite
+          # build` and leaves electron-builder exactly as it was.
+          NODE_OPTIONS: --max-old-space-size=8192
         run: npm run ${{ matrix.pack_script }}
 
       - name: Test packaged SSH cipher negotiation
