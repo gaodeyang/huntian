@@ -177,6 +177,79 @@ flowchart TD
 >
 > 这一节描述的是产品定义与实现规格。完整规格（产品定位与决策、实现规格、架构、长期记忆、交互协议）保存在内部文档库，不随本仓库公开。
 
+## 架构
+
+一句话概括：**界面提供能力，目录决定谁能调用，闸门决定这一次能不能跑，运行时把结果记下来。**
+
+```mermaid
+flowchart TD
+    subgraph TURN["运行时 · 一轮对话就是一个事件流"]
+        PREP["准备上下文<br/>压缩 · 注入记忆 · 注入计划状态"]
+        MODEL["模型推理<br/>onReasoning 洋葱包裹"]
+        CALL["工具调用<br/>onActing 洋葱包裹"]
+        FILL["回填 tool_result"]
+        REPLY["整理回答"]
+        PREP --> MODEL --> CALL --> FILL
+        FILL -->|"还有下一轮"| MODEL
+        FILL -->|"没有工具调用"| REPLY
+    end
+
+    subgraph GATE["决策 · 闸门在外，授权在内"]
+        PM["计划闸门<br/>有活跃计划时禁直接写"]
+        PE["权限引擎 · 五段求值"]
+        AG["审批闸门<br/>查已存授权 → 弹卡<br/>（权限中间件内部的一步）"]
+        PM --> PE --> AG
+    end
+
+    subgraph CAP["能力 · 界面有的它就有"]
+        CAT["能力目录<br/>策略标记 · 出现界面"]
+        EQUIP["本会话装备的子集"]
+        DECL["每轮重建工具声明"]
+        CAT --> EQUIP --> DECL
+    end
+
+    subgraph EXE["执行 · 三段进程"]
+        PRELOAD["preload<br/>window.huntian"]
+        MAIN["主进程<br/>ipcMain"]
+        WORKER["utilityProcess<br/>终端 worker"]
+        BOX["目标机器"]
+        PRELOAD --> MAIN --> WORKER --> BOX
+    end
+
+    subgraph STORE["状态 · 真相来源"]
+        PS["计划存储"]
+        AU["审计日志<br/>可导出回放"]
+        ME["长期记忆<br/>按目标机 IP 分区"]
+    end
+
+    USER["你的一句运维诉求"]
+    EXEC["执行工具"]
+    SYN["合成 execution-denied"]
+
+    USER --> PREP
+    DECL --> CALL
+    CALL --> PM
+    PM -->|"放行"| PE
+    PE -->|"allow"| EXEC
+    PE -->|"ask"| AG
+    AG -->|"你点了允许"| EXEC
+    PM -->|"拒绝"| SYN
+    PE -->|"deny"| SYN
+    AG -->|"你点了拒绝"| SYN
+    SYN --> FILL
+    EXEC --> PRELOAD
+    PREP -.-> ME
+    PREP -.-> PS
+    CALL -.-> AU
+```
+
+读这张图有四个要点：
+
+- **能力只有一份。** 界面上的按钮和模型能调的工具来自同一份能力目录；模型能调的你也能点，反之亦然。差异只在"本会话装备了哪些"。
+- **闸门是洋葱，不是并列。** 每次工具调用从外往里依次穿过**计划闸门 → 权限引擎**，最后才碰到执行器；审批闸门不是洋葱的第三层，它是**权限中间件内部的一步**——引擎判出"要问一下"之后、真正弹卡之前才去查你存过的授权。任何一层都可以否决，最外层的审计看得见每一次，包括被里层否决的。
+- **执行不在主进程。** 工具调用经 preload 到主进程的 ipcMain，真正的 SSH/SFTP/PTY 跑在独立的 utilityProcess 里——一个会话崩了不会带走别的会话。
+- **状态是真相来源，不是事件回放。** 计划状态、审计、长期记忆各自有一份持久化的真相，界面和 agent 都从它读，不从对话里猜。
+
 ## 能力一览
 
 | 能力 | 一句话 |
@@ -239,13 +312,17 @@ flowchart TD
     MW --> MODEL["调用模型 · 流式读取片段"]
     MODEL --> HAS{"有工具调用？"}
     HAS -->|"否"| FINAL["整理最终回答"]
-    HAS -->|"是"| CALL["逐个工具调用"]
-    CALL --> PERM["权限引擎 · 五段求值"]
+    HAS -->|"是"| ONION["中间件洋葱 onActing<br/>审计 › 计划闸门 › 结果淘汰 › 权限"]
+    ONION --> PM{"计划闸门<br/>有活跃计划时的直接写？"}
+    PM -->|"是"| DENY["合成拒绝结果"]
+    PM -->|"否"| PERM["权限引擎 · 五段求值"]
     PERM --> GATE{"决策"}
-    GATE -->|"DENY"| DENY["合成拒绝结果"]
-    GATE -->|"ASK"| APPROVAL{"用户审批"}
+    GATE -->|"DENY"| DENY
+    GATE -->|"ASK"| GRANT{"已存授权命中？<br/>自检来源除外"}
+    GRANT -->|"是"| EXEC["执行工具"]
+    GRANT -->|"否"| APPROVAL{"用户审批"}
     APPROVAL -->|"拒绝"| DENY
-    APPROVAL -->|"允许"| EXEC["执行工具"]
+    APPROVAL -->|"允许"| EXEC
     GATE -->|"ALLOW"| EXEC
     EXEC --> OUT["工具结果<br/>超量则溢出到 tool_output_read"]
     DENY --> OUT
@@ -305,26 +382,53 @@ agent 不会一次拿到全部能力：它按会话**装备**一个能力子集�
 
 ```mermaid
 flowchart TD
-    C["一次工具调用"] --> S1{"① 工具自检<br/>（不可绕过）"}
-    S1 -->|"判为高危"| D1["拒绝 · 来源 self-check"]
-    S1 -->|"判为可疑"| A1["标记为待询问"]
-    S1 -->|"通过"| S2{"② DENY 规则"}
-    S2 -->|"命中"| D2["拒绝 · 来源 rule<br/>压过一切已存授权"]
-    S2 -->|"未命中"| S3{"③ ASK 规则"}
-    S3 -->|"命中"| GRANT{"已存授权命中？"}
-    GRANT -->|"是"| ALLOW["放行"]
-    GRANT -->|"否"| ASK["弹审批卡"]
-    S3 -->|"未命中"| S4{"④ ALLOW 规则 / 计划授权"}
-    S4 -->|"命中"| ALLOW
-    S4 -->|"未命中"| S5{"⑤ 模式默认"}
-    S5 -->|"observer"| OBS["写操作拒绝 · 只读放行"]
-    S5 -->|"confirm"| CON["写操作询问 · 只读放行"]
-    S5 -->|"accept-edits"| ACC["已批准范围放行 · 其余询问"]
-    S5 -->|"bypass"| BYP["直接放行"]
-    A1 --> ASK
+    subgraph ENGINE["权限引擎 · 五段求值"]
+        C["一次工具调用"] --> S1{"① 工具自检<br/>（不可绕过）"}
+        S1 -->|"判为高危"| D1["拒绝 · self-check"]
+        S1 -->|"通过或可疑"| S2{"② DENY 规则"}
+        S2 -->|"命中"| D2["拒绝 · rule"]
+        S2 -->|"未命中"| SELF{"自检判为可疑？"}
+        SELF -->|"是"| ASKSC["询问 · self-check"]
+        SELF -->|"否"| S3{"③ ASK 规则"}
+        S3 -->|"命中"| ASKR["询问 · rule"]
+        S3 -->|"未命中"| S4{"④ ALLOW 规则"}
+        S4 -->|"命中"| ALLOWR["放行 · rule"]
+        S4 -->|"未命中"| PG{"计划授权命中？<br/>一次性 · 与冻结调用逐字匹配"}
+        PG -->|"是"| ALLOWP["放行 · plan-grant"]
+        PG -->|"否"| S5{"⑤ 模式默认"}
+        S5 -->|"observer · 只读"| ALLOWM["放行 · mode"]
+        S5 -->|"observer · 写"| DENYM["拒绝 · mode"]
+        S5 -->|"confirm · 只读"| ALLOWM
+        S5 -->|"confirm · 写"| ASKM["询问 · mode"]
+        S5 -->|"accept-edits · 范围内"| ALLOWM
+        S5 -->|"accept-edits · 范围外"| ASKM
+        S5 -->|"bypass"| ALLOWM
+    end
+
+    ALLOWR --> EXEC
+    ALLOWP --> EXEC
+    ALLOWM --> EXEC
+    ASKSC --> GATE
+    ASKR --> GATE
+    ASKM --> GATE
+    GATE{"审批闸门<br/>已存授权命中？<br/>自检来源除外"} -->|"命中"| ALLOWG["放行 · 不弹卡"]
+    GATE -->|"未命中"| CARD["弹审批卡"]
+    ALLOWG --> EXEC
+    CARD -->|"你点了允许"| EXEC
+    CARD -->|"你点了拒绝"| SYN["合成 execution-denied"]
+    D1 --> SYN
+    D2 --> SYN
+    DENYM --> SYN
+    EXEC["执行工具"]
 ```
 
-顺序就是全部要点：**DENY 压过你曾经点过的"总是允许"**，自检压过一切。你记住的授权只在第 3 段（ASK）被查询——也就是说，一条 DENY 规则能真正把某类命令挡住，而不是被一次误点的授权永久放行。
+顺序就是全部要点：**DENY 压过你曾经点过的"总是允许"**，自检压过一切。
+
+这里有一处特别容易看错，值得说清楚：**你记住的授权不在这五段里的任何一段。** 它不在权限引擎中，而是在引擎判出"要问一下"之后、真正弹卡之前的那一层——审批闸门——去查的。三条推论：
+
+- 一条 DENY 规则能真正把某类命令挡住，**不是因为**授权"只在第 3 段被查"，而是因为引擎在查授权之前就返回了拒绝，根本走不到查授权那一步。
+- 已存授权对**任何一次询问**都生效——规则命中的询问、模式默认落到询问，都一样；它不是只在第 3 段被查。
+- 唯一的例外是**工具自检**判出的询问：那条路径显式跳过已存授权。所以"总是允许"永远买不到自检的豁免，这是自检"不可绕过"这句话真正的落点。
 
 一条规则由这些字段组成：
 
@@ -573,7 +677,9 @@ flowchart TD
 - `onActing` 包住每一次工具调用，可以**否决**（跳过）或改写结果
 - `onSystemPrompt` 按注册顺序串成一条流水线
 
-已落位的中间件：权限、计划闸门、结果淘汰、审计、记忆注入。
+已落位的中间件，`onActing` 这条洋葱**由外到内**是：**审计 → 计划闸门 → 结果淘汰 → 权限**。长期记忆挂在 `onReasoning` 上（读一次索引，注入一条 system 消息），`INSTRUCTIONS.md` 挂在 `onSystemPrompt` 上，两者都不进这条洋葱——它们改的是**发出去的话**，不是**能不能动手**。
+
+注册顺序即洋葱顺序——**最后注册的在外层**，而两个位置不是随手放的：审计放最后，是为了让它看得见每一次调用，包括被里层否决掉的那些；计划闸门排在权限之外，是为了让它先否决，免得权限引擎去消耗一次性授权、或者为此弹出一张不该弹的卡。
 
 ## 上下文与成本
 
