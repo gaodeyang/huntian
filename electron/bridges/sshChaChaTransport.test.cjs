@@ -6,12 +6,25 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { Server } = require("ssh2");
+const { sanitizeNodeOptionsForElectron } = require("../launchEnv.cjs");
 
 const CHACHA = "chacha20-poly1305@openssh.com";
 const AES = "aes128-gcm@openssh.com";
 const root = path.resolve(__dirname, "../..");
 const { privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
 const hostKey = privateKey.export({ type: "pkcs1", format: "pem" });
+
+// Electron refuses to start when NODE_OPTIONS carries a flag it rejects
+// (e.g. --openssl-legacy-provider, which shell profiles set for older Node
+// tooling). The app strips those on launch; the child here needs the same
+// treatment or it dies before it can report anything.
+function electronChildEnv() {
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+  const nodeOptions = sanitizeNodeOptionsForElectron(env.NODE_OPTIONS);
+  if (nodeOptions === undefined) delete env.NODE_OPTIONS;
+  else env.NODE_OPTIONS = nodeOptions;
+  return env;
+}
 
 async function connect(t, {
   serverCiphers = [CHACHA],
@@ -63,7 +76,7 @@ async function connect(t, {
     : path.resolve(process.env.HUNTIAN_SSH_TEST_RUNTIME || process.execPath);
   const child = spawn(runtime, ["scripts/fixtures/ssh-chacha-client.cjs"], {
     cwd: root,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    env: electronChildEnv(),
     stdio: ["pipe", "pipe", "pipe"],
   });
   t.after(() => child.kill());

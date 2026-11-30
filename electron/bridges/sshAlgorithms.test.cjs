@@ -2,7 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { KexInit, HANDLERS: KEX_HANDLERS } = require("../../node_modules/ssh2/lib/protocol/kex.js");
-const { COMPAT, COMPAT_CHECKS, MESSAGE } = require("../../node_modules/ssh2/lib/protocol/constants.js");
+const SSH2_CONSTANTS = require("../../node_modules/ssh2/lib/protocol/constants.js");
+const { COMPAT, COMPAT_CHECKS, MESSAGE } = SSH2_CONSTANTS;
 
 const sshBridge = require("./sshBridge.cjs");
 const sftpBridge = require("./sftpBridge.cjs");
@@ -21,6 +22,28 @@ const ASSUMED_SUPPORTED_GROUPS = ["modp14", "modp16", "modp18"];
 function resetSupportCache() {
   sshBridge._resetAlgorithmSupportCacheForTests?.();
   sftpBridge._resetAlgorithmSupportCacheForTests?.();
+}
+
+// ssh2 validates the offered algorithm list against its own SUPPORTED_CIPHER
+// and throws "Unsupported algorithm: ..." before the handshake starts when an
+// entry is missing — one stale entry takes down every connection, not just the
+// ones that wanted that cipher. Stubbing that list reproduces a runtime whose
+// ssh2 build cannot run ChaCha20: an unapplied patches/ssh2+1.17.0.patch
+// under Electron's BoringSSL.
+function withSsh2SupportedCiphers(ciphers, callback) {
+  const original = SSH2_CONSTANTS.SUPPORTED_CIPHER;
+  SSH2_CONSTANTS.SUPPORTED_CIPHER = ciphers;
+  resetSupportCache();
+  try {
+    return callback();
+  } finally {
+    SSH2_CONSTANTS.SUPPORTED_CIPHER = original;
+    resetSupportCache();
+  }
+}
+
+function withoutChacha20() {
+  return SSH2_CONSTANTS.SUPPORTED_CIPHER.filter((cipher) => cipher !== "chacha20-poly1305@openssh.com");
 }
 
 function withAlgorithmRuntime({
@@ -168,6 +191,53 @@ for (const [label, buildAlgorithms] of [
       assert.deepEqual(buildAlgorithms(false, {
         algorithmOverrides: { cipher: ["chacha20-poly1305@openssh.com"] },
       }).cipher, ["chacha20-poly1305@openssh.com"]);
+    });
+  });
+
+  test(`${label} only offers ciphers ssh2 itself accepts`, () => {
+    withAlgorithmRuntime({}, () => {
+      for (const cipher of buildAlgorithms(false).cipher) {
+        assert.ok(
+          SSH2_CONSTANTS.SUPPORTED_CIPHER.includes(cipher),
+          `${cipher} is rejected by ssh2 — offering it fails every connection`,
+        );
+      }
+    });
+  });
+
+  test(`${label} drops chacha20 when the ssh2 build cannot run it`, () => {
+    // The repo's ssh2 patch keeps chacha20-poly1305@openssh.com alive under
+    // Electron's BoringSSL and ships a pure-JS primitive for it. Without that
+    // patch ssh2 has no ChaCha20 at all — and offering it anyway makes ssh2
+    // throw "Unsupported algorithm" before the handshake, which takes down
+    // every connection instead of just the ChaCha20 ones.
+    withAlgorithmRuntime({}, () => {
+      withSsh2SupportedCiphers(withoutChacha20(), () => {
+        const algorithms = buildAlgorithms(false);
+
+        assert.equal(algorithms.cipher.includes("chacha20-poly1305@openssh.com"), false);
+        assert.ok(algorithms.cipher.includes("aes256-ctr"));
+        for (const cipher of algorithms.cipher) {
+          assert.ok(
+            SSH2_CONSTANTS.SUPPORTED_CIPHER.includes(cipher),
+            `${cipher} is rejected by ssh2`,
+          );
+        }
+      });
+    });
+  });
+
+  test(`${label} an explicit chacha20-only override degrades to ssh2's defaults`, () => {
+    // An empty cipher list is safe: ssh2 falls back to its own default list.
+    // A non-empty list naming an unsupported cipher is the hard failure.
+    withAlgorithmRuntime({}, () => {
+      withSsh2SupportedCiphers(withoutChacha20(), () => {
+        const algorithms = buildAlgorithms(false, {
+          algorithmOverrides: { cipher: ["chacha20-poly1305@openssh.com"] },
+        });
+
+        assert.deepEqual(algorithms.cipher, []);
+      });
     });
   });
 

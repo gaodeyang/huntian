@@ -8,9 +8,13 @@ const FIXED_DH_GROUP_BY_KEX = Object.freeze({
   "diffie-hellman-group18-sha512": "modp18",
 });
 
+const CHACHA20_POLY1305 = "chacha20-poly1305@openssh.com";
+
 const CIPHER_SSL_NAME_BY_ALGORITHM = Object.freeze({
-  // Patched ssh2 supplies original ChaCha20 when Electron/BoringSSL lacks it.
-  // Do not filter this SSH cipher against the OpenSSL-only inventory.
+  // ChaCha20 is deliberately absent: the patched ssh2 supplies an original
+  // ChaCha20 primitive when Electron/BoringSSL lacks the native cipher, so
+  // it cannot be judged by the OpenSSL-only inventory. It is gated on ssh2's
+  // own list instead — see ssh2SupportedCiphers().
   "aes128-gcm@openssh.com": "aes-128-gcm",
   "aes256-gcm@openssh.com": "aes-256-gcm",
   "aes128-gcm": "aes-128-gcm",
@@ -26,6 +30,10 @@ const CIPHER_SSL_NAME_BY_ALGORITHM = Object.freeze({
 
 let _md5Supported = null;
 let _supportedCiphers = null;
+let _ssh2SupportedCiphers = null;
+// One-shot notice for a dropped cipher; deliberately not part of the reset
+// below, which only forgets what the runtime reported.
+let chacha20DropWarned = false;
 const dhGroupSupport = new Map();
 
 // MODP groups that every SSH runtime we target supports, so we skip the
@@ -77,9 +85,47 @@ function supportedCiphers() {
   return _supportedCiphers;
 }
 
+/**
+ * The cipher list ssh2 itself accepts.
+ *
+ * ssh2 validates every offered algorithm against its own SUPPORTED_CIPHER
+ * list and throws "Unsupported algorithm: ..." before the handshake even
+ * starts when one is missing — one stale entry takes down every connection,
+ * not just the ones that wanted that cipher.
+ *
+ * That list is filtered against crypto.getCiphers() when ssh2 loads, so under
+ * Electron's BoringSSL it drops chacha20-poly1305@openssh.com — unless
+ * patches/ssh2+1.17.0.patch is applied, which keeps the cipher and ships a
+ * pure-JS ChaCha20 primitive for it. The offer is therefore gated on ssh2's
+ * own list rather than assumed: without the patch the cipher is simply not
+ * offered (the connection still negotiates AES), with it ChaCha20 stays.
+ */
+function ssh2SupportedCiphers() {
+  if (_ssh2SupportedCiphers === null) {
+    try {
+      _ssh2SupportedCiphers = new Set(require("ssh2/lib/protocol/constants").SUPPORTED_CIPHER);
+    } catch {
+      _ssh2SupportedCiphers = new Set();
+    }
+  }
+  return _ssh2SupportedCiphers;
+}
+
 function filterRuntimeUnsupportedCiphers(cipherAlgorithms) {
   const ciphers = supportedCiphers();
   return cipherAlgorithms.filter((algo) => {
+    if (algo === CHACHA20_POLY1305) {
+      const supported = ssh2SupportedCiphers().has(algo);
+      if (!supported && !chacha20DropWarned) {
+        chacha20DropWarned = true;
+        console.warn(
+          "[SSH] ChaCha20 disabled: this ssh2 build cannot run "
+          + "chacha20-poly1305@openssh.com (patches/ssh2+1.17.0.patch is not applied). "
+          + "AES and GCM ciphers are still offered.",
+        );
+      }
+      return supported;
+    }
     const sslName = CIPHER_SSL_NAME_BY_ALGORITHM[algo];
     return !sslName || ciphers.has(sslName);
   });
@@ -90,7 +136,7 @@ function buildBaseAlgorithms() {
     cipher: filterRuntimeUnsupportedCiphers([
       "aes128-gcm@openssh.com", "aes256-gcm@openssh.com",
       "aes128-ctr", "aes192-ctr", "aes256-ctr",
-      "chacha20-poly1305@openssh.com",
+      CHACHA20_POLY1305,
     ]),
     kex: filterSupportedFixedDhKex([
       "curve25519-sha256", "curve25519-sha256@libssh.org",
@@ -292,6 +338,7 @@ function buildSftpAlgorithms(legacyEnabled, options = {}) {
 function _resetAlgorithmSupportCacheForTests() {
   _md5Supported = null;
   _supportedCiphers = null;
+  _ssh2SupportedCiphers = null;
   dhGroupSupport.clear();
 }
 
