@@ -1,9 +1,23 @@
 import type { GroupConfig, Host } from './models';
 import { migrateDeprecatedFontOverride } from '../infrastructure/config/fonts';
+import { listClusters } from './fleetCluster';
 import {
   getActiveGlobalDefaultProxyProfileId,
   normalizeGlobalDefaultProxyProfileId,
 } from './globalDefaultProxy';
+
+/**
+ * The group fields the group details panel does not edit.
+ *
+ * The panel rebuilds a group config from its own form, and a field it omits
+ * is a field it clears — so anything it does not own has to be carried over
+ * explicitly, or it is dropped the next time somebody saves that panel. A
+ * cluster that vanishes silently is a release target that stops existing.
+ *
+ * A field added to `GroupConfig` must be claimed here or written by the
+ * panel; `components/GroupDetailsPanel.test.tsx` guards that.
+ */
+export const GROUP_FIELDS_CARRIED_OVER = ['tags', 'clusters', 'loginScriptId'] as const;
 
 /**
  * Migrate deprecated primary-font ids out of a GroupConfig's
@@ -22,9 +36,19 @@ export function sanitizeGroupConfig(config: GroupConfig): GroupConfig {
   const next = hasLegacyPasswordOnlyCredentials
     ? { ...migrated, authMethod: 'password' as const }
     : migrated;
-  if (!Object.prototype.hasOwnProperty.call(next, 'singleChannelSsh')) return next;
-  const cleaned = { ...next };
-  delete (cleaned as { singleChannelSsh?: unknown }).singleChannelSsh;
+  const cleaned: GroupConfig = { ...next };
+  if (Object.prototype.hasOwnProperty.call(cleaned, 'singleChannelSsh')) {
+    delete (cleaned as { singleChannelSsh?: unknown }).singleChannelSsh;
+  }
+  // The fleet's clusters come out of the vault file, where they can be
+  // hand-edited or imported from another client, so their shape is normalized
+  // here rather than trusted. Membership drift is a separate matter and is
+  // resolved against the vault when a cluster is read.
+  if (Array.isArray(cleaned.clusters)) {
+    const clusters = listClusters(cleaned);
+    if (clusters.length > 0) cleaned.clusters = clusters;
+    else delete cleaned.clusters;
+  }
   return cleaned;
 }
 

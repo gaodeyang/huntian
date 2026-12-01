@@ -897,3 +897,29 @@ test("applyGroupDefaults reads the active global default when callers omit it", 
 
   assert.equal(getActiveGlobalDefaultProxyProfileId(), undefined);
 });
+
+test("sanitizeGroupConfig normalizes the fleet's clusters", () => {
+  const cleaned = sanitizeGroupConfig({
+    path: "prod",
+    clusters: [
+      { id: "c1", name: "web", hostIds: ["h1", "h1"] },
+      { id: "", name: "broken", hostIds: [] },
+    ],
+  } as GroupConfig);
+
+  assert.deepEqual(cleaned.clusters, [{ id: "c1", name: "web", hostIds: ["h1"] }]);
+});
+
+test("sanitizeGroupConfig drops an unreadable cluster list entirely", () => {
+  const cleaned = sanitizeGroupConfig({
+    path: "prod",
+    clusters: [{ id: "", name: "broken", hostIds: [] }],
+  } as GroupConfig);
+
+  assert.equal("clusters" in cleaned, false);
+});
+
+test("sanitizeGroupConfig keeps the group's own tags", () => {
+  const cleaned = sanitizeGroupConfig({ path: "prod", tags: ["env=prod", "team=infra"] });
+  assert.deepEqual(cleaned.tags, ["env=prod", "team=infra"]);
+});

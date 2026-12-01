@@ -15,6 +15,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useI18n } from "../application/i18n/I18nProvider";
 import { customThemeStore } from "../application/state/customThemeStore";
 import {
+  GROUP_FIELDS_CARRIED_OVER,
   hasManualGroupSshCredentials,
   hasManualGroupTelnetCredentials,
   resolveGroupDefaults,
@@ -557,7 +558,21 @@ const GroupDetailsPanel: React.FC<GroupDetailsPanelPropsWithResize> = ({
       ? `${parentGroup}/${trimmedName}`
       : trimmedName;
 
+    // The fleet's own group data is not edited in this panel, so it is
+    // carried over untouched. A group config rebuilt field by field would
+    // otherwise drop the clusters and the tags every time somebody saved the
+    // panel — and a cluster that vanishes silently is a release target that
+    // stops existing.
+    const carriedOver = GROUP_FIELDS_CARRIED_OVER.reduce<Partial<GroupConfig>>((acc, field) => {
+      const value = config?.[field];
+      if (value !== undefined) {
+        (acc as Record<string, unknown>)[field] = value;
+      }
+      return acc;
+    }, {});
+
     const result: GroupConfig = {
+      ...carriedOver,
       path: newPath,
       // Editing defaults or notes must not change the group's manual position.
       ...(config?.order !== undefined && { order: config.order }),

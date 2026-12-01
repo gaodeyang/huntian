@@ -435,11 +435,36 @@ export interface GroupNode {
   totalHostCount?: number;
 }
 
+/**
+ * A named subset of one group — the fleet's cluster.
+ *
+ * The group is the pool; a cluster is a part of it that has its own name and
+ * its own membership, and it is a release target in its own right. Clusters
+ * MAY overlap: one machine can sit in `web-01` and in `canary-2026-11` at the
+ * same time, because a membership is a fact about the fleet rather than a
+ * partition of it.
+ */
+export interface GroupCluster {
+  id: string;
+  name: string;
+  /**
+   * The machines in this cluster. A machine outside the owning group is not a
+   * member of it — see `resolveCluster` in `domain/fleetCluster.ts`, which
+   * reports the discrepancy rather than dropping it silently.
+   */
+  hostIds: string[];
+  notes?: string;
+}
+
 /** Default configuration for a group. Hosts in this group inherit these values when not explicitly set. */
 export interface GroupConfig {
   path: string;
   /** Markdown notes for this group only; not inherited by hosts or subgroups. */
   notes?: string;
+  /** Free-form tags for this group; the fleet filters machines by them. */
+  tags?: string[];
+  /** The named subsets of this group — the fleet's clusters. */
+  clusters?: GroupCluster[];
   order?: number;
   username?: string;
   password?: string;

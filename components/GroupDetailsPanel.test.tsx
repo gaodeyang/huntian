@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
+import { GROUP_FIELDS_CARRIED_OVER } from "../domain/groupConfig.ts";
 import {
   hasGroupSshFields,
   hasGroupTelnetFields,
@@ -9,6 +12,52 @@ import {
   selectGroupSshIdentity,
   selectGroupTelnetIdentity,
 } from "./GroupDetailsPanel.tsx";
+
+/** The field names of an interface body in a source file. */
+function interfaceFields(source: string, name: string): string[] {
+  const start = source.indexOf(`export interface ${name} {`);
+  assert.notEqual(start, -1, `${name} is not in the source`);
+  const body = source.slice(start);
+  const end = body.indexOf("\n}");
+  assert.notEqual(end, -1, `${name} has no closing brace`);
+  const fields: string[] = [];
+  for (const line of body.slice(0, end).split("\n")) {
+    const match = /^\s*([a-zA-Z]\w*)\??:/.exec(line);
+    if (match) fields.push(match[1]);
+  }
+  return fields;
+}
+
+/** The property keys of an object literal that starts at a marker. */
+function objectLiteralKeys(source: string, marker: string): Set<string> {
+  const start = source.indexOf(marker);
+  assert.notEqual(start, -1, `${marker} is not in the source`);
+  const body = source.slice(start + marker.length);
+  const open = body.indexOf("{");
+  assert.notEqual(open, -1, `${marker} has no object literal`);
+  let depth = 0;
+  let close = -1;
+  for (let index = open; index < body.length; index += 1) {
+    if (body[index] === "{") depth += 1;
+    else if (body[index] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        close = index;
+        break;
+      }
+    }
+  }
+  assert.notEqual(close, -1, `${marker} has no closing brace`);
+  const block = body.slice(open, close + 1);
+  const keys = new Set<string>();
+  const pattern = /([a-zA-Z]\w*)\s*:/g;
+  let match = pattern.exec(block);
+  while (match) {
+    keys.add(match[1]);
+    match = pattern.exec(block);
+  }
+  return keys;
+}
 
 test("GroupDetailsPanel treats an empty SSH identity as an explicit setting", () => {
   assert.equal(hasGroupSshFields({ identityId: "" }), true);
@@ -114,4 +163,31 @@ test("GroupDetailsPanel shows saved child manual credentials instead of a parent
     ),
     undefined,
   );
+});
+
+/**
+ * The panel rebuilds a group config from its own form, so a field it does not
+ * write is a field it drops. This guard reads the model and the panel and
+ * asserts that every field is either written by the panel or explicitly
+ * carried over — a field added to GroupConfig without one of the two is
+ * silently lost the next time somebody saves that panel.
+ */
+test("GroupDetailsPanel claims every group field, or carries it over", () => {
+  const models = readFileSync(
+    fileURLToPath(new URL("../domain/models/connection.ts", import.meta.url)),
+    "utf8",
+  );
+  const panel = readFileSync(
+    fileURLToPath(new URL("./GroupDetailsPanel.tsx", import.meta.url)),
+    "utf8",
+  );
+
+  const modelFields = interfaceFields(models, "GroupConfig");
+  const writtenFields = objectLiteralKeys(panel, "const result: GroupConfig =");
+  const carried = new Set<string>(GROUP_FIELDS_CARRIED_OVER);
+
+  const unclaimed = modelFields.filter(
+    (field) => !writtenFields.has(field) && !carried.has(field),
+  );
+  assert.deepEqual(unclaimed, []);
 });
