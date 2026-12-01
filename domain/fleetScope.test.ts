@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import {
+  FLEET_UNGROUPED_SCOPE,
+  collectScopePaths,
+  collectScopePathsFromGroups,
+  hostInScope,
+  hostScopePath,
+  hostsInScope,
+  scopeContainsGroup,
+  scopeStorageKey,
+  topLevelGroupPath,
+} from './fleetScope';
+import type { Host } from './models';
+
+const host = (id: string, group?: string): Host => ({
+  id,
+  label: id,
+  hostname: `${id}.example.com`,
+  username: 'root',
+  protocol: 'ssh',
+  tags: [],
+  os: 'linux',
+  ...(group ? { group } : {}),
+});
+
+describe('the top-level group', () => {
+  it('is the first segment of the path, not the whole path', () => {
+    assert.equal(topLevelGroupPath('prod'), 'prod');
+    assert.equal(topLevelGroupPath('prod/web'), 'prod');
+    assert.equal(topLevelGroupPath('prod/web/eu'), 'prod');
+    assert.equal(topLevelGroupPath('prod/db'), 'prod');
+    assert.equal(topLevelGroupPath('staging/web'), 'staging');
+  });
+
+  it('tolerates the slashes and spaces a hand-edited path carries', () => {
+    assert.equal(topLevelGroupPath(' prod / web '), 'prod');
+    assert.equal(topLevelGroupPath('prod\\web'), 'prod');
+  });
+
+  it('is empty for a machine with no group', () => {
+    assert.equal(topLevelGroupPath(''), FLEET_UNGROUPED_SCOPE);
+    assert.equal(topLevelGroupPath('   '), FLEET_UNGROUPED_SCOPE);
+    assert.equal(topLevelGroupPath(undefined), FLEET_UNGROUPED_SCOPE);
+    assert.equal(topLevelGroupPath(null), FLEET_UNGROUPED_SCOPE);
+  });
+});
+
+describe('the scope of a machine', () => {
+  it('follows the machine into its environment', () => {
+    assert.equal(hostScopePath(host('h1', 'prod/web')), 'prod');
+    assert.equal(hostScopePath(host('h2')), FLEET_UNGROUPED_SCOPE);
+  });
+
+  it('holds only the machines of its own environment', () => {
+    const hosts = [host('h1', 'prod/web'), host('h2', 'staging'), host('h3')];
+    assert.deepEqual(hostsInScope(hosts, 'prod').map(entry => entry.id), ['h1']);
+    assert.deepEqual(hostsInScope(hosts, 'staging').map(entry => entry.id), ['h2']);
+    assert.deepEqual(hostsInScope(hosts, FLEET_UNGROUPED_SCOPE).map(entry => entry.id), ['h3']);
+  });
+
+  it('answers membership one machine at a time', () => {
+    assert.equal(hostInScope(host('h1', 'prod/web'), 'prod'), true);
+    assert.equal(hostInScope(host('h1', 'prod/web'), 'staging'), false);
+  });
+});
+
+describe('what a scope contains', () => {
+  it('holds every group nested under it', () => {
+    assert.equal(scopeContainsGroup('prod', 'prod'), true);
+    assert.equal(scopeContainsGroup('prod', 'prod/web'), true);
+    assert.equal(scopeContainsGroup('prod', 'prod/web/eu'), true);
+    assert.equal(scopeContainsGroup('prod', 'production'), false);
+    assert.equal(scopeContainsGroup('prod', 'staging/web'), false);
+  });
+
+  it('does not let the ungrouped scope swallow every other one', () => {
+    assert.equal(scopeContainsGroup(FLEET_UNGROUPED_SCOPE, FLEET_UNGROUPED_SCOPE), true);
+    assert.equal(scopeContainsGroup(FLEET_UNGROUPED_SCOPE, 'prod'), false);
+  });
+});
+
+describe('the scopes a fleet has', () => {
+  it('are the environments its machines live in, ungrouped first', () => {
+    const scopes = collectScopePaths([
+      host('h1', 'staging/web'),
+      host('h2', 'prod/web'),
+      host('h3', 'prod/db'),
+      host('h4'),
+    ]);
+    assert.deepEqual(scopes, [FLEET_UNGROUPED_SCOPE, 'prod', 'staging']);
+  });
+
+  it('can be read off the group tree instead of the machines', () => {
+    assert.deepEqual(
+      collectScopePathsFromGroups(['prod/web', 'prod/db', 'staging', 'infra/zone']),
+      ['infra', 'prod', 'staging'],
+    );
+    assert.deepEqual(collectScopePathsFromGroups([]), []);
+  });
+});
+
+describe('the storage key of a scope', () => {
+  it('never lets two scopes share a key', () => {
+    assert.notEqual(scopeStorageKey('prod'), scopeStorageKey('production'));
+    assert.notEqual(scopeStorageKey('prod'), scopeStorageKey('prod web'));
+    assert.notEqual(scopeStorageKey('prod'), scopeStorageKey(FLEET_UNGROUPED_SCOPE));
+    // A group named like the ungrouped scope still gets its own key.
+    assert.notEqual(scopeStorageKey('ungrouped'), scopeStorageKey(FLEET_UNGROUPED_SCOPE));
+  });
+
+  it('is the same for every path inside one scope', () => {
+    assert.equal(scopeStorageKey('prod'), scopeStorageKey('prod/web'));
+  });
+});

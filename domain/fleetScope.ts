@@ -1,0 +1,100 @@
+/**
+ * The fleet's unit of isolation: the top-level group.
+ *
+ * `prod/web` and `prod/db` are one environment — the same release cadence, the
+ * same operators, the same set of shared secrets — so what the fleet learns
+ * about them is learned together. `staging` is another environment. The fleet
+ * therefore keeps its own state (the canvas layout, the release history, the
+ * agent's memory of the machines) per top-level group, so that nothing learned
+ * in one environment is offered in another.
+ *
+ * The scope is the FIRST segment of a group path, never the whole path: the
+ * group tree is a filing cabinet, and a cabinet is the unit, not the drawer.
+ * A machine with no group belongs to no environment, which is its own scope
+ * rather than a member of every one of them.
+ */
+
+import type { Host } from './models';
+
+/** The scope of the machines that belong to no group. */
+export const FLEET_UNGROUPED_SCOPE = '';
+
+/** The first segment of a group path — the environment the group lives in. */
+export function topLevelGroupPath(groupPath: string | null | undefined): string {
+  if (typeof groupPath !== 'string') return FLEET_UNGROUPED_SCOPE;
+  const segments = groupPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(part => part.trim())
+    .filter(Boolean);
+  return segments[0] ?? FLEET_UNGROUPED_SCOPE;
+}
+
+/** The environment a machine belongs to. */
+export function hostScopePath(host: Pick<Host, 'group'>): string {
+  return topLevelGroupPath(host.group);
+}
+
+/**
+ * Whether a group path lives in a scope.
+ *
+ * The ungrouped scope holds the ungrouped group only: it is the absence of an
+ * environment, not an environment that contains every other one.
+ */
+export function scopeContainsGroup(scopePath: string, groupPath: string): boolean {
+  const scope = topLevelGroupPath(scopePath);
+  const group = topLevelGroupPath(groupPath);
+  if (!scope) return !group;
+  return group === scope;
+}
+
+/** Whether a machine lives in a scope. */
+export function hostInScope(host: Pick<Host, 'group'>, scopePath: string): boolean {
+  return hostScopePath(host) === topLevelGroupPath(scopePath);
+}
+
+/** The scopes a set of machines spans, the ungrouped one first. */
+export function collectScopePaths(hosts: ReadonlyArray<Pick<Host, 'group'>>): string[] {
+  const scopes = new Set<string>();
+  for (const host of hosts) scopes.add(hostScopePath(host));
+  return Array.from(scopes).sort((a, b) => {
+    if (a === FLEET_UNGROUPED_SCOPE) return b === FLEET_UNGROUPED_SCOPE ? 0 : -1;
+    if (b === FLEET_UNGROUPED_SCOPE) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+/** The machines of a scope. */
+export function hostsInScope<T extends Pick<Host, 'group'>>(
+  hosts: readonly T[],
+  scopePath: string,
+): T[] {
+  const scope = topLevelGroupPath(scopePath);
+  return hosts.filter(host => hostScopePath(host) === scope);
+}
+
+/**
+ * The scopes a set of group paths spans — the environments the group tree
+ * actually has, whether or not a machine sits in them.
+ */
+export function collectScopePathsFromGroups(groupPaths: readonly string[]): string[] {
+  const scopes = new Set<string>();
+  for (const path of groupPaths) scopes.add(topLevelGroupPath(path));
+  return Array.from(scopes).sort((a, b) => {
+    if (a === FLEET_UNGROUPED_SCOPE) return b === FLEET_UNGROUPED_SCOPE ? 0 : -1;
+    if (b === FLEET_UNGROUPED_SCOPE) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+/**
+ * A storage key for a scope.
+ *
+ * `encodeURIComponent` is injective and escapes the separator, so two scopes
+ * can never land on the same key; the literal `scope:` prefix keeps the
+ * ungrouped scope (`scope:`) clear of a group that happens to be called
+ * `ungrouped`.
+ */
+export function scopeStorageKey(scopePath: string): string {
+  return `scope:${encodeURIComponent(topLevelGroupPath(scopePath))}`;
+}
