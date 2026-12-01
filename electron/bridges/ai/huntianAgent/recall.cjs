@@ -19,8 +19,9 @@
  */
 
 const { normalizeIp } = require("./scopeKey.cjs");
+const { environmentOf } = require("./memoryTarget.cjs");
 
-const SCOPE_BONUS = Object.freeze({ ip: 3.0, hostname: 2.0, "host-id": 1.0, user: 0.5 });
+const SCOPE_BONUS = Object.freeze({ ip: 3.0, hostname: 2.0, environment: 1.5, "host-id": 1.0, user: 0.5 });
 const KIND_BONUS = Object.freeze({ procedure: 1.5, preference: 1.5, feedback: 1.5, fact: 1.0 });
 const PINNED_BONUS = 2.0;
 const TAG_OVERLAP_WEIGHT = 0.8;
@@ -98,13 +99,26 @@ function matchesQuery(entry, query) {
  * Resolves which host scopes a turn may read, in descending trust:
  * exact IP → hostname → host id, then previousScopeKeys of the best match.
  * `index` is the parsed memory/index.json; returns [{ scopeKey, match }].
+ *
+ * `environment` is the top-level group the turn belongs to. A scope of another
+ * environment is never a candidate — what one environment learned is not
+ * offered in another. `allowUnowned` additionally admits partitions written
+ * before the environment axis existed, which have no owner yet; the store
+ * uses it to find the partition it may claim.
  */
-function resolveScopeCandidates(index, { serverIp, hostname, hostId } = {}) {
+function resolveScopeCandidates(index, { serverIp, hostname, hostId, environment, allowUnowned = false } = {}) {
   const scopes = index?.scopes ?? {};
   const hosts = index?.hosts ?? {};
   const out = [];
+  const segment = environmentOf(environment);
   const push = (scopeKey, match) => {
     if (typeof scopeKey !== "string" || !scopes[scopeKey]) return;
+    const scopeEnvironment = scopes[scopeKey].environment ?? null;
+    if (segment !== null && scopeEnvironment !== segment) {
+      // An unowned partition is claimable by the first environment that asks
+      // for it; a partition of another environment never is.
+      if (!allowUnowned || scopeEnvironment !== null) return;
+    }
     if (out.some((entry) => entry.scopeKey === scopeKey)) return;
     out.push({ scopeKey, match });
   };
@@ -124,21 +138,34 @@ function resolveScopeCandidates(index, { serverIp, hostname, hostId } = {}) {
       if ((scope?.hostnames ?? []).some((name) => String(name).toLowerCase() === wanted)) push(scopeKey, "hostname");
     }
   }
+  const hostRecord = findHostRecord(hosts, segment, hostId);
   if (hostId) {
     for (const [scopeKey, scope] of Object.entries(scopes)) {
       if ((scope?.hostIds ?? []).includes(hostId)) push(scopeKey, "host-id");
     }
-    const record = hosts[hostId];
-    if (record?.scopeKey) push(record.scopeKey, "host-id");
+    if (hostRecord?.scopeKey) push(hostRecord.scopeKey, "host-id");
   }
   // DHCP / re-IP fallback: previous partitions of every matched host entry.
   for (const record of Object.values(hosts)) {
-    const relevant = (hostId && hosts[hostId] === record)
+    const relevant = (hostId && hostRecord === record)
       || (canonicalIp && record.serverIp && normalizeIp(record.serverIp) === canonicalIp);
     if (!relevant) continue;
     for (const previous of record.previousScopeKeys ?? []) push(previous, "previous");
   }
   return out;
+}
+
+/**
+ * The routing-table record of a host. Inside an environment the key carries
+ * the environment, so the same machine in two environments has two records.
+ */
+function findHostRecord(hosts, segment, hostId) {
+  if (!hostId) return null;
+  if (segment !== null) {
+    const scoped = hosts[`${segment}@${hostId}`];
+    if (scoped) return scoped;
+  }
+  return hosts[hostId] ?? null;
 }
 
 /** Sorts scored entries by score (desc), then newest first. */

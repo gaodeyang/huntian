@@ -37,33 +37,42 @@ function sourceReturning(injection: HuntianMemoryInjection | undefined): { sourc
 
 const BOTH: HuntianMemoryInjection = {
   user: { heading: 'user', text: '- mem_u1 [preference] prefers UTC logs' },
+  environment: { scopeKey: 'prod@shared', heading: 'prod (shared)', text: '- mem_e1 [fact] deploys run on tuesday' },
   host: { scopeKey: 'ip4_10_0_0_21', match: 'ip', heading: 'web01 (10.0.0.21)', text: '- mem_h1 [fact] runs nginx 1.24' },
 };
 
-test('renderMemoryInjection returns null when both indexes are empty', () => {
-  assert.equal(renderMemoryInjection({ user: { heading: 'user', text: '  ' }, host: null }), null);
-  assert.equal(renderMemoryInjection({ user: { heading: 'user', text: '' }, host: { scopeKey: 'k', match: 'ip', heading: 'h', text: '' } }), null);
+test('renderMemoryInjection returns null when every index is empty', () => {
+  assert.equal(renderMemoryInjection({ user: { heading: 'user', text: '  ' }, environment: null, host: null }), null);
+  assert.equal(renderMemoryInjection({ user: { heading: 'user', text: '' }, environment: null, host: { scopeKey: 'k', match: 'ip', heading: 'h', text: '' } }), null);
 });
 
-test('renderMemoryInjection carries the staleness banner and both sections', () => {
+test('renderMemoryInjection carries the staleness banner and every section', () => {
   const text = renderMemoryInjection(BOTH);
   assert.ok(text);
   assert.ok(text.startsWith(MEMORY_INJECTION_BANNER));
   assert.match(text, /## You \(user-level\)\n- mem_u1 \[preference\] prefers UTC logs/u);
+  assert.match(text, /## prod \(shared\)\n- mem_e1 \[fact\] deploys run on tuesday/u);
   assert.match(text, /## web01 \(10\.0\.0\.21\)\n- mem_h1 \[fact\] runs nginx 1\.24/u);
-  assert.ok(text.indexOf('## You (user-level)') < text.indexOf('## web01'));
+  assert.ok(text.indexOf('## You (user-level)') < text.indexOf('## prod (shared)'));
+  assert.ok(text.indexOf('## prod (shared)') < text.indexOf('## web01'));
 });
 
 test('renderMemoryInjection omits an absent section', () => {
-  const userOnly = renderMemoryInjection({ user: BOTH.user, host: null });
+  const userOnly = renderMemoryInjection({ user: BOTH.user, environment: null, host: null });
   assert.ok(userOnly);
   assert.match(userOnly, /## You \(user-level\)/u);
   assert.equal(userOnly.includes('## web01'), false);
 
-  const hostOnly = renderMemoryInjection({ user: { heading: 'user', text: '' }, host: BOTH.host });
+  const hostOnly = renderMemoryInjection({ user: { heading: 'user', text: '' }, environment: null, host: BOTH.host });
   assert.ok(hostOnly);
   assert.equal(hostOnly.includes('## You (user-level)'), false);
   assert.match(hostOnly, /## web01 \(10\.0\.0\.21\)/u);
+
+  // The environment layer on its own.
+  const environmentOnly = renderMemoryInjection({ user: { heading: 'user', text: '' }, environment: BOTH.environment, host: null });
+  assert.ok(environmentOnly);
+  assert.match(environmentOnly, /## prod \(shared\)/u);
+  assert.equal(environmentOnly.includes('## You (user-level)'), false);
 });
 
 test('hasMemoryInjection detects only a system message starting with the banner', () => {
@@ -122,7 +131,7 @@ test('an empty, failing or unavailable store never blocks the turn', async () =>
   const middlewareThrow = createMemoryMiddleware({ getQuery: () => ({}), source: throwing });
   assert.equal(await middlewareThrow.onReasoning?.(reasoningContext([])), undefined);
 
-  const blank = sourceReturning({ user: { heading: 'user', text: '   ' }, host: null });
+  const blank = sourceReturning({ user: { heading: 'user', text: '   ' }, environment: null, host: null });
   const middlewareBlank = createMemoryMiddleware({ getQuery: () => ({}), source: blank.source });
   assert.equal(await middlewareBlank.onReasoning?.(reasoningContext([])), undefined);
 });

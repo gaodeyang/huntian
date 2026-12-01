@@ -15,6 +15,7 @@ const {
   SCOPE_BONUS,
   KIND_BONUS,
 } = require("./recall.cjs");
+const { environmentSegment } = require("./memoryTarget.cjs");
 
 const NOW = Date.UTC(2026, 10, 27);
 const DAY = 86_400_000;
@@ -197,4 +198,87 @@ test("rankEntries sorts by score desc, then newest first on ties", () => {
   assert.deepEqual(ranked, [c, b, a]);
   // Input is not mutated.
   assert.deepEqual([a, b, c].map((x) => x.score), [5, 5, 9]);
+});
+
+test("the environment filter keeps one environment's scopes out of another's turn", () => {
+  const index = {
+    scopes: {
+      "prod@ip4_10_0_0_1": { kind: "ip4", canonical: "10.0.0.1", environment: "prod", hostnames: ["web01"], hostIds: ["h_1"] },
+      "staging@ip4_10_0_0_1": { kind: "ip4", canonical: "10.0.0.1", environment: "staging", hostnames: ["web01"], hostIds: ["h_1"] },
+      "prod@shared": { kind: "shared", canonical: "prod", environment: "prod", hostnames: [], hostIds: [] },
+      ip4_10_0_0_5: { kind: "ip4", canonical: "10.0.0.5", environment: null, hostnames: [], hostIds: [] },
+    },
+    hosts: {
+      "prod@h_1": { hostLabel: "web01", scopeKey: "prod@ip4_10_0_0_1", serverIp: "10.0.0.1", previousScopeKeys: [] },
+      "staging@h_1": { hostLabel: "web01", scopeKey: "staging@ip4_10_0_0_1", serverIp: "10.0.0.1", previousScopeKeys: [] },
+    },
+  };
+
+  const inProd = resolveScopeCandidates(index, { serverIp: "10.0.0.1", hostname: "web01", hostId: "h_1", environment: "prod" });
+  assert.deepEqual(inProd.map((candidate) => candidate.scopeKey), ["prod@ip4_10_0_0_1"]);
+
+  const inStaging = resolveScopeCandidates(index, { serverIp: "10.0.0.1", hostname: "web01", hostId: "h_1", environment: "staging" });
+  assert.deepEqual(inStaging.map((candidate) => candidate.scopeKey), ["staging@ip4_10_0_0_1"]);
+
+  // Without an environment the turn sees every partition of that machine.
+  const unfiltered = resolveScopeCandidates(index, { serverIp: "10.0.0.1", hostname: "web01", hostId: "h_1" });
+  assert.deepEqual(
+    unfiltered.map((candidate) => candidate.scopeKey).sort(),
+    ["prod@ip4_10_0_0_1", "staging@ip4_10_0_0_1"],
+  );
+});
+
+test("an unowned partition is admitted only when a claim is possible", () => {
+  const index = {
+    scopes: {
+      ip4_10_0_0_5: { kind: "ip4", canonical: "10.0.0.5", environment: null, hostnames: ["old"], hostIds: ["h_5"] },
+      "prod@ip4_10_0_0_5": { kind: "ip4", canonical: "10.0.0.5", environment: "prod", hostnames: ["old"], hostIds: ["h_5"] },
+    },
+    hosts: {},
+  };
+
+  // prod's partition belongs to prod: staging may not have it, claim or not.
+  const foreign = resolveScopeCandidates(index, { hostname: "old", environment: "staging", allowUnowned: true });
+  assert.deepEqual(foreign.map((candidate) => candidate.scopeKey), ["ip4_10_0_0_5"]);
+
+  // The legacy partition has no owner yet: whichever environment asks first
+  // may claim it, and both the unowned and the owned one are candidates.
+  const claimable = resolveScopeCandidates(index, { hostname: "old", environment: "prod", allowUnowned: true });
+  assert.deepEqual(claimable.map((candidate) => candidate.scopeKey), ["ip4_10_0_0_5", "prod@ip4_10_0_0_5"]);
+
+  // Without the claim the unowned partition stays out of the read.
+  const read = resolveScopeCandidates(index, { hostname: "old", environment: "prod" });
+  assert.deepEqual(read.map((candidate) => candidate.scopeKey), ["prod@ip4_10_0_0_5"]);
+});
+
+test("the host record is looked up per environment", () => {
+  const index = {
+    scopes: {
+      "prod@ip4_10_0_0_2": { kind: "ip4", canonical: "10.0.0.2", environment: "prod", hostnames: [], hostIds: ["h_9"] },
+      "staging@ip4_10_0_0_2": { kind: "ip4", canonical: "10.0.0.2", environment: "staging", hostnames: [], hostIds: ["h_9"] },
+    },
+    hosts: {
+      "prod@h_9": { hostLabel: "db01", scopeKey: "prod@ip4_10_0_0_2", serverIp: "10.0.0.2", previousScopeKeys: [] },
+      "staging@h_9": { hostLabel: "db01", scopeKey: "staging@ip4_10_0_0_2", serverIp: "10.0.0.2", previousScopeKeys: [] },
+    },
+  };
+
+  const inProd = resolveScopeCandidates(index, { hostId: "h_9", environment: "prod" });
+  assert.deepEqual(inProd.map((candidate) => candidate.scopeKey), ["prod@ip4_10_0_0_2"]);
+
+  const inStaging = resolveScopeCandidates(index, { hostId: "h_9", environment: "staging" });
+  assert.deepEqual(inStaging.map((candidate) => candidate.scopeKey), ["staging@ip4_10_0_0_2"]);
+});
+
+test("the environment filter reads the segment, not the raw name", () => {
+  const segment = environmentSegment("生产");
+  const index = {
+    scopes: {
+      [`${segment}@ip4_10_0_0_3`]: { kind: "ip4", canonical: "10.0.0.3", environment: segment, hostnames: [], hostIds: [] },
+    },
+    hosts: {},
+  };
+  // The environment travels as a name and is compared as its segment.
+  const found = resolveScopeCandidates(index, { serverIp: "10.0.0.3", environment: "生产" });
+  assert.deepEqual(found.map((candidate) => candidate.scopeKey), [`${segment}@ip4_10_0_0_3`]);
 });

@@ -23,6 +23,8 @@ export interface MemoryInjectionQuery {
   serverIp?: string;
   hostname?: string;
   hostId?: string;
+  /** The machine's top-level group — the environment its memory belongs to. */
+  environment?: string;
 }
 
 /** The persistence seam; the main-process store renders both index blocks. */
@@ -52,17 +54,21 @@ export function hasMemoryInjection(messages: ModelMessage[]): boolean {
 }
 
 /**
- * The model-visible injection text, or null when both indexes are empty.
- * Section headings come from the store ("user", or the host partition heading
- * with its canonical IP/hostname).
+ * The model-visible injection text, or null when every index is empty.
+ * Section headings come from the store ("user", the environment's shared
+ * layer, or the host partition heading with its canonical IP/hostname).
  */
 export function renderMemoryInjection(injection: HuntianMemoryInjection): string | null {
   const userText = injection.user?.text?.trim();
+  const environmentText = injection.environment?.text?.trim();
   const hostText = injection.host?.text?.trim();
-  if (!userText && !hostText) return null;
+  if (!userText && !environmentText && !hostText) return null;
   const sections: string[] = [MEMORY_INJECTION_BANNER, ''];
   if (userText) {
     sections.push('## You (user-level)', userText, '');
+  }
+  if (environmentText && injection.environment) {
+    sections.push(`## ${injection.environment.heading}`, environmentText, '');
   }
   if (hostText && injection.host) {
     sections.push(`## ${injection.host.heading}`, hostText, '');

@@ -5,11 +5,19 @@
  *
  * Layout under `<root>/memory/`:
  *
- *   index.json                  routing table (scopes + host aliases), debounced atomic writes
- *   user/MEMORY.md              one-line index, budget 1375 chars
- *   user/memories/mem_*.md      entry files (frontmatter + body) — the source of truth
+ *   index.json                       routing table (scopes + host aliases), debounced atomic writes
+ *   user/MEMORY.md                   one-line index, budget 1375 chars
+ *   user/memories/mem_*.md           entry files (frontmatter + body) — the source of truth
  *   user/history.ndjson
- *   hosts/<scopeKey>/…          same, plus meta.json (canonical value, source, superseded flag)
+ *   groups/<env>/shared/…            one environment's shared layer
+ *   groups/<env>/hosts/<scopeKey>/…  one machine inside one environment
+ *
+ * The three layers are the user's own memory, an environment's shared memory,
+ * and a machine's memory. The environment is the first segment of a machine's
+ * group path and comes from the renderer; it is what keeps what one
+ * environment learns out of another. Partitions written before the
+ * environment axis existed live in `hosts/<scopeKey>/` and are claimed by the
+ * first environment that lays hold of that machine.
  *
  * Invariants:
  *  - MEMORY.md is derived data: regenerated from a scan of memories/ on every
@@ -30,6 +38,19 @@ const { enqueueForDirectory, writeJsonAtomic, readJsonFile, appendNdjson } = req
 const { scrubForStorage } = require("./redaction.cjs");
 const { scoreEntry, matchesQuery, resolveScopeCandidates, rankEntries } = require("./recall.cjs");
 const { isScopeKey } = require("./scopeKey.cjs");
+const {
+  GLOBAL_TARGET,
+  ENVIRONMENT_TARGET,
+  SHARED_PART,
+  UNGROUPED_ENVIRONMENT,
+  environmentOf,
+  environmentSegment,
+  environmentTarget,
+  machineTarget,
+  parseTarget,
+  targetEnvironment,
+  isPartitionTarget,
+} = require("./memoryTarget.cjs");
 const { mergeSettings } = require("./settings.cjs");
 
 const KINDS = Object.freeze(["fact", "procedure", "preference", "feedback"]);
@@ -298,6 +319,29 @@ function clampConfidence(raw) {
   return Math.min(1, Math.max(0.1, value));
 }
 
+/** Whether a path exists. A missing directory is not an error here. */
+async function pathExists(target) {
+  try {
+    await fs.stat(target);
+    return true;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * The environment name as it should be shown to a human.
+ *
+ * The machines that belong to no group are an environment of their own, so an
+ * empty name becomes "ungrouped" rather than a blank heading.
+ */
+function displayEnvironment(environment) {
+  if (environment === undefined || environment === null) return null;
+  const raw = String(environment).trim();
+  return raw || UNGROUPED_ENVIRONMENT;
+}
+
 // ---------------------------------------------------------------------------
 // store
 // ---------------------------------------------------------------------------
@@ -307,6 +351,7 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
   const memoryDir = path.join(root, "memory");
   const userDir = path.join(memoryDir, "user");
   const hostsDir = path.join(memoryDir, "hosts");
+  const groupsDir = path.join(memoryDir, "groups");
   const indexFile = path.join(memoryDir, "index.json");
   const readSettings = typeof getSettings === "function" ? getSettings : async () => mergeSettings(undefined);
 
@@ -374,12 +419,30 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
 
   // --- partition plumbing ---------------------------------------------------
 
+  /**
+   * The directory a partition lives in.
+   *
+   *   user                -> memory/user
+   *   <env>@shared        -> memory/groups/<env>/shared
+   *   <env>@<scopeKey>    -> memory/groups/<env>/hosts/<scopeKey>
+   *   <scopeKey>          -> memory/hosts/<scopeKey>   (legacy, until claimed)
+   */
   function partitionDir(target) {
-    return target === "user" ? userDir : path.join(hostsDir, target);
+    if (target === GLOBAL_TARGET) return userDir;
+    const parsed = parseTarget(target);
+    if (!parsed) return path.join(hostsDir, target);
+    if (parsed.shared) return path.join(groupsDir, parsed.environment, SHARED_PART);
+    return path.join(groupsDir, parsed.environment, "hosts", parsed.part);
   }
 
-  function isPartitionTarget(target) {
-    return target === "user" || isScopeKey(target);
+  /** The directory a legacy partition would live in, before it is claimed. */
+  function legacyPartitionDir(scopeKey) {
+    return path.join(hostsDir, scopeKey);
+  }
+
+  /** True when the partition is the user's own layer. */
+  function isGlobalTarget(target) {
+    return target === GLOBAL_TARGET;
   }
 
   async function readMeta(dir) {
@@ -436,11 +499,24 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
     return set;
   }
 
+  /**
+   * The heading a partition is shown under.
+   *
+   * The environment comes first: what a reader needs to know is which
+   * environment the memory belongs to, then which machine inside it.
+   */
   function partitionHeading(target, meta) {
-    if (target === "user") return "user";
+    if (isGlobalTarget(target)) return "user";
+    const parsed = parseTarget(target);
+    if (parsed?.shared) {
+      const name = meta?.environment ?? parsed.environment;
+      return `${name} (shared)`;
+    }
     const canonical = meta?.canonical ?? target;
     const hostname = Array.isArray(meta?.hostnames) && meta.hostnames.length > 0 ? meta.hostnames[0] : null;
-    return hostname ? `${canonical} (${hostname})` : String(canonical);
+    const label = hostname ? `${canonical} (${hostname})` : String(canonical);
+    const environment = meta?.environment ?? parsed?.environment ?? null;
+    return environment ? `${environment} · ${label}` : label;
   }
 
   function indexLine(entry) {
@@ -462,7 +538,7 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
   }
 
   async function regenerateMemoryIndex(target, dir, entries, now) {
-    const meta = target === "user" ? null : await readMeta(dir);
+    const meta = isGlobalTarget(target) ? null : await readMeta(dir);
     const rendered = renderMemoryIndex(target, meta, entries, now);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, "MEMORY.md"), rendered.text, "utf8");
@@ -485,18 +561,83 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
   }
 
   function touchScope(index, target, patch) {
-    if (target === "user") return;
-    const scope = index.scopes[target] ?? { kind: target.split("_")[0], canonical: null, hostnames: [], hostIds: [], entryCount: 0 };
+    if (isGlobalTarget(target)) return;
+    const scope = index.scopes[target] ?? {
+      kind: defaultScopeKind(target),
+      canonical: null,
+      environment: targetEnvironment(target),
+      hostnames: [],
+      hostIds: [],
+      entryCount: 0,
+    };
     index.scopes[target] = { ...scope, ...patch };
   }
 
-  async function ensureHostPartition(scope, { hostId, hostname } = {}) {
-    const dir = partitionDir(scope.scopeKey);
+  /** The kind of a partition that has never been written to. */
+  function defaultScopeKind(target) {
+    const parsed = parseTarget(target);
+    if (parsed) return parsed.shared ? "shared" : parsed.part.split("_")[0];
+    return target.split("_")[0];
+  }
+
+  /**
+   * Moves a partition written before the environment axis into the
+   * environment that first asks for that machine.
+   *
+   * The history follows the machine into whichever environment claimed it;
+   * from that moment the two environments are apart, and a second environment
+   * that reaches the same machine starts with an empty partition.
+   */
+  async function claimLegacyPartition(scopeKey, target) {
+    const legacyDir = legacyPartitionDir(scopeKey);
+    if (!(await pathExists(legacyDir))) return false;
+    const dir = partitionDir(target);
+    if (await pathExists(dir)) return false;
+    await fs.mkdir(path.dirname(dir), { recursive: true });
+    try {
+      await fs.rename(legacyDir, dir);
+    } catch {
+      return false; // another process claimed it first; the index decides.
+    }
+    const environment = targetEnvironment(target);
+    await mutateIndex((index) => {
+      const legacy = index.scopes[scopeKey];
+      if (legacy) {
+        delete index.scopes[scopeKey];
+        index.scopes[target] = { ...legacy, environment, scopeKey };
+      }
+      for (const [hostKey, record] of Object.entries(index.hosts)) {
+        if (record?.scopeKey !== scopeKey) continue;
+        delete index.hosts[hostKey];
+        index.hosts[`${environment}@${hostIdFromKey(hostKey)}`] = { ...record, scopeKey: target };
+      }
+    });
+    return true;
+  }
+
+  /** The host id a routing-table key carries, with or without its environment. */
+  function hostIdFromKey(hostKey) {
+    const at = hostKey.indexOf("@");
+    return at === -1 ? hostKey : hostKey.slice(at + 1);
+  }
+
+  /** The routing-table key of a host inside an environment. */
+  function hostRoutingKey(environment, hostId) {
+    if (environment === undefined || environment === null) return hostId;
+    return `${environmentSegment(environment)}@${hostId}`;
+  }
+
+  async function ensureHostPartition(scope, { hostId, hostname, environment = scope.environment } = {}) {
+    const target = machineTarget(environment, scope.scopeKey);
+    await claimLegacyPartition(scope.scopeKey, target);
+    const dir = partitionDir(target);
     let meta = await readMeta(dir);
     if (!meta) {
       await fs.mkdir(dir, { recursive: true });
       meta = {
         scopeKey: scope.scopeKey,
+        target,
+        environment: displayEnvironment(environment),
         kind: scope.kind,
         canonical: scope.canonical ?? scope.serverIp ?? null,
         hostnames: hostname ? [hostname] : [],
@@ -517,28 +658,100 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
         meta.hostIds = [...(meta.hostIds ?? []), hostId];
         changed = true;
       }
+      const name = displayEnvironment(environment);
+      if (name && !meta.environment) {
+        meta.environment = name;
+        changed = true;
+      }
       if (changed) await writeMeta(dir, meta);
     }
     await mutateIndex((index) => {
-      touchScope(index, scope.scopeKey, {
+      touchScope(index, target, {
         kind: meta.kind,
         canonical: meta.canonical,
+        environment: targetEnvironment(target),
         hostnames: meta.hostnames ?? [],
         hostIds: meta.hostIds ?? [],
       });
     });
-    return { dir, meta };
+    return { dir, meta, target };
   }
 
-  async function listHostPartitions() {
-    let names;
-    try {
-      names = await fs.readdir(hostsDir);
-    } catch (error) {
-      if (error && error.code === "ENOENT") return [];
-      throw error;
+  /**
+   * The shared partition of one environment: what is true of the whole
+   * top-level group rather than of a single machine.
+   */
+  async function ensureEnvironmentPartition(environment) {
+    const target = environmentTarget(environment);
+    const dir = partitionDir(target);
+    let meta = await readMeta(dir);
+    if (!meta) {
+      await fs.mkdir(dir, { recursive: true });
+      const name = displayEnvironment(environment);
+      meta = {
+        target,
+        environment: name,
+        kind: "shared",
+        canonical: name,
+        hostnames: [],
+        hostIds: [],
+        createdAt: clock(),
+      };
+      await writeMeta(dir, meta);
     }
-    return names.filter((name) => isScopeKey(name));
+    await mutateIndex((index) => {
+      touchScope(index, target, {
+        kind: "shared",
+        canonical: meta.canonical,
+        environment: targetEnvironment(target),
+        hostnames: [],
+        hostIds: [],
+      });
+    });
+    return { dir, meta, target };
+  }
+
+  /**
+   * Every partition on disk, except the user's own layer.
+   *
+   * The tree is walked rather than read from the index, because the index is
+   * derived data: a hand-edited tree or a half-finished migration must still
+   * be found. Legacy partitions (`memory/hosts/<scopeKey>`) are listed under
+   * their bare scope key, and are claimed by the first environment that asks
+   * for that machine.
+   */
+  async function listPartitions() {
+    const targets = [];
+    let environments = [];
+    try {
+      environments = await fs.readdir(groupsDir);
+    } catch (error) {
+      if (!error || error.code !== "ENOENT") throw error;
+    }
+    for (const environment of environments) {
+      const environmentDir = path.join(groupsDir, environment);
+      const sharedDir = path.join(environmentDir, SHARED_PART);
+      if (await pathExists(sharedDir)) targets.push(`${environment}@${SHARED_PART}`);
+      let machines = [];
+      try {
+        machines = await fs.readdir(path.join(environmentDir, "hosts"));
+      } catch (error) {
+        if (!error || error.code !== "ENOENT") throw error;
+      }
+      for (const machine of machines) {
+        if (isScopeKey(machine)) targets.push(`${environment}@${machine}`);
+      }
+    }
+    let legacy = [];
+    try {
+      legacy = await fs.readdir(hostsDir);
+    } catch (error) {
+      if (!error || error.code !== "ENOENT") throw error;
+    }
+    for (const name of legacy) {
+      if (isScopeKey(name)) targets.push(name);
+    }
+    return targets;
   }
 
   // --- write protocol --------------------------------------------------------
@@ -580,10 +793,37 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
   }
 
   /**
+   * The partition a proposal belongs to.
+   *
+   * `target` may name a layer — "user" for the user's own memory,
+   * "environment" for the environment's shared layer — or a machine scope
+   * key, which the resolved scope's environment qualifies. A scope with no
+   * environment at all stays on the bare key: nobody has claimed it.
+   */
+  function resolveProposeTarget(input) {
+    const explicit = typeof input.target === "string" ? input.target : "";
+    const environment = input.environment ?? input.scope?.environment ?? null;
+    if (explicit === GLOBAL_TARGET) return { target: GLOBAL_TARGET, environment: null };
+    if (explicit === ENVIRONMENT_TARGET) {
+      return { target: environmentTarget(environment), environment };
+    }
+    if (explicit && parseTarget(explicit)) {
+      return { target: explicit, environment: input.environment ?? input.scope?.environment ?? targetEnvironment(explicit) };
+    }
+    if (explicit && isScopeKey(explicit)) {
+      return { target: machineTarget(environment, explicit), environment };
+    }
+    if (input.scope?.scopeKey) {
+      return { target: machineTarget(environment, input.scope.scopeKey), environment };
+    }
+    return { target: null, environment };
+  }
+
+  /**
    * `memory_propose` persistence gate (steps 2–7; step 1 scope resolution
    * happens in the tool layer, which can see the turn's active hosts).
    *
-   * @param {{ target?: 'user'|string, scope?: object, hostId?: string, hostLabel?: string,
+   * @param {{ target?: 'user'|string, scope?: object, environment?: string, hostId?: string, hostLabel?: string,
    *           kind: string, description: string, body: string, confidence?: number,
    *           pinned?: boolean, tags?: object, supersedes?: string|null,
    *           expiresAt?: number|null, source?: object }} input
@@ -591,11 +831,12 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
    */
   async function propose(input) {
     const now = clock();
-    const target = input.target === "user" ? "user" : input.scope?.scopeKey ?? input.target;
-    if (!isPartitionTarget(target)) {
-      return { accepted: false, reason: "invalid_scope", message: "target must be 'user' or a valid scope key" };
+    const { target, environment } = resolveProposeTarget(input);
+    if (!target || !isPartitionTarget(target)) {
+      return { accepted: false, reason: "invalid_scope", message: "target must be 'user', 'environment' or a valid scope key" };
     }
-    if (target !== "user" && !input.scope && !(await readMeta(partitionDir(target)))) {
+    const isShared = parseTarget(target)?.shared === true;
+    if (!isGlobalTarget(target) && !isShared && !input.scope && !(await readMeta(partitionDir(target)))) {
       return { accepted: false, reason: "invalid_scope", message: "a new host partition requires the resolved scope (scopeKey/kind/canonical/source)" };
     }
 
@@ -611,8 +852,10 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
 
     const dir = partitionDir(target);
     return enqueueForDirectory(dir, async () => {
-      if (target !== "user" && input.scope) {
-        await ensureHostPartition(input.scope, { hostId: input.hostId, hostname: input.scope.hostname });
+      if (isShared) {
+        await ensureEnvironmentPartition(environment);
+      } else if (!isGlobalTarget(target) && input.scope) {
+        await ensureHostPartition(input.scope, { hostId: input.hostId, hostname: input.scope.hostname, environment });
       }
       const entries = await readEntries(dir);
 
@@ -662,8 +905,8 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
 
       // Step 5: budget gate — the regenerated MEMORY.md must still fit.
       const settings = mergeSettings(await readSettings());
-      const budget = target === "user" ? settings.memory.userIndexBudget : settings.memory.hostIndexBudget;
-      const meta = target === "user" ? null : await readMeta(dir);
+      const budget = isGlobalTarget(target) ? settings.memory.userIndexBudget : settings.memory.hostIndexBudget;
+      const meta = isGlobalTarget(target) ? null : await readMeta(dir);
       const projected = renderMemoryIndex(target, meta, [...entries, entry], now);
       if (projected.text.length > budget) {
         return {
@@ -678,16 +921,18 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
       await regenerateMemoryIndex(target, dir, [...entries, entry], now);
       await mutateIndex((index) => {
         touchScope(index, target, { entryCount: projected.liveCount, lastWrittenAt: now });
-        if (target !== "user" && input.hostId) {
-          const record = index.hosts[input.hostId];
+        if (!isGlobalTarget(target) && !isShared && input.hostId) {
+          const key = hostRoutingKey(environment, input.hostId);
+          const legacy = index.hosts[input.hostId];
+          const record = index.hosts[key] ?? (legacy ? { ...legacy } : null);
           if (record && record.scopeKey !== target && !record.previousScopeKeys?.includes(record.scopeKey)) {
-            index.hosts[input.hostId] = {
+            index.hosts[key] = {
               ...record,
               scopeKey: target,
               previousScopeKeys: [...(record.previousScopeKeys ?? []), record.scopeKey],
             };
           } else if (!record) {
-            index.hosts[input.hostId] = {
+            index.hosts[key] = {
               hostLabel: input.hostLabel ?? null,
               scopeKey: target,
               serverIp: input.scope?.serverIp ?? input.scope?.canonical ?? null,
@@ -695,6 +940,11 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
               resolvedAt: now,
               previousScopeKeys: [],
             };
+          } else {
+            index.hosts[key] = record;
+          }
+          if (legacy && key !== input.hostId && index.hosts[input.hostId] === legacy) {
+            delete index.hosts[input.hostId];
           }
         }
       });
@@ -711,8 +961,12 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
     });
   }
 
-  async function findEntryLocation(id) {
-    const targets = ["user", ...(await listHostPartitions())];
+  /**
+   * Where an entry lives. `allowTargets` narrows the search to the layers the
+   * turn may read, so a lookup by id cannot reach another environment.
+   */
+  async function findEntryLocation(id, { allowTargets } = {}) {
+    const targets = allowTargets ?? [GLOBAL_TARGET, ...(await listPartitions())];
     for (const target of targets) {
       const dir = partitionDir(target);
       const entries = await readEntries(dir);
@@ -740,6 +994,9 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
       })()
       : await findEntryLocation(input.id);
     if (!located) return { accepted: false, reason: "unknown_entry", message: `no entry with id ${input.id}` };
+    if (!targetBelongsToEnvironment(located.target, input.environment)) {
+      return { accepted: false, reason: "invalid_scope", message: "this entry belongs to another environment" };
+    }
 
     const { target, dir, entry, entries } = located;
     const nextDescription = input.description !== undefined ? String(input.description).replace(/\r?\n/gu, " ").trim() : entry.description;
@@ -787,8 +1044,8 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
       entry.rev = (Number(entry.rev) || 1) + 1;
 
       const settings = mergeSettings(await readSettings());
-      const budget = target === "user" ? settings.memory.userIndexBudget : settings.memory.hostIndexBudget;
-      const meta = target === "user" ? null : await readMeta(dir);
+      const budget = isGlobalTarget(target) ? settings.memory.userIndexBudget : settings.memory.hostIndexBudget;
+      const meta = isGlobalTarget(target) ? null : await readMeta(dir);
       const projected = renderMemoryIndex(target, meta, entries, now);
       if (projected.text.length > budget) {
         return { accepted: false, reason: "index_full", message: `updated entry would push MEMORY.md over budget (${budget} chars); shorten it or consolidate` };
@@ -851,10 +1108,10 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
 
   // --- reads -----------------------------------------------------------------
 
-  async function turnContextFromIndex(index, { serverIp, hostname, hostId }) {
+  async function turnContextFromIndex(index, { serverIp, hostname, hostId, environment }) {
     const hostIds = new Set(hostId ? [hostId] : []);
     const hostnames = new Set(hostname ? [String(hostname).toLowerCase()] : []);
-    for (const candidate of resolveScopeCandidates(index, { serverIp, hostname, hostId })) {
+    for (const candidate of resolveScopeCandidates(index, { serverIp, hostname, hostId, environment })) {
       const scope = index.scopes[candidate.scopeKey];
       for (const id of scope?.hostIds ?? []) hostIds.add(id);
       for (const name of scope?.hostnames ?? []) hostnames.add(String(name).toLowerCase());
@@ -863,33 +1120,83 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
   }
 
   /**
+   * The partitions a turn may read.
+   *
+   * A partition written before the environment axis existed has no owner. The
+   * first environment that asks for that machine claims it: the history
+   * follows the machine into whichever environment reached it first, and from
+   * then on the two environments are apart.
+   */
+  async function resolveTurnScopes({ serverIp, hostname, hostId, environment } = {}) {
+    const index = await loadIndex();
+    if (environment === undefined || environment === null) {
+      return { index, candidates: resolveScopeCandidates(index, { serverIp, hostname, hostId }) };
+    }
+    const unowned = resolveScopeCandidates(index, { serverIp, hostname, hostId, environment, allowUnowned: true })
+      .filter(candidate => !candidate.scopeKey.includes("@"));
+    for (const candidate of unowned) {
+      await claimLegacyPartition(candidate.scopeKey, machineTarget(environment, candidate.scopeKey));
+    }
+    return { index, candidates: resolveScopeCandidates(index, { serverIp, hostname, hostId, environment }) };
+  }
+
+  /**
+   * The partitions a turn may read: the user's own, its environment's, its
+   * machines'. Null when the turn named neither an environment nor a machine,
+   * which leaves nothing to narrow the search by.
+   */
+  function readableTargets(shared, candidates, environment) {
+    if (environment === undefined || environment === null) {
+      if (candidates.length === 0) return null;
+    }
+    const targets = [GLOBAL_TARGET];
+    if (shared) targets.push(shared.target);
+    for (const candidate of candidates) targets.push(candidate.scopeKey);
+    return targets;
+  }
+
+  /** Whether a partition belongs to an environment. The user's own layer does. */
+  function targetBelongsToEnvironment(target, environment) {
+    if (environment === undefined || environment === null) return true;
+    if (isGlobalTarget(target)) return true;
+    return targetEnvironment(target) === environmentOf(environment);
+  }
+
+  /**
    * `memory_recall(query | id, scope?)`: three-way lookup + relevance score.
    * Returned live entries get hits/lastHitAt bumped; superseded hits freeze.
+   *
+   * The layers a turn may read are the user's own, its environment's shared
+   * layer, and the machines of that environment. Nothing another environment
+   * learned is a candidate.
    */
-  async function recall({ query, id, serverIp, hostname, hostId, topN, now } = {}) {
+  async function recall({ query, id, serverIp, hostname, hostId, environment, topN, now } = {}) {
     const at = Number(now) || clock();
     const settings = mergeSettings(await readSettings());
+    const { index, candidates } = await resolveTurnScopes({ serverIp, hostname, hostId, environment });
+    const shared = sharedPartitionOf(environment);
 
     if (typeof id === "string" && id) {
-      const located = await findEntryLocation(id);
+      const located = await findEntryLocation(id, { allowTargets: readableTargets(shared, candidates, environment) });
       if (!located) return { entries: [], reason: "unknown_entry" };
       const superseded = supersededSetOf(located.entries).has(id);
       await touchHits(located, at, superseded);
       await markRead(located.target, at);
       return {
-        entries: [{ ...located.entry, target: located.target, match: located.target === "user" ? "user" : "host-id", score: null, superseded }],
+        entries: [{ ...located.entry, target: located.target, match: isGlobalTarget(located.target) ? "user" : "host-id", score: null, superseded }],
       };
     }
 
-    const index = await loadIndex();
-    const candidates = resolveScopeCandidates(index, { serverIp, hostname, hostId });
-    const context = await turnContextFromIndex(index, { serverIp, hostname, hostId });
+    const context = await turnContextFromIndex(index, { serverIp, hostname, hostId, environment });
     const limit = Number(topN) > 0 ? Number(topN) : settings.memory.recallTopN;
 
     const scored = [];
     const partitions = [];
     const userEntries = await readEntries(userDir);
-    partitions.push({ target: "user", dir: userDir, entries: userEntries, match: "user" });
+    partitions.push({ target: GLOBAL_TARGET, dir: userDir, entries: userEntries, match: "user" });
+    if (shared) {
+      partitions.push({ target: shared.target, dir: partitionDir(shared.target), entries: await readEntries(partitionDir(shared.target)), match: "environment" });
+    }
     for (const candidate of candidates) {
       const dir = partitionDir(candidate.scopeKey);
       partitions.push({ target: candidate.scopeKey, dir, entries: await readEntries(dir), match: candidate.match });
@@ -938,20 +1245,32 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
 
   async function markRead(target, at) {
     await mutateIndex((index) => {
-      if (target !== "user" && index.scopes[target]) index.scopes[target].lastReadAt = at;
+      if (!isGlobalTarget(target) && index.scopes[target]) index.scopes[target].lastReadAt = at;
     });
   }
 
   /**
-   * The middleware injection source: user MEMORY.md always, plus the best
-   * host partition for the turn's target. Returns raw texts + headings.
+   * The middleware injection source: the user's own MEMORY.md always, the
+   * environment's shared index when the turn belongs to one, and the best
+   * machine partition for the turn's target. Returns raw texts + headings.
    */
-  async function readInjection({ serverIp, hostname, hostId, now } = {}) {
+  async function readInjection({ serverIp, hostname, hostId, environment, now } = {}) {
     const at = Number(now) || clock();
-    const index = await loadIndex();
-    const candidates = resolveScopeCandidates(index, { serverIp, hostname, hostId });
+    const { candidates } = await resolveTurnScopes({ serverIp, hostname, hostId, environment });
 
-    const userText = await readMemoryIndexText("user", userDir);
+    const userText = await readMemoryIndexText(GLOBAL_TARGET, userDir);
+    const shared = sharedPartitionOf(environment);
+    let environmentBlock = null;
+    if (shared) {
+      const dir = partitionDir(shared.target);
+      // An environment nobody has written about has no shared layer; reading
+      // must not conjure one.
+      if (await pathExists(dir)) {
+        const text = await readMemoryIndexText(shared.target, dir);
+        const meta = await readMeta(dir);
+        environmentBlock = { scopeKey: shared.target, heading: partitionHeading(shared.target, meta), text };
+      }
+    }
     let host = null;
     if (candidates.length > 0) {
       const best = candidates[0];
@@ -961,19 +1280,27 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
       host = { scopeKey: best.scopeKey, match: best.match, heading: partitionHeading(best.scopeKey, meta), text };
       await markRead(best.scopeKey, at);
     }
-    return { user: { heading: "user", text: userText }, host };
+    return { user: { heading: "user", text: userText }, environment: environmentBlock, host };
+  }
+
+  /** The shared partition of an environment, when the turn has one. */
+  function sharedPartitionOf(environment) {
+    if (environment === undefined || environment === null) return null;
+    const target = environmentTarget(environment);
+    if (!target) return null;
+    return { target, environment };
   }
 
   /** Settings-UI listing: frontmatter + body per partition. */
   async function list(target) {
     const now = clock();
-    const targets = target && isPartitionTarget(target) ? [target] : ["user", ...(await listHostPartitions())];
+    const targets = target && isPartitionTarget(target) ? [target] : [GLOBAL_TARGET, ...(await listPartitions())];
     const out = [];
     for (const partition of targets) {
       const dir = partitionDir(partition);
       const entries = await readEntries(dir);
       const superseded = supersededSetOf(entries);
-      const meta = partition === "user" ? null : await readMeta(dir);
+      const meta = isGlobalTarget(partition) ? null : await readMeta(dir);
       out.push({
         target: partition,
         heading: partitionHeading(partition, meta),
@@ -994,20 +1321,24 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
    * Maintains the routing table when a turn binds a host to a resolved scope:
    * alias bookkeeping, and the DHCP/re-IP handover (old scopeKey moves to
    * `previousScopeKeys`, its meta.json is marked superseded).
+   *
+   * The binding is per environment: the same machine reached from two
+   * environments has a partition in each, and neither knows the other's.
    */
-  async function bindHost({ hostId, hostLabel, scope, hostname }) {
+  async function bindHost({ hostId, hostLabel, scope, hostname, environment = scope?.environment } = {}) {
     if (!hostId || !scope?.scopeKey || !isScopeKey(scope.scopeKey)) {
       return { ok: false, reason: "invalid_scope", message: "bindHost requires hostId and a resolved scope" };
     }
-    const { meta } = await ensureHostPartition(scope, { hostId, hostname: hostname ?? scope.hostname });
+    const { meta, target } = await ensureHostPartition(scope, { hostId, hostname: hostname ?? scope.hostname, environment });
+    const key = hostRoutingKey(environment, hostId);
     await mutateIndex((index) => {
-      const record = index.hosts[hostId];
-      if (record && record.scopeKey !== scope.scopeKey) {
-        const previous = [...new Set([...(record.previousScopeKeys ?? []), record.scopeKey])].filter((key) => key !== scope.scopeKey);
-        index.hosts[hostId] = {
+      const record = index.hosts[key] ?? index.hosts[hostId];
+      if (record && record.scopeKey !== target) {
+        const previous = [...new Set([...(record.previousScopeKeys ?? []), record.scopeKey])].filter((entry) => entry !== target);
+        index.hosts[key] = {
           ...record,
           hostLabel: hostLabel ?? record.hostLabel ?? null,
-          scopeKey: scope.scopeKey,
+          scopeKey: target,
           serverIp: scope.serverIp ?? scope.canonical ?? record.serverIp ?? null,
           source: scope.source ?? record.source ?? null,
           resolvedAt: scope.resolvedAt ?? clock(),
@@ -1015,28 +1346,32 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
         };
         void markPartitionSuperseded(record.scopeKey);
       } else if (!record) {
-        index.hosts[hostId] = {
+        index.hosts[key] = {
           hostLabel: hostLabel ?? null,
-          scopeKey: scope.scopeKey,
+          scopeKey: target,
           serverIp: scope.serverIp ?? scope.canonical ?? null,
           source: scope.source ?? null,
           resolvedAt: scope.resolvedAt ?? clock(),
           previousScopeKeys: [],
         };
+      } else {
+        index.hosts[key] = { ...record, scopeKey: target };
       }
-      touchScope(index, scope.scopeKey, {
+      if (index.hosts[hostId] && hostId !== key) delete index.hosts[hostId];
+      touchScope(index, target, {
         kind: meta.kind,
         canonical: meta.canonical,
+        environment: targetEnvironment(target),
         hostnames: meta.hostnames ?? [],
         hostIds: meta.hostIds ?? [],
       });
     });
     await flushIndex();
-    return { ok: true, scopeKey: scope.scopeKey };
+    return { ok: true, scopeKey: target };
   }
 
   async function markPartitionSuperseded(scopeKey) {
-    if (!isScopeKey(scopeKey)) return;
+    if (!isPartitionTarget(scopeKey)) return;
     const dir = partitionDir(scopeKey);
     await enqueueForDirectory(dir, async () => {
       const meta = await readMeta(dir);
@@ -1048,7 +1383,9 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
   /** A host entry was deleted from the app: drop the alias, keep the partition. */
   async function unbindHost(hostId) {
     await mutateIndex((index) => {
-      delete index.hosts[hostId];
+      for (const key of Object.keys(index.hosts)) {
+        if (key === hostId || hostIdFromKey(key) === hostId) delete index.hosts[key];
+      }
       for (const scope of Object.values(index.scopes)) {
         if (Array.isArray(scope.hostIds)) scope.hostIds = scope.hostIds.filter((id) => id !== hostId);
       }
@@ -1066,7 +1403,7 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
    */
   async function prune() {
     const now = clock();
-    const targets = ["user", ...(await listHostPartitions())];
+    const targets = [GLOBAL_TARGET, ...(await listPartitions())];
     const removed = [];
     for (const target of targets) {
       const dir = partitionDir(target);
@@ -1118,7 +1455,7 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
     const now = clock();
     const index = indexCache ?? emptyIndex();
     const scopes = {};
-    const targets = ["user", ...(await listHostPartitions())];
+    const targets = [GLOBAL_TARGET, ...(await listPartitions())];
     for (const target of targets) {
       const dir = partitionDir(target);
       // eslint-disable-next-line no-await-in-loop -- sequential by design (few partitions)
@@ -1127,13 +1464,14 @@ function createMemoryStore({ root, getSettings, clock = Date.now } = {}) {
       const rendered = await regenerateMemoryIndex(target, dir, entries, now);
       // eslint-disable-next-line no-await-in-loop
       await appendHistory(dir, { op: "index-rebuild", id: null, actor: "runtime", summary: `${rendered.liveCount} live entries` });
-      if (target === "user") continue;
+      if (isGlobalTarget(target)) continue;
       // eslint-disable-next-line no-await-in-loop
       const meta = await readMeta(dir);
       const previous = index.scopes[target];
       scopes[target] = {
-        kind: meta?.kind ?? previous?.kind ?? target.split("_")[0],
+        kind: meta?.kind ?? previous?.kind ?? defaultScopeKind(target),
         canonical: meta?.canonical ?? previous?.canonical ?? null,
+        environment: targetEnvironment(target),
         hostnames: meta?.hostnames ?? previous?.hostnames ?? [],
         hostIds: meta?.hostIds ?? previous?.hostIds ?? [],
         entryCount: rendered.liveCount,

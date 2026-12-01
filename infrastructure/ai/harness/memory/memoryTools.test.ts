@@ -17,6 +17,7 @@ import {
   memoryRecallDeclaration,
   memoryUpdateDeclaration,
   resolveMemoryScope,
+  resolveTurnEnvironment,
   skillProposeDeclaration,
   type MemoryPersistence,
   type MemoryTurnHost,
@@ -39,6 +40,10 @@ const DB: MemoryTurnHost = {
   remoteIp: '10.0.0.22',
   remoteIpSource: 'ssh-connection',
 };
+/** The same two machines, filed under the top-level group `prod`. */
+const PROD_WEB: MemoryTurnHost = { ...WEB, environment: 'prod' };
+const PROD_DB: MemoryTurnHost = { ...DB, environment: 'prod' };
+const STAGING_WEB: MemoryTurnHost = { ...WEB, hostId: 'h_stage', environment: 'staging' };
 
 const WEB_SCOPE: HuntianMemoryScope = {
   scopeKey: 'ip4_10_0_0_21',
@@ -173,6 +178,32 @@ test('resolveMemoryScope rejects a name that is not in the turn', () => {
     assert.equal(resolution.reason, 'scope_not_in_turn');
     assert.match(resolution.message, /does not match any host active in this turn/i);
   }
+});
+
+test('resolveMemoryScope resolves "environment" to the one the turn shares', () => {
+  assert.deepEqual(resolveMemoryScope('environment', [PROD_WEB]), { kind: 'environment', environment: 'prod' });
+  assert.deepEqual(resolveMemoryScope(' ENVIRONMENT ', [PROD_WEB, PROD_DB]), { kind: 'environment', environment: 'prod' });
+});
+
+test('resolveMemoryScope refuses "environment" when the turn has none', () => {
+  // Several environments: the store never guesses which one a write belongs to.
+  const across = resolveMemoryScope('environment', [PROD_WEB, STAGING_WEB]);
+  assert.equal(across.kind, 'reject');
+  if (across.kind !== 'reject') return;
+  assert.equal(across.reason, 'no_environment');
+
+  const none = resolveMemoryScope('environment', []);
+  assert.equal(none.kind, 'reject');
+  if (none.kind !== 'reject') return;
+  assert.equal(none.reason, 'no_environment');
+});
+
+test('resolveTurnEnvironment is the one environment the turn shares', () => {
+  assert.equal(resolveTurnEnvironment([PROD_WEB]), 'prod');
+  assert.equal(resolveTurnEnvironment([PROD_WEB, PROD_DB]), 'prod');
+  assert.equal(resolveTurnEnvironment([PROD_WEB, STAGING_WEB]), undefined);
+  assert.equal(resolveTurnEnvironment([WEB]), undefined, 'a host that names no environment');
+  assert.equal(resolveTurnEnvironment([]), undefined);
 });
 
 // --- formatWriteResult / formatRecallHits -----------------------------------
@@ -323,6 +354,66 @@ test('memory_propose passes an index_full refusal through verbatim', async () =>
   assert.match(result, /refused — index_full\. The index is full; consolidate with memory_update supersedes\./u);
 });
 
+test('memory_propose with scope "environment" writes to the environment layer', async () => {
+  const { persistence, calls } = fakePersistence();
+  const propose = createMemoryProposeTool({
+    chatSessionId: 'chat-1',
+    getTurnHosts: () => [PROD_WEB, PROD_DB],
+    persistence,
+  });
+  const result = await (propose.execute as unknown as ExecuteFn)(
+    { scope: 'environment', kind: 'fact', description: 'deploy window', body: 'deploys run on tuesday' },
+    { toolCallId: 'c1' },
+  );
+  assert.match(result, /accepted \(id mem_1, partition environment\)/);
+  assert.equal(calls.resolveScope.length, 0, 'the environment layer names no machine');
+  assert.deepEqual(calls.propose[0], {
+    kind: 'fact',
+    description: 'deploy window',
+    body: 'deploys run on tuesday',
+    source: { agentId: 'huntian', chatSessionId: 'chat-1' },
+    target: 'environment',
+    environment: 'prod',
+  });
+});
+
+test('memory_propose refuses "environment" when the turn spans two of them', async () => {
+  const { persistence, calls } = fakePersistence();
+  const propose = createMemoryProposeTool({
+    chatSessionId: 'chat-1',
+    getTurnHosts: () => [PROD_WEB, STAGING_WEB],
+    persistence,
+  });
+  const result = await (propose.execute as unknown as ExecuteFn)(
+    { scope: 'environment', kind: 'fact', description: 'd', body: 'b' },
+    { toolCallId: 'c1' },
+  );
+  assert.match(result, /refused — no_environment/i);
+  assert.equal(calls.propose.length, 0);
+});
+
+test('memory_propose carries the host environment into the scope and the write', async () => {
+  const { persistence, calls } = fakePersistence();
+  const propose = createMemoryProposeTool({
+    chatSessionId: 'chat-1',
+    getTurnHosts: () => [PROD_WEB],
+    persistence,
+  });
+  await (propose.execute as unknown as ExecuteFn)(
+    { kind: 'fact', description: 'nginx 1.24', body: 'nginx/1.24 from the distro package.' },
+    { toolCallId: 'c1' },
+  );
+  assert.deepEqual(calls.resolveScope[0], {
+    serverIp: '10.0.0.21',
+    hostId: 'h_web',
+    hostname: 'web01',
+    source: 'ssh-connection',
+    environment: 'prod',
+  });
+  const input = calls.propose[0] as { target: string; environment: string };
+  assert.equal(input.environment, 'prod');
+});
+
 // --- memory_update -----------------------------------------------------------
 
 test('memory_update passes every provided field through with actor agent', async () => {
@@ -341,6 +432,21 @@ test('memory_update passes every provided field through with actor agent', async
     supersedes: 'mem_1',
     actor: 'agent',
   });
+});
+
+test('memory_update is bounded by the turn environment', async () => {
+  // An entry of another environment is not this turn's to correct: the store
+  // refuses it, and the refusal is passed through.
+  const { persistence, calls } = fakePersistence({
+    updateResult: { accepted: false, reason: 'invalid_scope', message: 'this entry belongs to another environment' },
+  });
+  const update = createMemoryUpdateTool({ chatSessionId: 'chat-1', getTurnHosts: () => [PROD_WEB], persistence });
+  const result = await (update.execute as unknown as ExecuteFn)(
+    { id: 'mem_5', body: 'corrected' },
+    { toolCallId: 'c1' },
+  );
+  assert.match(result, /refused \(invalid_scope\): this entry belongs to another environment/u);
+  assert.equal((calls.update[0] as { environment?: string }).environment, 'prod');
 });
 
 // --- memory_recall -----------------------------------------------------------
@@ -387,6 +493,23 @@ test('memory_recall without hints on a multi-host turn still searches', async ()
   const result = await (recall.execute as unknown as ExecuteFn)({ query: 'nginx' }, { toolCallId: 'c1' });
   assert.deepEqual(calls.recall[0], { query: 'nginx' });
   assert.equal(result, 'No memory entries matched.');
+});
+
+test('memory_recall bounds the search by the turn environment', async () => {
+  const { persistence, calls } = fakePersistence();
+  const recall = createMemoryRecallTool({ chatSessionId: 'chat-1', getTurnHosts: () => [PROD_WEB], persistence });
+  await (recall.execute as unknown as ExecuteFn)({ query: 'nginx' }, { toolCallId: 'c1' });
+  assert.deepEqual(calls.recall[0], {
+    query: 'nginx',
+    serverIp: '10.0.0.21',
+    hostname: 'web01',
+    hostId: 'h_web',
+    environment: 'prod',
+  });
+
+  // The environment layer is asked for without any host hint.
+  await (recall.execute as unknown as ExecuteFn)({ query: 'deploys', scope: 'environment' }, { toolCallId: 'c2' });
+  assert.deepEqual(calls.recall[1], { query: 'deploys', environment: 'prod' });
 });
 
 // --- skill_propose -----------------------------------------------------------

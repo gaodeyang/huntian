@@ -113,3 +113,33 @@ test("only saved remote hosts can receive persistent server approvals", () => {
     allHosts: [saved],
   }).savedHostId, undefined);
 });
+
+test("the environment is the machine's top-level group", () => {
+  // The fleet's unit of isolation: `prod/web` and `prod/db` are one
+  // environment, `staging` is another.
+  assert.equal(
+    buildAITerminalSessionInfo(baseSession(), baseHost({ group: "prod/web" }), "linux").environment,
+    "prod",
+  );
+  assert.equal(
+    buildAITerminalSessionInfo(baseSession(), baseHost({ group: "prod/db" }), "linux").environment,
+    "prod",
+  );
+  assert.equal(
+    buildAITerminalSessionInfo(baseSession(), baseHost({ group: "staging" }), "linux").environment,
+    "staging",
+  );
+});
+
+test("a machine in no group belongs to no environment", () => {
+  // The empty name is the machines that are in no group — an environment of
+  // its own, not a member of every one.
+  assert.equal(
+    buildAITerminalSessionInfo(baseSession(), baseHost({ group: undefined }), "linux").environment,
+    "",
+  );
+  assert.equal(
+    buildAITerminalSessionInfo(baseSession(), baseHost({ group: "" }), "linux").environment,
+    "",
+  );
+});

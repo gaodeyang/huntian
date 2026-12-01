@@ -26,6 +26,8 @@ export type AIPanelTerminalSessionLike = {
   hostname: string;
   remoteIp?: string | null;
   remoteIpSource?: string | null;
+  /** The machine's top-level group — a move between groups changes it. */
+  environment?: string;
   label: string;
   os?: string;
   username?: string;
@@ -94,6 +96,7 @@ function aiTerminalSessionInfoEqual(
     && a.hostname === b.hostname
     && (a.remoteIp ?? null) === (b.remoteIp ?? null)
     && (a.remoteIpSource ?? null) === (b.remoteIpSource ?? null)
+    && (a.environment ?? '') === (b.environment ?? '')
     && a.label === b.label
     && a.os === b.os
     && a.username === b.username

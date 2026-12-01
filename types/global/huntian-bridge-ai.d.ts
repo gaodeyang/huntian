@@ -74,6 +74,11 @@ declare global {
     canonical: string;
     serverIp?: string;
     hostname?: string;
+    /**
+     * The machine's top-level group — the environment its memory belongs to.
+     * Empty for the machines that belong to no group.
+     */
+    environment?: string;
     source: 'ssh-connection' | 'socket-direct' | 'host-fallback';
     resolvedAt: number;
   }
@@ -102,13 +107,15 @@ declare global {
 
   interface HuntianMemoryRecallHit extends HuntianMemoryEntry {
     target: string;
-    match: 'ip' | 'hostname' | 'host-id' | 'previous' | 'user';
+    match: 'ip' | 'hostname' | 'host-id' | 'previous' | 'user' | 'environment';
     score: number | null;
     superseded: boolean;
   }
 
   interface HuntianMemoryInjection {
     user: { heading: string; text: string };
+    /** The environment's shared layer, when the turn belongs to one. */
+    environment: { scopeKey: string; heading: string; text: string } | null;
     host: { scopeKey: string; match: string; heading: string; text: string } | null;
   }
 
@@ -172,8 +179,10 @@ declare global {
 
     // Long-term memory (<userData>/HuntianAgent/memory/).
     huntianMemoryPropose?(input: {
-      target?: 'user' | string;
+      target?: 'user' | 'environment' | string;
       scope?: HuntianMemoryScope;
+      /** The environment a proposal belongs to — the machine's top-level group. */
+      environment?: string;
       kind?: HuntianMemoryEntry['kind'];
       description?: string;
       body?: string;
@@ -187,6 +196,8 @@ declare global {
     huntianMemoryUpdate?(input: {
       id: string;
       target?: string;
+      /** The environment the entry must belong to; another one is refused. */
+      environment?: string;
       description?: string;
       body?: string;
       kind?: HuntianMemoryEntry['kind'];
@@ -203,15 +214,16 @@ declare global {
       serverIp?: string;
       hostname?: string;
       hostId?: string;
+      environment?: string;
       topN?: number;
     }): Promise<{ ok: boolean; entries?: HuntianMemoryRecallHit[]; reason?: string; error?: string }>;
-    huntianMemoryInjection?(query: { serverIp?: string; hostname?: string; hostId?: string }): Promise<{ ok: boolean; injection?: HuntianMemoryInjection; error?: string }>;
+    huntianMemoryInjection?(query: { serverIp?: string; hostname?: string; hostId?: string; environment?: string }): Promise<{ ok: boolean; injection?: HuntianMemoryInjection; error?: string }>;
     huntianMemoryList?(target?: string): Promise<{ ok: boolean; partitions?: HuntianMemoryPartition[]; error?: string }>;
     huntianMemoryRemove?(id: string, target?: string): Promise<{ ok: boolean; result?: { ok: boolean; id?: string; target?: string; reason?: string; message?: string }; error?: string }>;
     huntianMemoryClear?(target: string): Promise<{ ok: boolean; result?: { ok: boolean; removed?: number; reason?: string; message?: string }; error?: string }>;
-    huntianMemoryBindHost?(binding: { hostId: string; hostLabel?: string; scope: HuntianMemoryScope; hostname?: string }): Promise<{ ok: boolean; result?: { ok: boolean; reason?: string; message?: string }; error?: string }>;
+    huntianMemoryBindHost?(binding: { hostId: string; hostLabel?: string; scope: HuntianMemoryScope; hostname?: string; environment?: string }): Promise<{ ok: boolean; result?: { ok: boolean; reason?: string; message?: string }; error?: string }>;
     /** Derives the scopeKey grammar in one place (main process scopeKey.cjs). */
-    huntianMemoryResolveScope?(hint: { serverIp?: string | null; hostId?: string; hostname?: string; source?: string }): Promise<{ ok: boolean; scope?: HuntianMemoryScope; error?: string }>;
+    huntianMemoryResolveScope?(hint: { serverIp?: string | null; hostId?: string; hostname?: string; source?: string; environment?: string }): Promise<{ ok: boolean; scope?: HuntianMemoryScope; error?: string }>;
     huntianMemoryPrune?(): Promise<{ ok: boolean; result?: unknown; error?: string }>;
 
     // INSTRUCTIONS.md — human-owned standing prompt.

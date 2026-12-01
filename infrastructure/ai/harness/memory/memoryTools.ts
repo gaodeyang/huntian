@@ -37,12 +37,19 @@ export interface MemoryTurnHost {
   label?: string;
   remoteIp?: string | null;
   remoteIpSource?: string | null;
+  /** The machine's top-level group — the environment its memory belongs to. */
+  environment?: string;
 }
 
-export type MemoryScopeRejection = 'no_scope_bound' | 'ambiguous_scope' | 'scope_not_in_turn';
+export type MemoryScopeRejection =
+  | 'no_scope_bound'
+  | 'ambiguous_scope'
+  | 'scope_not_in_turn'
+  | 'no_environment';
 
 export type MemoryScopeResolution =
   | { kind: 'user' }
+  | { kind: 'environment'; environment: string }
   | { kind: 'host'; host: MemoryTurnHost }
   | { kind: 'reject'; reason: MemoryScopeRejection; message: string };
 
@@ -53,12 +60,29 @@ const REJECTION_MESSAGES: Record<MemoryScopeRejection, string> = {
     'Several hosts are active in this turn and no scope was given. Re-propose with an explicit scope — one of the active hosts by hostname, label, host id or IP — or "user" for a user-level memory. The store never picks a host for you.',
   scope_not_in_turn:
     'The requested scope does not match any host active in this turn. Pass one of the active hosts (hostname, label, host id or IP), or "user".',
+  no_environment:
+    'This turn has no environment: the machines in it do not belong to a top-level group, or several of them belong to different ones. Propose with scope "user", or name one active host to write to that machine instead.',
 };
 
 /**
+ * The environment of a turn: the one its active hosts share.
+ *
+ * Undefined when the turn names no environment at all, or when its hosts are
+ * spread over several — an environment is one group, and the store never
+ * guesses which one a write belongs to.
+ */
+export function resolveTurnEnvironment(hosts: MemoryTurnHost[]): string | undefined {
+  const environments = new Set(
+    hosts.map(host => host.environment).filter((value): value is string => value !== undefined),
+  );
+  if (environments.size !== 1) return undefined;
+  return [...environments][0];
+}
+
+/**
  * Step 1 of the write protocol: which partition does this proposal belong to?
- * `scopeArg` is the model's optional `scope` argument — "user", or a host
- * named by hostId / hostname / label / sessionId / server IP.
+ * `scopeArg` is the model's optional `scope` argument — "user", "environment",
+ * or a host named by hostId / hostname / label / sessionId / server IP.
  */
 export function resolveMemoryScope(
   scopeArg: unknown,
@@ -67,6 +91,13 @@ export function resolveMemoryScope(
   const raw = typeof scopeArg === 'string' ? scopeArg.trim() : '';
   if (raw.toLowerCase() === 'user') return { kind: 'user' };
   const active = hosts.filter(host => host.hostId || host.hostname || host.sessionId);
+  if (raw.toLowerCase() === 'environment') {
+    const environment = resolveTurnEnvironment(active);
+    if (environment === undefined) {
+      return { kind: 'reject', reason: 'no_environment', message: REJECTION_MESSAGES.no_environment };
+    }
+    return { kind: 'environment', environment };
+  }
   if (raw) {
     const needle = raw.toLowerCase();
     const match = active.find(host =>
@@ -94,7 +125,7 @@ export interface MemoryPersistence {
   propose(input: Parameters<NonNullable<HuntianBridge['huntianMemoryPropose']>>[0]): Promise<HuntianMemoryWriteResult | undefined>;
   update(input: Parameters<NonNullable<HuntianBridge['huntianMemoryUpdate']>>[0]): Promise<HuntianMemoryWriteResult | undefined>;
   recall(query: Parameters<NonNullable<HuntianBridge['huntianMemoryRecall']>>[0]): Promise<{ entries: HuntianMemoryRecallHit[]; reason?: string }>;
-  resolveScope(hint: { serverIp?: string | null; hostId?: string; hostname?: string; source?: string }): Promise<HuntianMemoryScope | undefined>;
+  resolveScope(hint: { serverIp?: string | null; hostId?: string; hostname?: string; source?: string; environment?: string }): Promise<HuntianMemoryScope | undefined>;
   proposeSkill(proposal: Parameters<NonNullable<HuntianBridge['huntianSkillsPropose']>>[0]): Promise<{ accepted: boolean; slug?: string; reason?: string; message?: string } | undefined>;
 }
 
@@ -145,7 +176,7 @@ export interface CreateMemoryToolsDeps {
 }
 
 const MEMORY_PROPOSE_DESCRIPTION =
-  'Propose one long-term memory entry. Use it for durable, reusable knowledge about a machine or the user: a procedure that worked, a preference, a surprising fact, feedback. The entry is validated, redacted and indexed by the app — you never write files directly. scope: omit it when exactly one host is active in this turn; otherwise pass "user" or name the host (hostname, label or IP). The body must be <= 500 chars and free of secrets. If the index is full the call is refused with index_full — consolidate (memory_update with supersedes) or ask the user to prune.';
+  'Propose one long-term memory entry. Use it for durable, reusable knowledge about a machine or the user: a procedure that worked, a preference, a surprising fact, feedback. The entry is validated, redacted and indexed by the app — you never write files directly. scope selects the layer: omit it when exactly one host is active in this turn (the machine layer), "user" for what holds in every environment, "environment" for what is true of the whole environment, or name the host (hostname, label or IP). The body must be <= 500 chars and free of secrets. If the index is full the call is refused with index_full — consolidate (memory_update with supersedes) or ask the user to prune.';
 
 const MEMORY_UPDATE_DESCRIPTION =
   'Update an existing memory entry by id: correct the body/description, adjust confidence, pin it, or supersede it (the old entry leaves the index but stays on disk). Use supersedes when a newer finding replaces an older one. Only entries you proposed should be updated; deletion is a human act.';
@@ -158,7 +189,7 @@ const SKILL_PROPOSE_DESCRIPTION =
 
 const SCOPE_PROPERTY: JSONSchema7 = {
   type: 'string',
-  description: 'Target partition: "user", or one active host by hostname, label, host id or IP. Omit when exactly one host is active this turn.',
+  description: 'Target layer: "user" (holds in every environment), "environment" (what is true of the whole environment), or one active host by hostname, label, host id or IP. Omit when exactly one host is active this turn — the memory then belongs to that machine.',
 };
 
 const MEMORY_PROPOSE_INPUT_SCHEMA: JSONSchema7 = {
@@ -216,7 +247,7 @@ const MEMORY_RECALL_INPUT_SCHEMA: JSONSchema7 = {
   properties: {
     query: { type: 'string', description: 'Free-text search over descriptions and bodies.' },
     id: { type: 'string', description: 'Read exactly one entry by id (full body).' },
-    scope: { type: 'string', description: 'Optional host hint (hostname/label/IP) to bias the scope lookup; "user" searches only user-level memory context.' },
+    scope: { type: 'string', description: 'Optional host hint (hostname/label/IP) to bias the scope lookup; "user" searches only user-level memory context, "environment" only the environment layer.' },
     topN: { type: 'number', description: 'Max hits (default from settings).' },
   },
   additionalProperties: false,
@@ -317,12 +348,21 @@ export function createMemoryProposeTool(deps: CreateMemoryToolsDeps): AgentTools
         const result = await persistence.propose({ ...base, target: 'user' });
         return formatWriteResult(result, 'proposal');
       }
+      if (resolution.kind === 'environment') {
+        const result = await persistence.propose({
+          ...base,
+          target: 'environment',
+          environment: resolution.environment,
+        });
+        return formatWriteResult(result, 'proposal');
+      }
       const host = resolution.host;
       const scope = await persistence.resolveScope({
         ...(host.remoteIp ? { serverIp: host.remoteIp } : {}),
         ...(host.hostId ? { hostId: host.hostId } : {}),
         ...(host.hostname ? { hostname: host.hostname } : {}),
         ...(host.remoteIpSource ? { source: host.remoteIpSource } : {}),
+        ...(host.environment !== undefined ? { environment: host.environment } : {}),
       });
       if (!scope) {
         return 'Memory proposal failed: the scope could not be resolved (memory store unavailable).';
@@ -331,6 +371,7 @@ export function createMemoryProposeTool(deps: CreateMemoryToolsDeps): AgentTools
         ...base,
         target: scope.scopeKey,
         scope,
+        ...(host.environment !== undefined ? { environment: host.environment } : {}),
         ...(host.hostId ? { hostId: host.hostId } : {}),
         ...(host.label || host.hostname ? { hostLabel: host.label || host.hostname } : {}),
       });
@@ -358,6 +399,9 @@ export function createMemoryUpdateTool(deps: CreateMemoryToolsDeps): AgentToolsB
     execute: async (input) => {
       const persistence = deps.persistence ?? createHuntianMemoryPersistence();
       if (!persistence) return formatWriteResult(undefined, 'update');
+      // The turn's environment bounds the edit: an entry of another
+      // environment is not this turn's to correct.
+      const environment = resolveTurnEnvironment(deps.getTurnHosts());
       const result = await persistence.update({
         id: input.id,
         ...(input.description !== undefined ? { description: input.description } : {}),
@@ -368,6 +412,7 @@ export function createMemoryUpdateTool(deps: CreateMemoryToolsDeps): AgentToolsB
         ...(input.supersedes !== undefined ? { supersedes: input.supersedes } : {}),
         ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
         ...(input.tags !== undefined ? { tags: input.tags } : {}),
+        ...(environment !== undefined ? { environment } : {}),
         actor: 'agent',
       });
       return formatWriteResult(result, 'update');
@@ -397,7 +442,7 @@ export function createMemoryRecallTool(deps: CreateMemoryToolsDeps): AgentToolsB
       // partition first); a named host biases the three-way lookup; unknown
       // names simply produce no host candidates.
       const scopeArg = input.scope?.trim().toLowerCase() ?? '';
-      if (scopeArg && scopeArg !== 'user') {
+      if (scopeArg && scopeArg !== 'user' && scopeArg !== 'environment') {
         const resolution = resolveMemoryScope(scopeArg, hosts);
         if (resolution.kind === 'host') {
           serverIp = resolution.host.remoteIp ?? undefined;
@@ -412,12 +457,16 @@ export function createMemoryRecallTool(deps: CreateMemoryToolsDeps): AgentToolsB
           hostId = resolution.host.hostId;
         }
       }
+      // The environment bounds the search: what another environment learned
+      // is not a candidate here.
+      const environment = resolveTurnEnvironment(hosts);
       const { entries, reason } = await persistence.recall({
         ...(input.query ? { query: input.query } : {}),
         ...(input.id ? { id: input.id } : {}),
         ...(serverIp ? { serverIp } : {}),
         ...(hostname ? { hostname } : {}),
         ...(hostId ? { hostId } : {}),
+        ...(environment !== undefined ? { environment } : {}),
         ...(typeof input.topN === 'number' && input.topN > 0 ? { topN: input.topN } : {}),
       });
       return formatRecallHits(entries, reason);

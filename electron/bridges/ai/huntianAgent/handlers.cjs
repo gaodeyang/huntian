@@ -246,8 +246,11 @@ function registerHuntianAgentHandlers({ ipcMain, validateSender, stores }) {
   // Scope derivation lives in the main process so the scopeKey grammar
   // (scopeKey.cjs) has exactly one implementation. The renderer supplies the
   // trusted IP it probed (P10d) plus host identity; trust decisions were
-  // already made upstream by ipProbe/sessionOps.
-  handle("huntian:agent:memory:resolve-scope", async (_event, { serverIp, hostId, hostname, source }) => {
+  // already made upstream by ipProbe/sessionOps. The environment (the
+  // machine's top-level group) comes from the renderer too: the main process
+  // does not know the group tree, and it is what keeps what one environment
+  // learns out of another.
+  handle("huntian:agent:memory:resolve-scope", async (_event, { serverIp, hostId, hostname, source, environment }) => {
     const { deriveScope } = require("./scopeKey.cjs");
     const derived = deriveScope({ serverIp, hostId });
     const fromIp = derived.kind === "ip4" || derived.kind === "ip6";
@@ -255,6 +258,7 @@ function registerHuntianAgentHandlers({ ipcMain, validateSender, stores }) {
       ...derived,
       ...(fromIp ? { serverIp: derived.canonical } : {}),
       ...(hostname ? { hostname } : {}),
+      ...(environment !== undefined && environment !== null ? { environment } : {}),
       source: fromIp ? (source === "socket-direct" ? "socket-direct" : "ssh-connection") : "host-fallback",
       resolvedAt: Date.now(),
     };

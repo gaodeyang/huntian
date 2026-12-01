@@ -677,3 +677,249 @@ test("contentHash normalizes whitespace and newlines", () => {
   assert.equal(contentHash("a b c\r\nd"), contentHash("a b c\nd"));
   assert.notEqual(contentHash("a b c"), contentHash("a b d"));
 });
+
+// ---------------------------------------------------------------------------
+// Environment isolation (docs/huntian/spec.md §11, the environment axis)
+// ---------------------------------------------------------------------------
+
+test("one environment's machine memory is invisible to another", async () => {
+  const { store, root } = await makeStore();
+  const scope = hostScope("10.0.0.31", { hostname: "prod-web" });
+  await store.bindHost({ hostId: "h_31", hostLabel: "prod-web", scope, hostname: "prod-web", environment: "prod" });
+
+  const written = await store.propose({
+    ...proposal(),
+    scope: { ...scope, environment: "prod" },
+    environment: "prod",
+    hostId: "h_31",
+    description: "prod deploy window",
+    body: "prod deploys only on tuesday",
+  });
+  assert.equal(written.accepted, true);
+  assert.equal(written.target, "prod@ip4_10_0_0_31");
+
+  // The same machine, reached from another environment, sees nothing.
+  const fromStaging = await store.recall({
+    query: "prod deploy window",
+    serverIp: "10.0.0.31",
+    hostname: "prod-web",
+    hostId: "h_31",
+    environment: "staging",
+  });
+  assert.deepEqual(fromStaging.entries, []);
+
+  // Its own environment sees it.
+  const fromProd = await store.recall({
+    query: "prod deploy window",
+    serverIp: "10.0.0.31",
+    hostname: "prod-web",
+    hostId: "h_31",
+    environment: "prod",
+  });
+  assert.equal(fromProd.entries.length, 1);
+  assert.equal(fromProd.entries[0].id, written.id);
+
+  // The partition lives under its environment, not under the bare scope key.
+  const envDir = path.join(root, "memory", "groups", "prod", "hosts", "ip4_10_0_0_31");
+  assert.equal((await listMemoryFiles(envDir)).length, 1);
+  const legacyDir = path.join(root, "memory", "hosts", "ip4_10_0_0_31");
+  assert.equal((await listMemoryFiles(legacyDir)).length, 0);
+});
+
+test("the user's own layer is readable from every environment", async () => {
+  const { store } = await makeStore();
+  const written = await store.propose({
+    ...proposal(),
+    target: "user",
+    kind: "preference",
+    description: "answer in chinese",
+    body: "The user prefers Chinese answers.",
+  });
+  assert.equal(written.accepted, true);
+  assert.equal(written.target, "user");
+
+  for (const environment of ["prod", "staging", "ungrouped"]) {
+    const found = await store.recall({ query: "answer in chinese", environment });
+    assert.equal(found.entries.length, 1, `the user layer must be readable from ${environment}`);
+    assert.equal(found.entries[0].id, written.id);
+  }
+});
+
+test("an environment's shared layer is invisible to another environment", async () => {
+  const { store, root } = await makeStore();
+  const written = await store.propose({
+    ...proposal(),
+    target: "environment",
+    environment: "prod",
+    description: "prod deploy window",
+    body: "prod deploys only on tuesday",
+  });
+  assert.equal(written.accepted, true);
+  assert.equal(written.target, "prod@shared");
+
+  const inProd = await store.recall({ query: "prod deploy window", environment: "prod" });
+  assert.equal(inProd.entries.length, 1);
+  assert.equal(inProd.entries[0].match, "environment");
+
+  const inStaging = await store.recall({ query: "prod deploy window", environment: "staging" });
+  assert.deepEqual(inStaging.entries, []);
+
+  const sharedDir = path.join(root, "memory", "groups", "prod", "shared");
+  assert.equal((await listMemoryFiles(sharedDir)).length, 1);
+});
+
+test("a partition written before the environment axis is claimed by the first environment that asks", async () => {
+  const { store, root, memoryDir } = await makeStore();
+  const scope = hostScope("10.0.0.41", { hostname: "legacy" });
+  // Written with no environment at all: the legacy bare scope key.
+  const written = await store.propose({
+    ...proposal(),
+    scope,
+    hostId: "h_41",
+    description: "legacy quirk",
+    body: "the disk fills up on fridays",
+  });
+  assert.equal(written.accepted, true);
+  assert.equal(written.target, "ip4_10_0_0_41");
+  assert.equal((await listMemoryFiles(path.join(root, "memory", "hosts", "ip4_10_0_0_41"))).length, 1);
+
+  // The first environment to reach that machine claims the history.
+  const claimed = await store.recall({
+    query: "legacy quirk",
+    serverIp: "10.0.0.41",
+    hostname: "legacy",
+    hostId: "h_41",
+    environment: "prod",
+  });
+  assert.equal(claimed.entries.length, 1);
+  assert.equal(claimed.entries[0].id, written.id);
+  assert.equal(claimed.entries[0].target, "prod@ip4_10_0_0_41");
+
+  // The partition moved into the claiming environment.
+  assert.equal((await listMemoryFiles(path.join(root, "memory", "hosts", "ip4_10_0_0_41"))).length, 0);
+  assert.equal((await listMemoryFiles(path.join(root, "memory", "groups", "prod", "hosts", "ip4_10_0_0_41"))).length, 1);
+
+  // A second environment reaches the same machine and starts empty.
+  const other = await store.recall({
+    query: "legacy quirk",
+    serverIp: "10.0.0.41",
+    hostname: "legacy",
+    hostId: "h_41",
+    environment: "staging",
+  });
+  assert.deepEqual(other.entries, []);
+
+  const index = await store.getIndex();
+  assert.equal(index.scopes.ip4_10_0_0_41, undefined, "the legacy scope key is gone from the index");
+  assert.equal(index.scopes["prod@ip4_10_0_0_41"].environment, "prod");
+  assert.equal(index.hosts["prod@h_41"].scopeKey, "prod@ip4_10_0_0_41");
+});
+
+test("an entry of another environment cannot be updated by id", async () => {
+  const { store } = await makeStore();
+  const scope = hostScope("10.0.0.51", { hostname: "prod-web" });
+  await store.bindHost({ hostId: "h_51", hostLabel: "prod-web", scope, hostname: "prod-web", environment: "prod" });
+  const written = await store.propose({
+    ...proposal(),
+    scope: { ...scope, environment: "prod" },
+    environment: "prod",
+    hostId: "h_51",
+    description: "prod deploy window",
+    body: "prod deploys only on tuesday",
+  });
+  assert.equal(written.accepted, true);
+
+  // The id is known, but the caller belongs to another environment.
+  const foreign = await store.update({
+    id: written.id,
+    environment: "staging",
+    body: "staging may deploy any day",
+  });
+  assert.equal(foreign.accepted, false);
+  assert.equal(foreign.reason, "invalid_scope");
+
+  // The entry is untouched.
+  const list = await store.list("prod@ip4_10_0_0_51");
+  assert.equal(list[0].entries[0].body, "prod deploys only on tuesday");
+});
+
+test("recalling by id is confined to the layers the turn may read", async () => {
+  const { store } = await makeStore();
+  const scope = hostScope("10.0.0.61", { hostname: "prod-web" });
+  await store.bindHost({ hostId: "h_61", hostLabel: "prod-web", scope, hostname: "prod-web", environment: "prod" });
+  const written = await store.propose({
+    ...proposal(),
+    scope: { ...scope, environment: "prod" },
+    environment: "prod",
+    hostId: "h_61",
+    description: "prod deploy window",
+    body: "prod deploys only on tuesday",
+  });
+  assert.equal(written.accepted, true);
+
+  const foreign = await store.recall({
+    id: written.id,
+    serverIp: "10.0.0.61",
+    hostname: "prod-web",
+    hostId: "h_61",
+    environment: "staging",
+  });
+  assert.deepEqual(foreign.entries, []);
+  assert.equal(foreign.reason, "unknown_entry");
+
+  const own = await store.recall({
+    id: written.id,
+    serverIp: "10.0.0.61",
+    hostname: "prod-web",
+    hostId: "h_61",
+    environment: "prod",
+  });
+  assert.equal(own.entries.length, 1);
+  assert.equal(own.entries[0].id, written.id);
+});
+
+test("the injection carries the environment's own layer and no other's", async () => {
+  const { store } = await makeStore();
+  await store.propose({
+    ...proposal(),
+    target: "environment",
+    environment: "prod",
+    description: "prod deploy window",
+    body: "prod deploys only on tuesday",
+  });
+
+  const inProd = await store.readInjection({ environment: "prod" });
+  assert.ok(inProd.environment);
+  assert.equal(inProd.environment.scopeKey, "prod@shared");
+  assert.equal(inProd.environment.heading, "prod (shared)");
+
+  const inStaging = await store.readInjection({ environment: "staging" });
+  assert.equal(inStaging.environment, null, "an environment nobody wrote about has no shared layer");
+});
+
+test("the machines of no group are an environment of their own", async () => {
+  const { store, root } = await makeStore();
+  const scope = hostScope("10.0.0.71", { hostname: "orphan" });
+  await store.bindHost({ hostId: "h_71", hostLabel: "orphan", scope, hostname: "orphan", environment: "" });
+  const written = await store.propose({
+    ...proposal(),
+    scope: { ...scope, environment: "" },
+    environment: "",
+    hostId: "h_71",
+    description: "orphan quirk",
+    body: "the disk fills up on fridays",
+  });
+  assert.equal(written.accepted, true);
+  assert.equal(written.target, "ungrouped@ip4_10_0_0_71");
+
+  const found = await store.recall({
+    query: "orphan quirk",
+    serverIp: "10.0.0.71",
+    hostname: "orphan",
+    hostId: "h_71",
+    environment: "",
+  });
+  assert.equal(found.entries.length, 1);
+  assert.equal((await listMemoryFiles(path.join(root, "memory", "groups", "ungrouped", "hosts", "ip4_10_0_0_71"))).length, 1);
+});
+

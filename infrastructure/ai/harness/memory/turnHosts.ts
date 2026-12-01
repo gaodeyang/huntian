@@ -10,7 +10,7 @@
  *   guess (ambiguous_scope) — narrowing here must never invent a target.
  */
 
-import type { MemoryTurnHost } from './memoryTools';
+import { resolveTurnEnvironment, type MemoryTurnHost } from './memoryTools';
 import type { MemoryInjectionQuery } from './memoryMiddleware';
 
 /** The session fields the memory layer reads (a subset of TerminalSessionInfo). */
@@ -21,6 +21,8 @@ export interface MemoryHostSession {
   label?: string;
   remoteIp?: string | null;
   remoteIpSource?: string | null;
+  /** The machine's top-level group — the environment its memory belongs to. */
+  environment?: string;
 }
 
 export function toMemoryHost(session: MemoryHostSession): MemoryTurnHost {
@@ -31,6 +33,7 @@ export function toMemoryHost(session: MemoryHostSession): MemoryTurnHost {
     ...(session.label ? { label: session.label } : {}),
     remoteIp: session.remoteIp ?? null,
     remoteIpSource: session.remoteIpSource ?? null,
+    ...(session.environment !== undefined ? { environment: session.environment } : {}),
   };
 }
 
@@ -54,13 +57,21 @@ export function resolveTurnMemoryHosts(
  * The injection lookup for the memory middleware: only a turn resolved to
  * exactly one host gets host-level hints (a multi-host turn injects the user
  * index alone rather than risking the wrong host partition).
+ *
+ * The environment layer is different: it is shared by every machine of the
+ * environment, so a turn whose hosts all sit in one environment gets it even
+ * when it spans several machines.
  */
 export function buildMemoryInjectionQuery(hosts: MemoryTurnHost[]): MemoryInjectionQuery {
-  if (hosts.length !== 1) return {};
+  const environment = resolveTurnEnvironment(hosts);
+  if (hosts.length !== 1) {
+    return environment !== undefined ? { environment } : {};
+  }
   const [host] = hosts;
   return {
     ...(host.remoteIp ? { serverIp: host.remoteIp } : {}),
     ...(host.hostname ? { hostname: host.hostname } : {}),
     ...(host.hostId ? { hostId: host.hostId } : {}),
+    ...(environment !== undefined ? { environment } : {}),
   };
 }

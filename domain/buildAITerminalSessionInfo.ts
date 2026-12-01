@@ -1,5 +1,6 @@
 import { classifyDistroId, resolveHostOs } from './host';
 import { isSavedVaultHost } from './ephemeralHosts';
+import { topLevelGroupPath } from './fleetScope';
 import type { PortForwardingRule } from './models';
 import type { Host, TerminalSession } from '../types';
 
@@ -11,6 +12,11 @@ export type AITerminalSessionInfo = {
   /** Server's own IP probed from SSH_CONNECTION — the HuntianAgent memory scope key. */
   remoteIp?: string | null;
   remoteIpSource?: string | null;
+  /**
+   * The machine's top-level group — the environment its memory belongs to.
+   * Empty for the machines that belong to no group.
+   */
+  environment: string;
   label: string;
   os?: string;
   username?: string;
@@ -95,6 +101,10 @@ export const buildAITerminalSessionInfo = (
     hostname: host?.hostname || session?.hostname || '',
     remoteIp: options?.remoteIp ?? null,
     remoteIpSource: options?.remoteIp ? (options?.remoteIpSource ?? null) : null,
+    // The memory environment of a session is its machine's top-level group:
+    // the fleet's unit of isolation. A machine in no group belongs to none,
+    // which is an environment of its own rather than a member of every one.
+    environment: topLevelGroupPath(host?.group),
     // A session rename is scoped to the individual terminal tab. Prefer it
     // over the saved Host label so duplicate connections to the same host can
     // still be distinguished by AI/MCP callers.

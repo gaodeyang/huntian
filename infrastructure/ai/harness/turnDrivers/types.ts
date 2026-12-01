@@ -24,6 +24,8 @@ export interface TerminalSessionInfo {
   /** Server's own IP probed from SSH_CONNECTION — the memory scope key. */
   remoteIp?: string | null;
   remoteIpSource?: string | null;
+  /** The machine's top-level group — the environment its memory belongs to. */
+  environment?: string;
   label: string;
   os?: string;
   username?: string;

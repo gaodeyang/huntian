@@ -198,6 +198,8 @@ export interface TerminalSessionInfo {
   sessionId: string;
   hostId: string;
   hostname: string;
+  /** The machine's top-level group — the environment its memory belongs to. */
+  environment?: string;
   label: string;
   os?: string;
   username?: string;
