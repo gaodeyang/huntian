@@ -19,6 +19,15 @@ import type { Host } from './models';
 /** The scope of the machines that belong to no group. */
 export const FLEET_UNGROUPED_SCOPE = '';
 
+/**
+ * A scope the fleet can be looked at through.
+ *
+ * A string is a top-level group — `''` being the machines that belong to no
+ * group. `null` is the aggregate view: every scope at once, for the operator
+ * who wants to see the whole fleet rather than one environment.
+ */
+export type FleetScope = string | null;
+
 /** The first segment of a group path — the environment the group lives in. */
 export function topLevelGroupPath(groupPath: string | null | undefined): string {
   if (typeof groupPath !== 'string') return FLEET_UNGROUPED_SCOPE;
@@ -48,9 +57,10 @@ export function scopeContainsGroup(scopePath: string, groupPath: string): boolea
   return group === scope;
 }
 
-/** Whether a machine lives in a scope. */
-export function hostInScope(host: Pick<Host, 'group'>, scopePath: string): boolean {
-  return hostScopePath(host) === topLevelGroupPath(scopePath);
+/** Whether a machine lives in a scope. The aggregate scope holds every machine. */
+export function hostInScope(host: Pick<Host, 'group'>, scope: FleetScope): boolean {
+  if (scope === null) return true;
+  return hostScopePath(host) === topLevelGroupPath(scope);
 }
 
 /** The scopes a set of machines spans, the ungrouped one first. */
@@ -67,10 +77,11 @@ export function collectScopePaths(hosts: ReadonlyArray<Pick<Host, 'group'>>): st
 /** The machines of a scope. */
 export function hostsInScope<T extends Pick<Host, 'group'>>(
   hosts: readonly T[],
-  scopePath: string,
+  scope: FleetScope,
 ): T[] {
-  const scope = topLevelGroupPath(scopePath);
-  return hosts.filter(host => hostScopePath(host) === scope);
+  if (scope === null) return [...hosts];
+  const path = topLevelGroupPath(scope);
+  return hosts.filter(host => hostScopePath(host) === path);
 }
 
 /**
@@ -91,10 +102,20 @@ export function collectScopePathsFromGroups(groupPaths: readonly string[]): stri
  * A storage key for a scope.
  *
  * `encodeURIComponent` is injective and escapes the separator, so two scopes
- * can never land on the same key; the literal `scope:` prefix keeps the
- * ungrouped scope (`scope:`) clear of a group that happens to be called
- * `ungrouped`.
+ * can never land on the same key. The two reserved scopes are written with a
+ * `%` prefix, which `encodeURIComponent` always escapes in a group name, so
+ * even a group called `all` cannot land on the aggregate key.
  */
-export function scopeStorageKey(scopePath: string): string {
-  return `scope:${encodeURIComponent(topLevelGroupPath(scopePath))}`;
+export function scopeStorageKey(scope: FleetScope): string {
+  if (scope === null) return 'scope:%all';
+  const path = topLevelGroupPath(scope);
+  if (!path) return 'scope:%none';
+  return `scope:${encodeURIComponent(path)}`;
+}
+
+/** Whether a scope covers another one — the aggregate scope covers every scope. */
+export function scopeCovers(scope: FleetScope, other: FleetScope): boolean {
+  if (scope === null) return true;
+  if (other === null) return false;
+  return topLevelGroupPath(scope) === topLevelGroupPath(other);
 }

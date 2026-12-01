@@ -35,6 +35,7 @@ import {
   type FleetRunRecord,
   type FleetRunStatus,
 } from './runStore';
+import type { FleetScope } from '../../../../domain/fleetScope';
 
 export type RolloutPhase = FleetRunStatus;
 
@@ -82,6 +83,8 @@ export interface RolloutSnapshot {
   title: string;
   chatSessionId?: string;
   groupPath?: string;
+  /** The environments this rollout touched — the top-level groups it ran in. */
+  scopePaths: string[];
   phase: RolloutPhase;
   startedAt: number;
   updatedAt: number;
@@ -190,6 +193,17 @@ export class FleetRolloutRegistry {
   list(limit?: number): RolloutSnapshot[] {
     const all = this.runs.listRuns().map(run => this.toSnapshot(run));
     return limit === undefined ? all : all.slice(0, Math.max(1, limit));
+  }
+
+  /**
+   * The runs of one environment, newest first.
+   *
+   * A scope sees the rollouts that touched it and nothing else: `prod`'s
+   * history is not `staging`'s history, and the aggregate scope (`null`) sees
+   * every run.
+   */
+  listInScope(scope: FleetScope): RolloutSnapshot[] {
+    return this.runs.listRuns(scope).map(run => this.toSnapshot(run));
   }
 
   /** The run a caller means: by id, by plan, or the live one for this chat. */
@@ -328,6 +342,11 @@ export class FleetRolloutRegistry {
     return limit === undefined ? all : all.slice(0, Math.max(1, limit));
   }
 
+  /** The persisted history of one environment. */
+  historyInScope(scope: FleetScope): FleetRunRecord[] {
+    return this.runs.listRuns(scope);
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -390,6 +409,7 @@ export class FleetRolloutRegistry {
       title: run.title,
       ...(run.chatSessionId ? { chatSessionId: run.chatSessionId } : {}),
       ...(run.groupPath ? { groupPath: run.groupPath } : {}),
+      scopePaths: [...run.scopePaths],
       phase: run.status,
       startedAt: run.createdAt,
       updatedAt: run.updatedAt,

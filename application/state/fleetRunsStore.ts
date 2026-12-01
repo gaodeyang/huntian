@@ -16,6 +16,7 @@
 
 import { useSyncExternalStore } from 'react';
 
+import { topLevelGroupPath, type FleetScope } from '../../domain/fleetScope';
 import {
   getFleetRolloutRegistry,
   type RolloutActionResult,
@@ -91,6 +92,22 @@ export function selectRolloutForSession(
 ): RolloutSnapshot | undefined {
   if (!chatSessionId) return undefined;
   return runs.find(run => run.chatSessionId === chatSessionId);
+}
+
+/**
+ * The runs of one environment.
+ *
+ * A scope sees the rollouts that touched it and nothing else; the aggregate
+ * scope sees every run. The filter lives here rather than in the panel so the
+ * chat's rollout card and the fleet panel agree on what a scope means.
+ */
+export function selectRunsInScope(
+  runs: readonly RolloutSnapshot[],
+  scope: FleetScope,
+): RolloutSnapshot[] {
+  if (scope === null) return [...runs];
+  const target = topLevelGroupPath(scope);
+  return runs.filter(run => run.scopePaths.includes(target));
 }
 
 export function pauseFleetRollout(runId: string): RolloutActionResult {

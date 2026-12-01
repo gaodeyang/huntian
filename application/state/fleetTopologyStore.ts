@@ -6,10 +6,19 @@
  * authorization path never reads it, so dragging a node across the canvas
  * changes a picture rather than a cluster. Membership changes go through
  * `moveHostToGroup`, which is a different door with a confirmation on it.
+ *
+ * The state is kept per top-level group: `prod`'s canvas and `staging`'s
+ * canvas are two separate pictures, and a placement made in one is not
+ * remembered in the other.
  */
 
 import { useSyncExternalStore } from 'react';
 
+import {
+  topLevelGroupPath,
+  scopeStorageKey,
+  type FleetScope,
+} from '../../domain/fleetScope';
 import type { TopologyPosition } from '../../domain/fleetTopologyLayout';
 import { STORAGE_KEY_FLEET_TOPOLOGY } from '../../infrastructure/config/storageKeys';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
@@ -31,6 +40,7 @@ const EMPTY_SNAPSHOT: FleetTopologySnapshot = {
 
 let snapshot: FleetTopologySnapshot = EMPTY_SNAPSHOT;
 let loaded = false;
+let scope: FleetScope = null;
 const listeners = new Set<() => void>();
 
 /** Checked per call, not once at import, so tests can install a fake late. */
@@ -92,16 +102,94 @@ function load(): FleetTopologySnapshot {
   if (loaded) return snapshot;
   loaded = true;
   if (!hasLocalStorage()) return snapshot;
-  snapshot = sanitizeSnapshot(localStorageAdapter.read(STORAGE_KEY_FLEET_TOPOLOGY)) ?? EMPTY_SNAPSHOT;
+  snapshot = readScope(scope);
   return snapshot;
+}
+
+/** The storage slot a scope keeps its picture in. */
+export function fleetTopologyStorageKey(target: FleetScope): string {
+  return `${STORAGE_KEY_FLEET_TOPOLOGY}::${scopeStorageKey(target)}`;
+}
+
+/**
+ * Copy the pre-scope picture into a scope the first time it is looked at.
+ *
+ * Before the fleet was scoped, one canvas held every group and one blob held
+ * every hand placement. Those placements are still meaningful — the node ids
+ * name the same machines and the same containers — so the first scope to be
+ * opened inherits them instead of starting from an automatic layout. The copy
+ * happens once: after that the scope owns its picture.
+ */
+function seedScope(target: FleetScope): void {
+  if (!hasLocalStorage()) return;
+  const key = fleetTopologyStorageKey(target);
+  if (localStorageAdapter.readString(key) !== null) return;
+  const legacy = localStorageAdapter.read(STORAGE_KEY_FLEET_TOPOLOGY);
+  if (legacy === null) return;
+  const sanitized = sanitizeSnapshot(legacy);
+  if (!sanitized) return;
+  localStorageAdapter.write(key, sanitized);
+}
+
+function readScope(target: FleetScope): FleetTopologySnapshot {
+  seedScope(target);
+  return sanitizeSnapshot(localStorageAdapter.read(fleetTopologyStorageKey(target))) ?? EMPTY_SNAPSHOT;
+}
+
+/**
+ * Read one scope's picture without switching to it.
+ *
+ * Used to let go of a placement in a scope the operator is not looking at --
+ * a machine that moved out of `prod` keeps a stale offset in `prod`'s picture
+ * until `prod` is opened again, and that is exactly when it must not.
+ */
+export function releaseTopologyPositionsInScope(
+  target: FleetScope,
+  nodeIds: Iterable<string>,
+): boolean {
+  if (!hasLocalStorage()) return false;
+  const key = fleetTopologyStorageKey(target);
+  const current = sanitizeSnapshot(localStorageAdapter.read(key));
+  if (!current) return false;
+  const positions = { ...current.positions };
+  let changed = false;
+  for (const nodeId of nodeIds) {
+    if (!Object.hasOwn(positions, nodeId)) continue;
+    delete positions[nodeId];
+    changed = true;
+  }
+  if (!changed) return false;
+  localStorageAdapter.write(key, { ...current, positions });
+  return true;
 }
 
 function publish(next: FleetTopologySnapshot): void {
   snapshot = next;
   if (hasLocalStorage()) {
-    localStorageAdapter.write(STORAGE_KEY_FLEET_TOPOLOGY, next);
+    localStorageAdapter.write(fleetTopologyStorageKey(scope), next);
   }
   for (const listener of listeners) listener();
+}
+
+/**
+ * Look at one scope's picture.
+ *
+ * The scope is the top-level group the operator is working in; `null` is the
+ * aggregate view. Switching is a read, not a write: the other scopes' pictures
+ * are left exactly as they were.
+ */
+export function setFleetTopologyScope(next: FleetScope): void {
+  const normalized = next === null ? null : topLevelGroupPath(next);
+  if (scope === normalized) return;
+  scope = normalized;
+  loaded = false;
+  load();
+  for (const listener of listeners) listener();
+}
+
+/** The scope the store is currently showing. */
+export function getFleetTopologyScope(): FleetScope {
+  return scope;
 }
 
 export function getFleetTopologySnapshot(): FleetTopologySnapshot {
@@ -219,4 +307,5 @@ export function _resetFleetTopologyStoreForTests(): void {
   listeners.clear();
   snapshot = EMPTY_SNAPSHOT;
   loaded = false;
+  scope = null;
 }

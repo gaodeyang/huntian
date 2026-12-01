@@ -5,9 +5,12 @@ import { STORAGE_KEY_FLEET_TOPOLOGY } from '../../infrastructure/config/storageK
 import {
   _resetFleetTopologyStoreForTests,
   clearTopologyPositions,
+  fleetTopologyStorageKey,
   getFleetTopologySnapshot,
   pruneTopologyPositions,
   releaseTopologyPositions,
+  releaseTopologyPositionsInScope,
+  setFleetTopologyScope,
   setTopologyGroupCollapsed,
   setTopologyNodePosition,
   setTopologyNodePositions,
@@ -15,7 +18,7 @@ import {
   subscribeFleetTopology,
 } from './fleetTopologyStore';
 
-const KEY = STORAGE_KEY_FLEET_TOPOLOGY;
+const KEY = fleetTopologyStorageKey(null);
 
 let storage: Map<string, string>;
 let hadLocalStorage: boolean;
@@ -261,4 +264,63 @@ test('the store still works in memory when localStorage is unavailable', () => {
   setTopologyNodePosition('host:a', { x: 7, y: 8 });
 
   assert.deepEqual(getFleetTopologySnapshot().positions, { 'host:a': { x: 7, y: 8 } });
+});
+
+test('each scope keeps its own picture', () => {
+  setFleetTopologyScope('prod');
+  setTopologyNodePosition('host:web-01', { x: 1, y: 1 });
+  setTopologyGroupCollapsed('prod/web', true);
+
+  setFleetTopologyScope('staging');
+  assert.deepEqual(getFleetTopologySnapshot().positions, {});
+  assert.deepEqual(getFleetTopologySnapshot().collapsedGroups, []);
+  setTopologyNodePosition('host:stage-01', { x: 9, y: 9 });
+
+  setFleetTopologyScope('prod');
+  assert.deepEqual(getFleetTopologySnapshot().positions, { 'host:web-01': { x: 1, y: 1 } });
+  assert.deepEqual(getFleetTopologySnapshot().collapsedGroups, ['prod/web']);
+});
+
+test('switching scope notifies the subscribers of the new picture', () => {
+  let notifications = 0;
+  const unsubscribe = subscribeFleetTopology(() => { notifications += 1; });
+
+  setFleetTopologyScope('prod');
+  setFleetTopologyScope('prod');
+
+  assert.equal(notifications, 1);
+  unsubscribe();
+});
+
+test('a scope inherits the picture the unscoped fleet drew, once', () => {
+  // The pre-scope fleet kept one blob for the whole canvas.
+  storage.set(STORAGE_KEY_FLEET_TOPOLOGY, JSON.stringify({
+    positions: { 'host:web-01': { x: 4, y: 5 } },
+    collapsedGroups: ['prod/web'],
+    viewport: { x: 1, y: 2, zoom: 1.5 },
+  }));
+
+  setFleetTopologyScope('prod');
+  assert.deepEqual(getFleetTopologySnapshot().positions, { 'host:web-01': { x: 4, y: 5 } });
+  assert.deepEqual(getFleetTopologySnapshot().collapsedGroups, ['prod/web']);
+
+  // The scope owns its picture now: clearing it must not bring the old one back.
+  clearTopologyPositions();
+  setFleetTopologyScope('staging');
+  setFleetTopologyScope('prod');
+  assert.deepEqual(getFleetTopologySnapshot().positions, {});
+});
+
+test('releasing in another scope leaves the one being looked at alone', () => {
+  setFleetTopologyScope('prod');
+  setTopologyNodePosition('host:moved', { x: 1, y: 1 });
+  setFleetTopologyScope('staging');
+  setTopologyNodePosition('host:stage-01', { x: 2, y: 2 });
+
+  const changed = releaseTopologyPositionsInScope('prod', ['host:moved']);
+
+  assert.equal(changed, true);
+  assert.deepEqual(getFleetTopologySnapshot().positions, { 'host:stage-01': { x: 2, y: 2 } });
+  setFleetTopologyScope('prod');
+  assert.deepEqual(getFleetTopologySnapshot().positions, {});
 });

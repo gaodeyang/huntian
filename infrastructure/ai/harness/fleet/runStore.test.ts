@@ -159,3 +159,72 @@ test('clearing drops every run', () => {
   store.clear();
   assert.deepEqual(store.listRuns(), []);
 });
+
+test('a run knows the environment it happened in', () => {
+  const store = new FleetRunStore({ storage: makeStorage(), now: () => 1000 });
+  const run = store.createRun({
+    title: 'Upgrade nginx on prod/web',
+    groupPath: 'prod/web',
+    hosts: HOSTS,
+  });
+
+  assert.deepEqual(run.scopePaths, ['prod']);
+});
+
+test('a run over machines of two environments belongs to both', () => {
+  const store = new FleetRunStore({ storage: makeStorage(), now: () => 1000 });
+  const run = store.createRun({
+    title: 'hand-picked',
+    hosts: [
+      { hostId: 'web-1', label: 'web-01', groupPath: 'prod/web' },
+      { hostId: 'stage-1', label: 'stage-01', groupPath: 'staging/web' },
+    ],
+  });
+
+  assert.deepEqual(run.scopePaths, ['prod', 'staging']);
+});
+
+test('a run over machines that belong to no group is in the ungrouped scope', () => {
+  const store = new FleetRunStore({ storage: makeStorage(), now: () => 1000 });
+  const run = store.createRun({
+    title: 'loose machine',
+    hosts: [{ hostId: 'loose-1', label: 'loose-01' }],
+  });
+
+  assert.deepEqual(run.scopePaths, ['']);
+});
+
+test('a scope sees only the runs that touched it', () => {
+  const store = new FleetRunStore({ storage: makeStorage(), now: () => 1000 });
+  store.createRun({ title: 'prod one', groupPath: 'prod/web', hosts: HOSTS });
+  store.createRun({
+    title: 'staging one',
+    groupPath: 'staging',
+    hosts: [{ hostId: 'stage-1', label: 'stage-01', groupPath: 'staging/web' }],
+  });
+
+  const titles = (scope?: string | null) => store.listRuns(scope).map(run => run.title);
+  assert.deepEqual(titles('prod'), ['prod one']);
+  assert.deepEqual(titles('staging'), ['staging one']);
+  assert.deepEqual(titles(null).sort(), ['prod one', 'staging one']);
+  assert.equal(titles().length, 2);
+});
+
+test('a run written before the fleet was scoped is read back into its scope', () => {
+  const storage = makeStorage();
+  const legacy = {
+    runId: 'run_legacy',
+    title: 'old prod run',
+    groupPath: 'prod/web',
+    status: 'completed',
+    createdAt: 1,
+    updatedAt: 2,
+    hosts: [{ hostId: 'web-1', label: 'web-01', groupPath: 'prod/web', status: 'succeeded', exitCode: 0, durationMs: 1 }],
+    gates: [],
+  } as unknown as FleetRunRecord;
+  storage.write([legacy]);
+
+  const store = new FleetRunStore({ storage });
+  assert.deepEqual(store.listRuns('prod').map(run => run.runId), ['run_legacy']);
+  assert.deepEqual(store.listRuns('staging'), []);
+});

@@ -9,6 +9,7 @@ import {
   hostScopePath,
   hostsInScope,
   scopeContainsGroup,
+  scopeCovers,
   scopeStorageKey,
   topLevelGroupPath,
 } from './fleetScope';
@@ -112,5 +113,30 @@ describe('the storage key of a scope', () => {
 
   it('is the same for every path inside one scope', () => {
     assert.equal(scopeStorageKey('prod'), scopeStorageKey('prod/web'));
+  });
+
+  it('keeps the aggregate view clear of a group that calls itself that', () => {
+    assert.notEqual(scopeStorageKey(null), scopeStorageKey('all'));
+    assert.notEqual(scopeStorageKey(null), scopeStorageKey(FLEET_UNGROUPED_SCOPE));
+    assert.notEqual(scopeStorageKey(null), scopeStorageKey('%all'));
+  });
+});
+
+describe('the aggregate view', () => {
+  it('covers every scope', () => {
+    assert.equal(scopeCovers(null, 'prod'), true);
+    assert.equal(scopeCovers(null, FLEET_UNGROUPED_SCOPE), true);
+    assert.equal(scopeCovers(null, null), true);
+  });
+
+  it('is not covered by any one of them', () => {
+    assert.equal(scopeCovers('prod', null), false);
+    assert.equal(scopeCovers(FLEET_UNGROUPED_SCOPE, null), false);
+  });
+
+  it('holds every machine', () => {
+    const hosts = [host('h1', 'prod/web'), host('h2', 'staging'), host('h3')];
+    assert.deepEqual(hostsInScope(hosts, null).map(entry => entry.id), ['h1', 'h2', 'h3']);
+    assert.equal(hostInScope(host('h1', 'prod/web'), null), true);
   });
 });
