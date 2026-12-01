@@ -17,13 +17,12 @@ import {
   type OnNodeDrag,
   type OnSelectionChangeFunc,
 } from '@xyflow/react';
-import { AlertTriangle, Crosshair, FlaskConical, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Crosshair, FlaskConical } from 'lucide-react';
 
 import '@xyflow/react/dist/style.css';
 
 import { useI18n } from '../../../application/i18n/I18nProvider';
 import {
-  clearTopologyPositions,
   getFleetTopologySnapshot,
   pruneTopologyPositions,
   setTopologyNodePositions,
@@ -315,13 +314,6 @@ function TopologyFlow({
     setTopologyViewport(viewport);
   }, []);
 
-  const onResetLayout = useCallback(() => {
-    clearTopologyPositions();
-    requestAnimationFrame(() => {
-      void fitView({ padding: 0.15 });
-    });
-  }, [fitView]);
-
   const issueCount = topology.issues.length;
   const hasHosts = topology.nodes.some((node) => node.kind === 'host');
   const selectedCount = selection.hostIds.length + selection.groupCount;
@@ -344,17 +336,6 @@ function TopologyFlow({
             {t('vault.fleet.topology.issues', { count: issueCount })}
           </span>
         ) : null}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          data-testid="fleet-topology-reset-layout"
-          onClick={onResetLayout}
-          disabled={!hasHosts}
-        >
-          <RotateCcw size={12} className="mr-1" />
-          {t('vault.fleet.topology.resetLayout')}
-        </Button>
       </div>
 
       {/* The selection is spent through buttons rather than bound live to the

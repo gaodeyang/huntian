@@ -11,6 +11,7 @@ import {
   scopeContainsGroup,
   scopeCovers,
   scopeStorageKey,
+  scopeView,
   topLevelGroupPath,
 } from './fleetScope';
 import type { Host } from './models';
@@ -138,5 +139,37 @@ describe('the aggregate view', () => {
     const hosts = [host('h1', 'prod/web'), host('h2', 'staging'), host('h3')];
     assert.deepEqual(hostsInScope(hosts, null).map(entry => entry.id), ['h1', 'h2', 'h3']);
     assert.equal(hostInScope(host('h1', 'prod/web'), null), true);
+  });
+});
+
+describe('the picture of a scope', () => {
+  const hosts = [
+    host('web-1', 'prod/web'),
+    host('db-1', 'prod/db'),
+    host('stage-1', 'staging/web'),
+    host('bastion', 'infra'),
+    { ...host('behind', 'prod/ops'), hostChain: { hostIds: ['bastion'] } },
+  ];
+  const groups = ['prod', 'prod/web', 'prod/db', 'prod/ops', 'staging', 'staging/web', 'infra'];
+
+  it('holds the machines of the scope and the groups they sit in', () => {
+    const view = scopeView(hosts, groups, 'prod');
+    assert.ok(view.hosts.some(entry => entry.id === 'web-1'));
+    assert.ok(view.hosts.some(entry => entry.id === 'db-1'));
+    assert.ok(!view.hosts.some(entry => entry.id === 'stage-1'));
+    assert.ok(view.groupPaths.includes('prod/web'));
+    assert.ok(!view.groupPaths.includes('staging/web'));
+  });
+
+  it('keeps the bastion a machine reaches, even from another environment', () => {
+    const view = scopeView(hosts, groups, 'prod');
+    assert.ok(view.hosts.some(entry => entry.id === 'bastion'));
+    assert.ok(view.groupPaths.includes('infra'));
+  });
+
+  it('is the whole fleet in the aggregate view', () => {
+    const view = scopeView(hosts, groups, null);
+    assert.equal(view.hosts.length, hosts.length);
+    assert.equal(view.groupPaths.length, groups.length);
   });
 });

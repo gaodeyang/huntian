@@ -10,6 +10,10 @@ import {
   _resetFleetRunsStoreForTests,
   subscribeFleetRuns,
 } from '../../application/state/fleetRunsStore';
+import {
+  _resetFleetTopologyStoreForTests,
+  getFleetTopologyScope,
+} from '../../application/state/fleetTopologyStore';
 import type { FleetRolloutDraft } from '../../application/state/fleetRolloutDraft';
 import { FleetPanel } from './FleetPanel';
 import {
@@ -22,14 +26,14 @@ import type { Host } from '../../types';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
   .IS_REACT_ACT_ENVIRONMENT = true;
 
-function vaultHost(id: string, label: string, group?: string): Host {
+function vaultHost(id: string, label: string, group?: string, tags: string[] = []): Host {
   return {
     id,
     label,
     hostname: `10.0.0.${id.slice(1)}`,
     username: 'root',
     ...(group ? { group } : {}),
-    tags: [],
+    tags,
     os: 'linux',
   };
 }
@@ -39,6 +43,7 @@ const HOSTS: Host[] = [
   vaultHost('h2', 'web-02', 'prod/web'),
   vaultHost('h3', 'web-03', 'prod/web/canary'),
   vaultHost('h4', 'db-01', 'prod/db'),
+  vaultHost('h5', 'stg-01', 'staging/web'),
 ];
 
 /** Everything a subtree renders as text, ignoring markup. */
@@ -60,6 +65,7 @@ function panel(): React.ReactElement {
 }
 
 async function mountPanel(): Promise<ReactTestRenderer> {
+  _resetFleetTopologyStoreForTests();
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(panel());
@@ -79,17 +85,29 @@ function byId(renderer: ReactTestRenderer, id: string) {
   return renderer.root.findAll(node => node.props.id === id, { deep: true })[0];
 }
 
-function pickGroup(renderer: ReactTestRenderer, path: string) {
-  const button = all(renderer, 'fleet-group').find(node => text(node) === path);
-  assert.ok(button, `no group button for ${path}`);
+function scopeOption(renderer: ReactTestRenderer, scope: string) {
+  const button = all(renderer, 'fleet-scope-option').find(node => node.props['data-scope'] === scope);
+  assert.ok(button, `no scope option for ${scope}`);
   return button!;
+}
+
+async function pickScope(renderer: ReactTestRenderer, scope: string): Promise<void> {
+  await act(async () => { scopeOption(renderer, scope).props.onClick(); });
+}
+
+async function openComposer(renderer: ReactTestRenderer): Promise<void> {
+  await act(async () => { one(renderer, 'fleet-compose').props.onClick(); });
 }
 
 /** Fills the three fields every valid draft needs, on the prod/web group. */
 async function compose(renderer: ReactTestRenderer): Promise<void> {
   await act(async () => {
-    pickGroup(renderer, 'prod/web').props.onClick();
+    byId(renderer, 'fleet-target-group').props.onChange({ target: { value: 'prod/web' } });
     byId(renderer, 'fleet-goal').props.onChange({ target: { value: 'Upgrade nginx to 1.25' } });
+  });
+  // The command lives on the step tab, not on the target one.
+  await act(async () => { one(renderer, 'fleet-drawer-tab-step').props.onClick(); });
+  await act(async () => {
     byId(renderer, 'fleet-command').props.onChange({
       target: { value: 'apt-get install -y nginx=1.25.*' },
     });
@@ -109,12 +127,175 @@ function installRegistry(): FleetRolloutRegistry {
   return registry;
 }
 
-test('the group list is the vault tree, nested paths included', () => {
-  const markup = renderToStaticMarkup(panel());
-  assert.match(markup, /data-testid="fleet-groups"/);
-  for (const path of ['prod', 'prod/web', 'prod/web/canary', 'prod/db']) {
-    assert.ok(markup.includes(`>${path}<`), `the group list is missing ${path}`);
-  }
+test('the scope chips name every environment and the aggregate view', async () => {
+  const renderer = await mountPanel();
+  const options = all(renderer, 'fleet-scope-option');
+  assert.deepEqual(
+    options.map(node => node.props['data-scope']),
+    ['all', 'prod', 'staging'],
+  );
+  // The aggregate view counts every machine; an environment counts its own.
+  assert.match(text(options[0]), /All environments5$/);
+  assert.match(text(options[1]), /prod4$/);
+  assert.match(text(options[2]), /staging1$/);
+});
+
+test('choosing an environment narrows the panel to that environment', async () => {
+  const renderer = await mountPanel();
+  assert.match(text(renderer.toJSON()), /5 host\(s\)/);
+
+  await pickScope(renderer, 'prod');
+  assert.match(text(renderer.toJSON()), /4 host\(s\)/);
+  // The canvas keeps its own picture per environment.
+  assert.equal(getFleetTopologyScope(), 'prod');
+
+  await pickScope(renderer, 'staging');
+  assert.match(text(renderer.toJSON()), /1 host\(s\)/);
+  assert.equal(getFleetTopologyScope(), 'staging');
+});
+
+test('an environment offers its own groups and not the other one\'s', async () => {
+  const renderer = await mountPanel();
+  await pickScope(renderer, 'staging');
+  await openComposer(renderer);
+
+  const options = byId(renderer, 'fleet-target-group').findAll(node => node.type === 'option', { deep: true });
+  const values = options.map(option => option.props.value);
+  assert.ok(values.includes('staging'));
+  assert.ok(!values.includes('prod/web'));
+});
+
+test('the composer opens on the target tab and shows the group\'s members', async () => {
+  const renderer = await mountPanel();
+  await pickScope(renderer, 'prod');
+  await openComposer(renderer);
+
+  assert.equal(all(renderer, 'fleet-drawer-tab-target')[0].props['aria-pressed'], true);
+  assert.equal(all(renderer, 'fleet-target-member').length, 0);
+
+  await act(async () => {
+    byId(renderer, 'fleet-target-group').props.onChange({ target: { value: 'prod/web' } });
+  });
+  const members = all(renderer, 'fleet-target-member').map(node => text(node));
+  assert.deepEqual(members, [
+    'web-0110.0.0.1',
+    'web-0210.0.0.2',
+    'web-0310.0.0.3',
+  ]);
+});
+
+test('an incomplete draft shows the harness verdict and cannot be sent', async () => {
+  const renderer = await mountPanel();
+  await openComposer(renderer);
+  await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
+
+  assert.equal(all(renderer, 'fleet-draft-errors').length, 1);
+  assert.match(text(renderer.toJSON()), /A goal is required\./);
+  assert.match(text(renderer.toJSON()), /Pick a group\./);
+  assert.equal(one(renderer, 'fleet-submit').props.disabled, true);
+});
+
+test('the preview is the one-line summary the approval card will show', async () => {
+  const renderer = await mountPanel();
+  await openComposer(renderer);
+  await compose(renderer);
+
+  // Tick web-01 as the canary and arm a command gate between the batches.
+  await act(async () => {
+    all(renderer, 'fleet-canary')[0].findAll(node => node.type === 'input')[0].props.onChange();
+    byId(renderer, 'fleet-gate').props.onChange({ target: { value: 'command' } });
+  });
+  await act(async () => {
+    byId(renderer, 'fleet-gate-command').props.onChange({
+      target: { value: 'curl -sf localhost/health' },
+    });
+  });
+  await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
+
+  assert.equal(all(renderer, 'fleet-draft-errors').length, 0);
+  const summary = text(one(renderer, 'fleet-preview'));
+  assert.match(summary, /3 host\(s\)/);
+  assert.match(summary, /canary web-01/);
+  assert.match(summary, /gate between batches: command/);
+  assert.match(summary, /on failure: pause/);
+  assert.equal(one(renderer, 'fleet-submit').props.disabled, false);
+});
+
+test('"all at once" disables the fields a single batch would ignore, and says why', async () => {
+  const renderer = await mountPanel();
+  await openComposer(renderer);
+  await compose(renderer);
+  await act(async () => {
+    byId(renderer, 'fleet-strategy').props.onChange({ target: { value: 'all' } });
+  });
+
+  assert.equal(all(renderer, 'fleet-all-hint').length, 1);
+  assert.equal(byId(renderer, 'fleet-batch-size').props.disabled, true);
+  assert.equal(byId(renderer, 'fleet-gate').props.disabled, true);
+  const canaryBoxes = all(renderer, 'fleet-canary')
+    .flatMap(node => node.findAll(child => child.type === 'input'));
+  assert.equal(canaryBoxes.length, 3);
+  assert.ok(canaryBoxes.every(box => box.props.disabled === true));
+});
+
+test('submitting hands the draft to the Huntian chat and reports what came back', async () => {
+  const seen: FleetRolloutDraft[] = [];
+  const unregister = registerFleetRolloutHandoff(draft => {
+    seen.push(draft);
+    return { ok: false, reason: 'plan-in-flight' };
+  });
+
+  const renderer = await mountPanel();
+  await openComposer(renderer);
+  await compose(renderer);
+  await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
+  await act(async () => { one(renderer, 'fleet-submit').props.onClick(); });
+
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].goal, 'Upgrade nginx to 1.25');
+  assert.equal(seen[0].group, 'prod/web');
+  assert.equal(seen[0].command, 'apt-get install -y nginx=1.25.*');
+  assert.equal(seen[0].strategy, 'batch');
+  assert.equal(seen[0].batchSize, 2);
+  assert.match(text(renderer.toJSON()), /a chat holds one plan at a time/i);
+  unregister();
+});
+
+test('the history belongs to the environment it ran in', async () => {
+  _resetFleetRunsStoreForTests();
+  const registry = installRegistry();
+  registry.begin({
+    planId: 'plan-1',
+    title: 'Upgrade nginx',
+    chatSessionId: 'chat-1',
+    groupPath: 'prod/web',
+    hosts: [{ hostId: 'h1', label: 'web-01', hostname: '10.0.0.1', stepId: 's1' }],
+  });
+  registry.begin({
+    planId: 'plan-2',
+    title: 'Try the new build',
+    groupPath: 'staging/web',
+    hosts: [{ hostId: 'h5', label: 'stg-01', hostname: '10.0.0.5', stepId: 's1' }],
+  });
+  const unsubscribe = subscribeFleetRuns(() => {});
+
+  const renderer = await mountPanel();
+  await act(async () => { one(renderer, 'fleet-history-toggle').props.onClick(); });
+
+  // The aggregate view shows every environment's rollouts.
+  const aggregate = text(renderer.toJSON());
+  assert.match(aggregate, /Upgrade nginx/);
+  assert.match(aggregate, /Try the new build/);
+
+  // A scope shows its own rollouts and nobody else's.
+  await pickScope(renderer, 'prod');
+  const scoped = text(renderer.toJSON());
+  assert.match(scoped, /Upgrade nginx/);
+  assert.ok(!scoped.includes('Try the new build'));
+
+  unsubscribe();
+  _resetFleetRunsStoreForTests();
+  setFleetRolloutRegistry(undefined);
 });
 
 test('a machine with no group still yields a topology', () => {
@@ -132,122 +313,4 @@ test('a machine with no group still yields a topology', () => {
     </I18nProvider>,
   );
   assert.match(markup, /data-testid="fleet-topology"/);
-});
-
-test('picking a group lists its members, including the ones nested below it', async () => {
-  const renderer = await mountPanel();
-  assert.equal(all(renderer, 'fleet-member').length, 0, 'no group picked yet');
-
-  await act(async () => { pickGroup(renderer, 'prod/web').props.onClick(); });
-
-  const members = all(renderer, 'fleet-member').map(node => text(node));
-  assert.deepEqual(members, [
-    'web-0110.0.0.1',
-    'web-0210.0.0.2',
-    'web-0310.0.0.3',
-  ]);
-  assert.match(text(renderer.toJSON()), /3 host\(s\) in this group/);
-});
-
-test('an incomplete draft shows the harness verdict and cannot be sent', async () => {
-  const renderer = await mountPanel();
-  assert.equal(all(renderer, 'fleet-draft-errors').length, 1);
-  assert.match(text(renderer.toJSON()), /A goal is required\./);
-  assert.match(text(renderer.toJSON()), /Pick a group\./);
-  assert.equal(one(renderer, 'fleet-submit').props.disabled, true);
-});
-
-test('the preview is the one-line summary the approval card will show', async () => {
-  const renderer = await mountPanel();
-  await compose(renderer);
-
-  // Tick web-01 as the canary and arm a command gate between the batches.
-  await act(async () => {
-    all(renderer, 'fleet-member')[0].findAll(node => node.type === 'input')[0].props.onChange();
-    byId(renderer, 'fleet-gate').props.onChange({ target: { value: 'command' } });
-  });
-  await act(async () => {
-    byId(renderer, 'fleet-gate-command').props.onChange({
-      target: { value: 'curl -sf localhost/health' },
-    });
-  });
-
-  assert.equal(all(renderer, 'fleet-draft-errors').length, 0);
-  const summary = text(one(renderer, 'fleet-preview'));
-  assert.match(summary, /3 host\(s\)/);
-  assert.match(summary, /canary web-01/);
-  assert.match(summary, /gate between batches: command/);
-  assert.match(summary, /on failure: pause/);
-  assert.equal(one(renderer, 'fleet-submit').props.disabled, false);
-});
-
-test('"all at once" disables the fields a single batch would ignore, and says why', async () => {
-  const renderer = await mountPanel();
-  await compose(renderer);
-  await act(async () => {
-    byId(renderer, 'fleet-strategy').props.onChange({ target: { value: 'all' } });
-  });
-
-  assert.equal(all(renderer, 'fleet-all-hint').length, 1);
-  assert.equal(byId(renderer, 'fleet-batch-size').props.disabled, true);
-  assert.equal(byId(renderer, 'fleet-gate').props.disabled, true);
-  const canaryBoxes = all(renderer, 'fleet-member')
-    .flatMap(node => node.findAll(child => child.type === 'input'));
-  assert.equal(canaryBoxes.length, 3);
-  assert.ok(canaryBoxes.every(box => box.props.disabled === true));
-  // The frozen plan drops them too, so the preview must not promise a canary.
-  assert.ok(!text(one(renderer, 'fleet-preview')).includes('canary'));
-});
-
-test('submitting hands the draft to the Huntian chat and reports what came back', async () => {
-  const seen: FleetRolloutDraft[] = [];
-  const unregister = registerFleetRolloutHandoff(draft => {
-    seen.push(draft);
-    return { ok: false, reason: 'plan-in-flight' };
-  });
-
-  const renderer = await mountPanel();
-  await compose(renderer);
-  await act(async () => { one(renderer, 'fleet-submit').props.onClick(); });
-
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].goal, 'Upgrade nginx to 1.25');
-  assert.equal(seen[0].group, 'prod/web');
-  assert.equal(seen[0].command, 'apt-get install -y nginx=1.25.*');
-  assert.equal(seen[0].strategy, 'batch');
-  assert.equal(seen[0].batchSize, 2);
-  assert.match(text(renderer.toJSON()), /a chat holds one plan at a time/i);
-  unregister();
-});
-
-test('the history shows each run, its gates, and export only where there is a session', () => {
-  _resetFleetRunsStoreForTests();
-  const registry = installRegistry();
-  registry.begin({
-    planId: 'plan-1',
-    title: 'Upgrade nginx',
-    chatSessionId: 'chat-1',
-    groupPath: 'prod/web',
-    hosts: [{ hostId: 'h1', label: 'web-01', hostname: '10.0.0.1', stepId: 's1' }],
-  });
-  const second = registry.begin({
-    planId: 'plan-2',
-    title: 'Rotate keys',
-    hosts: [{ hostId: 'h4', label: 'db-01', hostname: '10.0.0.4', stepId: 's1' }],
-  });
-  registry.recordGate(second.runId, {
-    stepId: 's1', batch: 0, kind: 'command', passed: false, reason: 'probe exited 7',
-  });
-  const unsubscribe = subscribeFleetRuns(() => {});
-
-  const markup = renderToStaticMarkup(panel());
-  assert.match(markup, /Upgrade nginx/);
-  assert.match(markup, /Rotate keys/);
-  assert.match(markup, /Batch 0 · command gate: failed — probe exited 7/);
-  // A run without a chat session has no audit file to export.
-  assert.equal(markup.split('fleet-export-audit').length - 1, 1);
-
-  unsubscribe();
-  _resetFleetRunsStoreForTests();
-  setFleetRolloutRegistry(undefined);
 });

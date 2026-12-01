@@ -1,5 +1,20 @@
 /**
- * The fleet panel: pick a group, compose a rollout, read the history.
+ * The fleet panel: the topology is the panel.
+ *
+ * v1.4.0 put a picture of the cluster below a two-column form. That made the
+ * picture the smaller half of the page and the form the bigger one, which is
+ * backwards: an operator composing a rollout is looking at *their machines* —
+ * where they sit, which jump host reaches them, what happened to them last
+ * time — and picks from that picture. So the topology fills the page, the
+ * composer became a drawer beside it, and the group tree and the member list
+ * retired: the tree survives as the scope picker, and the members as the
+ * drawer's target box.
+ *
+ * The unit of isolation is the top-level group. The scope picker says which
+ * environment is on screen, and everything the fleet *owns* — the canvas
+ * layout, the rollout history — belongs to that environment alone. The
+ * aggregate view is a read-only union: it shows every machine, and anything
+ * written from it still lands in one environment's slot.
  *
  * The panel never executes anything and never grows its own approval step. It
  * hands the composed draft to the Huntian chat through `fleetRolloutBridge`;
@@ -9,58 +24,74 @@
  * engine and walked by the same scheduler as one the model composed in chat —
  * the only difference is who wrote the plan.
  *
- * What the panel does own is the reading side: the group tree, the members with
- * their last outcome, and the rollout history. All three come from stores the
- * registry already publishes, so this section re-renders on rollout transitions
- * without polling and without the App vault bag knowing about them.
- *
- * The one thing it writes is cluster membership, and only through the vault's
- * own door: dragging a machine onto a group in the topology asks first, then
- * calls the same `moveHostsToGroup` the host tree uses. Nothing here writes a
- * host object itself, so managed-source semantics cannot drift between the two
- * surfaces.
+ * The one thing it writes to the vault is cluster membership, and only through
+ * the vault's own door: dragging a machine onto a group in the topology asks
+ * first, then calls the same `moveHostsToGroup` the host tree uses. Nothing
+ * here writes a host object itself, so managed-source semantics cannot drift
+ * between the two surfaces.
  */
 
-import React, { Suspense, lazy, useCallback, useMemo, useState } from 'react';
-import { Download, Network, Radar, Server } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Radar } from 'lucide-react';
 
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { submitFleetRolloutDraft } from '../../application/fleetRolloutBridge';
-import { useFleetRuns } from '../../application/state/fleetRunsStore';
-import { releaseTopologyPositions } from '../../application/state/fleetTopologyStore';
+import { selectRunsInScope, useFleetRuns } from '../../application/state/fleetRunsStore';
+import {
+  clearTopologyPositions,
+  getFleetTopologyScope,
+  releaseTopologyPositions,
+  releaseTopologyPositionsInScope,
+  setFleetTopologyScope,
+} from '../../application/state/fleetTopologyStore';
 import {
   buildFleetRolloutPlan,
   type FleetRolloutDraft,
-  type FleetRolloutDraftError,
 } from '../../application/state/fleetRolloutDraft';
+import { listClusters, resolveCluster } from '../../domain/fleetCluster';
+import {
+  fleetFilterOptions,
+  groupPathsForHosts,
+  hostTags,
+  hostsMatchingFleetFilter,
+  type FleetFilter,
+} from '../../domain/fleetFilters';
+import {
+  collectScopePaths,
+  hostScopePath,
+  scopeContainsGroup,
+  scopeView,
+  topLevelGroupPath,
+  type FleetScope,
+} from '../../domain/fleetScope';
 import { buildFleetTopology, topologyHostId } from '../../domain/fleetTopology';
 import { applyGroupDefaults, resolveGroupDefaults } from '../../domain/groupConfig';
-import { buildHostGroupTree, collectGroupTreePaths } from '../../domain/hostGroupTree';
 import { dispatchVaultHostGroupMove } from '../../domain/vaultHostDrag';
 import { buildFleetTargets } from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import { describeRollout } from '../../infrastructure/ai/harness/orchestration/rollout';
 import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
-import type { RolloutFailurePolicy } from '../../infrastructure/ai/harness/policy/planStore';
 import type { GroupConfig, Host, ProxyProfile } from '../../types';
 import { VaultPageHeader, vaultSectionTitleClass } from '../vault/VaultPageHeader';
-import { Button } from '../ui/button';
 import { ConfirmDialog } from '../ui/confirm-dialog';
-import { Input } from '../ui/input';
 import { LazyLoadBoundary } from '../ui/lazy-load-boundary';
-import { lastOutcomeFor, STATUS_TONE } from './fleetStatusTone';
+import FleetFilterChips from './FleetFilterChips';
+import FleetHistoryList from './FleetHistoryList';
+import { type FleetScopeOption } from './FleetScopePicker';
+import FleetStatusStrip from './FleetStatusStrip';
+import FleetToolbar from './FleetToolbar';
+import {
+  FleetComposerDrawer,
+  type FleetComposerDraft,
+  type FleetComposerMember,
+  type FleetComposerPreview,
+} from './composer/FleetComposerDrawer';
+import { lastOutcomeFor } from './fleetStatusTone';
 import type { PendingGroupMove } from './topology/dropTarget';
 
 /** The canvas pulls in React Flow and ELK, so it is its own chunk. */
 const FleetTopologyCanvas = lazy(() => import('./topology/FleetTopologyCanvas'));
 
-const inputClass =
-  'w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground '
-  + 'placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring '
-  + 'disabled:pointer-events-none disabled:opacity-50';
-
-const labelClass = 'block text-[11px] font-medium text-muted-foreground';
-
-type GateKind = 'none' | 'exit-code' | 'command' | 'ask';
+const DRAWER_WIDTH = 420;
 
 export interface FleetPanelProps {
   hosts: Host[];
@@ -80,19 +111,17 @@ export interface FleetPanelProps {
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
 }
 
-function DraftErrorList({ errors }: { errors: readonly FleetRolloutDraftError[] }) {
-  const { t } = useI18n();
-  return (
-    <ul className="space-y-0.5 text-[11px] text-red-600" data-testid="fleet-draft-errors">
-      {errors.map((error, index) => (
-        <li key={`${error.code}:${index}`}>
-          {t(`vault.fleet.error.${error.code}`)}
-          {error.code === 'rollout-invalid' ? ` — ${error.detail}` : ''}
-        </li>
-      ))}
-    </ul>
-  );
-}
+const EMPTY_DRAFT: FleetComposerDraft = {
+  goal: '',
+  group: '',
+  command: '',
+  strategy: 'batch',
+  batchSize: 2,
+  canaryHostIds: [],
+  gateKind: 'none',
+  gateCommand: '',
+  onFailure: 'pause',
+};
 
 export function FleetPanel({
   hosts,
@@ -107,38 +136,93 @@ export function FleetPanel({
   const { t } = useI18n();
   const { runs } = useFleetRuns({ enabled: isActive });
 
-  const [group, setGroup] = useState('');
-  const [goal, setGoal] = useState('');
-  const [command, setCommand] = useState('');
-  const [strategy, setStrategy] = useState<'all' | 'batch'>('batch');
-  const [batchSize, setBatchSize] = useState(2);
-  const [canaryHostIds, setCanaryHostIds] = useState<string[]>([]);
-  const [gateKind, setGateKind] = useState<GateKind>('none');
-  const [gateCommand, setGateCommand] = useState('');
-  const [onFailure, setOnFailure] = useState<RolloutFailurePolicy>('pause');
+  // The scope the operator was last in is the scope the panel opens in: the
+  // fleet remembers which environment a person works in.
+  const [scope, setScope] = useState<FleetScope>(() => getFleetTopologyScope());
+  const [filter, setFilter] = useState<FleetFilter | null>(null);
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState(DRAWER_WIDTH);
+  const [draft, setDraft] = useState<FleetComposerDraft>(EMPTY_DRAFT);
   const [submitting, setSubmitting] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<string | null>(null);
 
-  const groupPaths = useMemo(() => {
-    const { groupTree } = buildHostGroupTree(hosts, customGroups, groupConfigs);
-    return collectGroupTreePaths(groupTree);
-  }, [hosts, customGroups, groupConfigs]);
+  // The store keeps one picture at a time, so the panel tells it which scope
+  // is on screen. Changing it is a read, not a write: the other scopes'
+  // pictures are left exactly as they were.
+  useEffect(() => {
+    setFleetTopologyScope(scope);
+  }, [scope]);
+
+  const scopeOptions = useMemo<FleetScopeOption[]>(() => {
+    const counts = new Map<string, number>();
+    for (const host of hosts) {
+      const path = hostScopePath(host);
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+    }
+    const options: FleetScopeOption[] = [
+      { scope: null, label: t('vault.fleet.scope.all'), hostCount: hosts.length },
+    ];
+    for (const path of collectScopePaths(hosts)) {
+      options.push({
+        scope: path,
+        label: path || t('vault.fleet.scope.ungrouped'),
+        hostCount: counts.get(path) ?? 0,
+      });
+    }
+    return options;
+  }, [hosts, t]);
+
+  const scoped = useMemo(
+    () => scopeView(hosts, customGroups, scope),
+    [hosts, customGroups, scope],
+  );
+
+  const scopedGroupConfigs = useMemo(
+    () => groupConfigs.filter(config => scope === null || scopeContainsGroup(scope, config.path)),
+    [groupConfigs, scope],
+  );
+
+  // The groups on offer: the ones the scope holds, plus the groups above them,
+  // because a person may well want to target the whole environment.
+  const scopeGroupPaths = useMemo(() => {
+    const paths = new Set(scoped.groupPaths);
+    for (const path of groupPathsForHosts(scoped.hosts)) paths.add(path);
+    return [...paths].sort((a, b) => a.localeCompare(b));
+  }, [scoped]);
+
+  const filterOptions = useMemo(
+    () => fleetFilterOptions(scoped.hosts, scopeGroupPaths, scopedGroupConfigs),
+    [scoped.hosts, scopeGroupPaths, scopedGroupConfigs],
+  );
+
+  const visibleHosts = useMemo(
+    () => (filter ? hostsMatchingFleetFilter(scoped.hosts, filter, scopedGroupConfigs) : scoped.hosts),
+    [scoped.hosts, filter, scopedGroupConfigs],
+  );
+
+  // A filter narrows the picture, and the containers around the machines that
+  // are left are what makes the narrowed picture readable.
+  const visibleGroups = useMemo(() => {
+    if (!filter) return scopeGroupPaths;
+    return groupPathsForHosts(visibleHosts);
+  }, [filter, scopeGroupPaths, visibleHosts]);
 
   // The same inheritance the host tree applies, so a proxy set on a group shows
   // up as an egress here rather than only on machines that override it.
   const topology = useMemo(() => buildFleetTopology({
-    hosts,
-    customGroups,
-    groupConfigs,
+    hosts: visibleHosts,
+    customGroups: visibleGroups,
+    groupConfigs: scopedGroupConfigs,
     ...(proxyProfiles ? { proxyProfiles } : {}),
     // An ungrouped machine has no ancestor chain to walk, and `resolveGroupDefaults`
     // splits the path it is given -- the same guard every other caller has.
     resolveEffectiveHost: host => applyGroupDefaults(
       host,
-      host.group ? resolveGroupDefaults(host.group, groupConfigs) : {},
+      host.group ? resolveGroupDefaults(host.group, scopedGroupConfigs) : {},
     ),
-  }), [hosts, customGroups, groupConfigs, proxyProfiles]);
+  }), [visibleHosts, visibleGroups, scopedGroupConfigs, proxyProfiles]);
 
   const statusFor = useCallback(
     (hostId: string) => lastOutcomeFor(runs, hostId),
@@ -150,6 +234,8 @@ export function FleetPanel({
   // drawing, so cancelling leaves nothing behind.
   const [pendingMove, setPendingMove] = useState<PendingGroupMove | null>(null);
   const canMoveHosts = Boolean(moveHostsToGroup) || Boolean(moveHostToGroup);
+
+  const hostsById = useMemo(() => new Map(hosts.map(host => [host.id, host])), [hosts]);
 
   const handleConfirmMove = useCallback(() => {
     const move = pendingMove;
@@ -168,9 +254,17 @@ export function FleetPanel({
     }
     // The machines are about to be re-parented, and a hand placement is stored
     // relative to the container it was made in, so let the next layout seat
-    // them with their new group rather than at a stale offset.
-    releaseTopologyPositions(move.hostIds.map(topologyHostId));
-  }, [pendingMove, moveHostToGroup, moveHostsToGroup, onNotify, t]);
+    // them with their new group rather than at a stale offset. A machine can
+    // leave one environment for another, so every scope it touches is let go.
+    const nodeIds = move.hostIds.map(topologyHostId);
+    releaseTopologyPositions(nodeIds);
+    const touched = new Set<string>([topLevelGroupPath(move.groupPath)]);
+    for (const hostId of move.hostIds) {
+      const host = hostsById.get(hostId);
+      if (host) touched.add(hostScopePath(host));
+    }
+    for (const path of touched) releaseTopologyPositionsInScope(path, nodeIds);
+  }, [pendingMove, moveHostToGroup, moveHostsToGroup, onNotify, t, hostsById]);
 
   const moveMessage = pendingMove
     ? (pendingMove.hostIds.length === 1
@@ -186,69 +280,122 @@ export function FleetPanel({
 
   // The same resolver the agent's `fleet.targets.resolve` uses, on the same
   // vault hosts: what the composer previews is what the plan will freeze.
-  const targets = useMemo(() => buildFleetTargets(hosts, group), [hosts, group]);
+  const targets = useMemo(() => buildFleetTargets(scoped.hosts, draft.group), [scoped.hosts, draft.group]);
 
-  const draft: FleetRolloutDraft = useMemo(() => ({
-    goal,
-    group,
-    command,
-    strategy,
-    ...(strategy === 'batch' ? { batchSize } : {}),
-    ...(strategy === 'batch' && canaryHostIds.length > 0 ? { canaryHostIds } : {}),
-    ...(strategy === 'batch' && gateKind !== 'none'
+  const members = useMemo<FleetComposerMember[]>(
+    () => targets.map(target => ({
+      hostId: target.hostId,
+      label: target.label,
+      hostname: target.hostname,
+    })),
+    [targets],
+  );
+
+  const rolloutDraft = useMemo<FleetRolloutDraft>(() => ({
+    goal: draft.goal,
+    group: draft.group,
+    command: draft.command,
+    strategy: draft.strategy,
+    ...(draft.strategy === 'batch' ? { batchSize: draft.batchSize } : {}),
+    ...(draft.strategy === 'batch' && draft.canaryHostIds.length > 0
+      ? { canaryHostIds: draft.canaryHostIds }
+      : {}),
+    ...(draft.strategy === 'batch' && draft.gateKind !== 'none'
       ? {
-        healthCheck: gateKind === 'command'
-          ? { kind: 'command' as const, command: gateCommand }
-          : { kind: gateKind },
+        healthCheck: draft.gateKind === 'command'
+          ? { kind: 'command' as const, command: draft.gateCommand }
+          : { kind: draft.gateKind },
       }
       : {}),
-    onFailure,
-  }), [goal, group, command, strategy, batchSize, canaryHostIds, gateKind, gateCommand, onFailure]);
+    onFailure: draft.onFailure,
+  }), [draft]);
 
   // Built on every keystroke rather than only on submit, so the composer shows
   // the harness's own verdict — the same validation `plan_propose` runs.
-  const preview = useMemo(
-    () => buildFleetRolloutPlan(draft, { chatSessionId: 'preview', targets }),
-    [draft, targets],
-  );
-  const summary = preview.ok
-    ? describeRollout(
-      preview.plan.steps[0].hosts,
-      preview.plan.steps[0].rollout,
+  const preview = useMemo<FleetComposerPreview>(() => {
+    const result = buildFleetRolloutPlan(rolloutDraft, { chatSessionId: 'preview', targets });
+    if (!result.ok) {
+      return {
+        ok: false,
+        errors: result.errors.map(error => (
+          `${t(`vault.fleet.error.${error.code}`)}`
+          + (error.code === 'rollout-invalid' ? ` — ${error.detail}` : '')
+        )),
+      };
+    }
+    const step = result.plan.steps[0];
+    const summary = describeRollout(
+      step.hosts,
+      step.rollout,
       hostId => targets.find(target => target.hostId === hostId)?.label ?? hostId,
-    )
-    : undefined;
+    );
+    return { ok: true, errors: [], ...(summary ? { summary } : {}) };
+  }, [rolloutDraft, targets, t]);
 
-  const toggleCanary = (hostId: string): void => {
-    setCanaryHostIds(current => (
-      current.includes(hostId)
-        ? current.filter(candidate => candidate !== hostId)
-        : [...current, hostId]
-    ));
-  };
+  const scopedRuns = useMemo(() => selectRunsInScope(runs, scope), [runs, scope]);
+
+  const liveRun = useMemo(() => {
+    const live = scopedRuns.find(run => run.live);
+    if (!live) return null;
+    return {
+      title: live.title,
+      done: live.hosts.filter(host => host.status === 'succeeded').length,
+      total: live.hosts.length,
+    };
+  }, [scopedRuns]);
+
+  const clusterCount = useMemo(() => {
+    let count = 0;
+    for (const config of scopedGroupConfigs) {
+      for (const cluster of listClusters(config)) {
+        if (resolveCluster(cluster, config.path, scoped.hosts).hostIds.length > 0) count += 1;
+      }
+    }
+    return count;
+  }, [scopedGroupConfigs, scoped.hosts]);
+
+  const tagCount = useMemo(() => {
+    const tags = new Set<string>();
+    for (const host of scoped.hosts) {
+      for (const tag of hostTags(host, scopedGroupConfigs)) tags.add(tag);
+    }
+    return tags.size;
+  }, [scoped.hosts, scopedGroupConfigs]);
+
+  const handleScopeChange = useCallback((next: FleetScope) => {
+    setScope(next);
+    // A filter names a group of one environment; it means nothing in another.
+    setFilter(null);
+    setDraft(current => ({ ...current, group: '', canaryHostIds: [] }));
+  }, []);
+
+  const handleResetLayout = useCallback(() => {
+    clearTopologyPositions();
+  }, []);
+
+  const updateDraft = useCallback((patch: Partial<FleetComposerDraft>) => {
+    setDraft(current => ({ ...current, ...patch }));
+  }, []);
 
   // The two buttons on the topology toolbar. The canvas reports a selection
   // rather than binding it live, so nothing here can overwrite a canary list the
   // operator ticked by hand when they click empty canvas by accident.
-  const applySelectionAsTarget = (groupPath: string): void => {
-    // A new target invalidates the canaries picked for the old one, which is
-    // what clicking a group in the list above already does.
-    setGroup(groupPath);
-    setCanaryHostIds([]);
-  };
+  const applySelectionAsTarget = useCallback((groupPath: string) => {
+    // A new target invalidates the canaries picked for the old one.
+    updateDraft({ group: groupPath, canaryHostIds: [] });
+  }, [updateDraft]);
 
-  const applySelectionAsCanaries = (hostIds: string[]): void => {
+  const applySelectionAsCanaries = useCallback((hostIds: string[]) => {
     // A canary only exists in the batched strategy, so applying one switches to
     // it rather than writing state nothing will read.
-    setStrategy('batch');
-    setCanaryHostIds(hostIds);
-  };
+    updateDraft({ strategy: 'batch', canaryHostIds: hostIds });
+  }, [updateDraft]);
 
   const handleSubmit = async (): Promise<void> => {
     setHandoffError(null);
     setSubmitting(true);
     try {
-      const result = await submitFleetRolloutDraft(draft);
+      const result = await submitFleetRolloutDraft(rolloutDraft);
       if ('reason' in result) {
         const detail = result.errors?.length
           ? result.errors.map(error => t(`vault.fleet.error.${error.code}`)).join(' ')
@@ -277,8 +424,6 @@ export function FleetPanel({
     }
   };
 
-  const batching = strategy === 'batch';
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       <VaultPageHeader dataSection="fleet">
@@ -286,243 +431,22 @@ export function FleetPanel({
         <span className={vaultSectionTitleClass}>{t('vault.fleet.title')}</span>
       </VaultPageHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-          {/* Groups and their members */}
-          <section className="space-y-2" data-testid="fleet-groups">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {t('vault.fleet.groupsTitle')}
-            </h2>
-            <div className="max-h-64 space-y-0.5 overflow-y-auto rounded-md border border-border/60 p-1">
-              {groupPaths.length === 0 ? (
-                <p className="px-2 py-1.5 text-[11px] text-muted-foreground">
-                  {t('vault.fleet.noGroups')}
-                </p>
-              ) : null}
-              {groupPaths.map(path => (
-                <button
-                  key={path}
-                  type="button"
-                  data-testid="fleet-group"
-                  onClick={() => {
-                    setGroup(current => (current === path ? '' : path));
-                    setCanaryHostIds([]);
-                  }}
-                  className={`flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted/60 ${
-                    group === path ? 'bg-foreground/10 font-medium text-foreground' : 'text-muted-foreground'
-                  }`}
-                  style={{ paddingLeft: `${8 + (path.split('/').length - 1) * 12}px` }}
-                >
-                  <Server size={12} className="shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">{path}</span>
-                </button>
-              ))}
-            </div>
+      <FleetToolbar
+        scopeOptions={scopeOptions}
+        scope={scope}
+        onScopeChange={handleScopeChange}
+        onResetLayout={handleResetLayout}
+        onCompose={() => setComposeOpen(open => !open)}
+        composeOpen={composeOpen}
+      />
 
-            {group ? (
-              <div className="space-y-1 rounded-md border border-border/60 p-2">
-                <div className="text-[11px] text-muted-foreground">
-                  {t('vault.fleet.members', { count: String(targets.length) })}
-                </div>
-                {targets.length === 0 ? (
-                  <p className="text-[11px] text-muted-foreground">{t('vault.fleet.emptyGroup')}</p>
-                ) : null}
-                {targets.map(target => {
-                  const outcome = lastOutcomeFor(runs, target.hostId);
-                  return (
-                    <label
-                      key={target.hostId}
-                      data-testid="fleet-member"
-                      className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-[11px] hover:bg-muted/40"
-                    >
-                      <input
-                        type="checkbox"
-                        className="shrink-0"
-                        disabled={!batching}
-                        checked={canaryHostIds.includes(target.hostId)}
-                        onChange={() => toggleCanary(target.hostId)}
-                        aria-label={t('vault.fleet.canaryAria', { label: target.label })}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{target.label}</span>
-                      <span className="shrink-0 truncate font-mono text-[10px] text-muted-foreground">
-                        {target.hostname}
-                      </span>
-                      {outcome ? (
-                        <span className={`shrink-0 text-[10px] ${STATUS_TONE[outcome]}`}>
-                          {t(`vault.fleet.status.${outcome}`)}
-                        </span>
-                      ) : null}
-                    </label>
-                  );
-                })}
-                <p className="pt-1 text-[10px] leading-4 text-muted-foreground">
-                  {t('vault.fleet.canaryHint')}
-                </p>
-              </div>
-            ) : null}
-          </section>
+      <FleetFilterChips options={filterOptions} active={filter} onChange={setFilter} />
 
-          {/* The composer */}
-          <section className="space-y-3" data-testid="fleet-composer">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {t('vault.fleet.composerTitle')}
-            </h2>
-
-            <div>
-              <label className={labelClass} htmlFor="fleet-goal">{t('vault.fleet.goalLabel')}</label>
-              <Input
-                id="fleet-goal"
-                className="mt-1 h-8 text-xs"
-                value={goal}
-                onChange={event => setGoal(event.target.value)}
-                placeholder={t('vault.fleet.goalPlaceholder')}
-              />
-            </div>
-
-            <div>
-              <label className={labelClass} htmlFor="fleet-command">
-                {t('vault.fleet.commandLabel')}
-              </label>
-              <textarea
-                id="fleet-command"
-                className={`${inputClass} mt-1 min-h-[64px] font-mono text-[11px]`}
-                value={command}
-                onChange={event => setCommand(event.target.value)}
-                placeholder="apt-get install -y nginx=1.25.*"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className={labelClass} htmlFor="fleet-strategy">
-                  {t('vault.fleet.strategyLabel')}
-                </label>
-                <select
-                  id="fleet-strategy"
-                  className={`${inputClass} mt-1`}
-                  value={strategy}
-                  onChange={event => setStrategy(event.target.value as 'all' | 'batch')}
-                >
-                  <option value="batch">{t('vault.fleet.strategy.batch')}</option>
-                  <option value="all">{t('vault.fleet.strategy.all')}</option>
-                </select>
-              </div>
-              <div>
-                <label className={labelClass} htmlFor="fleet-on-failure">
-                  {t('vault.fleet.onFailureLabel')}
-                </label>
-                <select
-                  id="fleet-on-failure"
-                  className={`${inputClass} mt-1`}
-                  value={onFailure}
-                  onChange={event => setOnFailure(event.target.value as RolloutFailurePolicy)}
-                >
-                  <option value="pause">{t('vault.fleet.onFailure.pause')}</option>
-                  <option value="rollback">{t('vault.fleet.onFailure.rollback')}</option>
-                  <option value="continue">{t('vault.fleet.onFailure.continue')}</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className={labelClass} htmlFor="fleet-batch-size">
-                  {t('vault.fleet.batchSizeLabel')}
-                </label>
-                <Input
-                  id="fleet-batch-size"
-                  type="number"
-                  min={1}
-                  className="mt-1 h-8 text-xs"
-                  value={batchSize}
-                  disabled={!batching}
-                  onChange={event => setBatchSize(Number(event.target.value))}
-                />
-              </div>
-              <div>
-                <label className={labelClass} htmlFor="fleet-gate">
-                  {t('vault.fleet.gateLabel')}
-                </label>
-                <select
-                  id="fleet-gate"
-                  className={`${inputClass} mt-1`}
-                  value={gateKind}
-                  disabled={!batching}
-                  onChange={event => setGateKind(event.target.value as GateKind)}
-                >
-                  <option value="none">{t('vault.fleet.gate.none')}</option>
-                  <option value="exit-code">{t('vault.fleet.gate.exit-code')}</option>
-                  <option value="command">{t('vault.fleet.gate.command')}</option>
-                  <option value="ask">{t('vault.fleet.gate.ask')}</option>
-                </select>
-              </div>
-            </div>
-
-            {gateKind === 'command' && batching ? (
-              <div>
-                <label className={labelClass} htmlFor="fleet-gate-command">
-                  {t('vault.fleet.gateCommandLabel')}
-                </label>
-                <Input
-                  id="fleet-gate-command"
-                  className="mt-1 h-8 font-mono text-[11px]"
-                  value={gateCommand}
-                  onChange={event => setGateCommand(event.target.value)}
-                  placeholder="curl -sf localhost/health"
-                />
-              </div>
-            ) : null}
-
-            {/* 'all' is one batch: a batch size, a canary and a between-batch gate
-                have nothing to act on, so the fields are disabled rather than
-                silently dropped from the frozen plan. */}
-            {!batching ? (
-              <p className="text-[10px] leading-4 text-amber-600" data-testid="fleet-all-hint">
-                {t('vault.fleet.allStrategyHint')}
-              </p>
-            ) : null}
-
-            <div className="space-y-2 rounded-md border border-border/60 bg-muted/20 p-2">
-              <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                {t('vault.fleet.previewTitle')}
-              </div>
-              {'errors' in preview ? (
-                <DraftErrorList errors={preview.errors} />
-              ) : (
-                <p className="text-[11px] leading-4 text-foreground" data-testid="fleet-preview">
-                  {summary}
-                </p>
-              )}
-              {handoffError ? (
-                <p className="text-[11px] text-red-600" data-testid="fleet-handoff-error">
-                  {handoffError}
-                </p>
-              ) : null}
-              <p className="text-[10px] leading-4 text-muted-foreground">
-                {t('vault.fleet.approvalHint')}
-              </p>
-              <Button
-                size="sm"
-                className="w-full"
-                disabled={submitting || !preview.ok}
-                onClick={() => { void handleSubmit(); }}
-                data-testid="fleet-submit"
-              >
-                {submitting ? t('vault.fleet.submitting') : t('vault.fleet.submit')}
-              </Button>
-            </div>
-          </section>
-        </div>
-
-        {/* The cluster, drawn from the vault rather than described by a dropdown */}
-        <section className="mt-4 space-y-2" data-testid="fleet-topology">
-          <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            <Network size={13} className="shrink-0" />
-            {t('vault.fleet.topology.title')}
-          </h2>
+      <div className="flex min-h-0 flex-1">
+        <div className="min-h-0 flex-1 overflow-hidden p-3" data-testid="fleet-topology">
           <Suspense
             fallback={
-              <div className="flex h-[420px] items-center justify-center rounded-md border border-border/60 text-xs text-muted-foreground">
+              <div className="flex h-full min-h-[320px] items-center justify-center rounded-md border border-border/60 text-xs text-muted-foreground">
                 {t('vault.fleet.topology.loading')}
               </div>
             }
@@ -537,90 +461,39 @@ export function FleetPanel({
               />
             </LazyLoadBoundary>
           </Suspense>
-        </section>
+        </div>
 
-        {/* History */}
-        <section className="mt-4 space-y-2" data-testid="fleet-history">
-          <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            {t('vault.fleet.historyTitle')}
-          </h2>
-          {runs.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">{t('vault.fleet.noRuns')}</p>
-          ) : null}
-          {runs.map(run => {
-            const succeeded = run.hosts.filter(host => host.status === 'succeeded').length;
-            const failed = run.hosts.filter(host => (
-              host.status === 'failed' || host.status === 'error'
-              || host.status === 'unreachable' || host.status === 'denied'
-            )).length;
-            return (
-              <div
-                key={run.runId}
-                data-testid="fleet-run"
-                className="space-y-1.5 rounded-md border border-border/60 p-2"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium" title={run.title}>
-                    {run.title}
-                  </span>
-                  <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                    {t(`vault.fleet.phase.${run.phase}`)}
-                  </span>
-                  {run.chatSessionId ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 gap-1 px-1.5 text-[10px]"
-                      disabled={exporting === run.chatSessionId}
-                      onClick={() => { void handleExport(run.chatSessionId!); }}
-                      data-testid="fleet-export-audit"
-                    >
-                      <Download size={11} />
-                      {t('vault.fleet.exportAudit')}
-                    </Button>
-                  ) : null}
-                </div>
-                <div className="text-[10px] text-muted-foreground">
-                  {t('vault.fleet.runSummary', {
-                    ok: String(succeeded),
-                    failed: String(failed),
-                    total: String(run.hosts.length),
-                  })}
-                  {run.groupPath ? ` · ${run.groupPath}` : ''}
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {run.hosts.map(host => (
-                    <span
-                      key={`${host.hostId}:${host.stepId ?? ''}`}
-                      className={`rounded border border-border/40 px-1.5 py-0.5 text-[10px] ${STATUS_TONE[host.status]}`}
-                      title={host.reason ?? host.hostname ?? host.label}
-                    >
-                      {host.label}
-                    </span>
-                  ))}
-                </div>
-                {run.gates.length > 0 ? (
-                  <div className="space-y-0.5">
-                    {run.gates.map((gate, index) => (
-                      <div
-                        key={`${gate.batch}:${gate.kind}:${index}`}
-                        className={`text-[10px] ${gate.passed ? 'text-green-600' : 'text-red-600'}`}
-                      >
-                        {t('vault.fleet.gateLine', {
-                          batch: String(gate.batch),
-                          kind: gate.kind,
-                          verdict: t(gate.passed ? 'vault.fleet.gatePassed' : 'vault.fleet.gateFailed'),
-                        })}
-                        {gate.reason ? ` — ${gate.reason}` : ''}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </section>
+        {composeOpen ? (
+          <FleetComposerDrawer
+            draft={draft}
+            onChange={updateDraft}
+            groups={scopeGroupPaths}
+            members={members}
+            preview={preview}
+            submitting={submitting}
+            handoffError={handoffError}
+            onSubmit={() => { void handleSubmit(); }}
+            onClose={() => setComposeOpen(false)}
+            width={drawerWidth}
+            onWidthChange={setDrawerWidth}
+          />
+        ) : null}
       </div>
+
+      <FleetStatusStrip
+        hostCount={scoped.hosts.length}
+        clusterCount={clusterCount}
+        tagCount={tagCount}
+        liveRun={liveRun}
+        historyOpen={historyOpen}
+        onToggleHistory={() => setHistoryOpen(open => !open)}
+      />
+
+      {historyOpen ? (
+        <div className="max-h-[40vh] shrink-0 overflow-y-auto border-t border-border/60 p-3">
+          <FleetHistoryList runs={scopedRuns} exporting={exporting} onExport={handleExport} />
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={pendingMove !== null}

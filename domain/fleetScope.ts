@@ -99,6 +99,68 @@ export function collectScopePathsFromGroups(groupPaths: readonly string[]): stri
 }
 
 /**
+ * What one scope of the fleet is made of.
+ *
+ * `hosts` are the machines of the scope; `groupPaths` are the groups the
+ * picture draws.
+ */
+export interface FleetScopeView {
+  hosts: Host[];
+  groupPaths: string[];
+}
+
+/**
+ * The picture of one scope.
+ *
+ * A scope holds its own machines — and the machines they reach through a jump
+ * host. A bastion is often filed under a group of its own (`infra`) while the
+ * machines it carries live in `prod`; dropping it would hide the very
+ * relationship the topology exists to show, and would make the jump chain look
+ * broken. What stays separate is the fleet's own state: the picture is stored
+ * per environment, even when one picture shows a machine from another.
+ */
+export function scopeView(
+  hosts: readonly Host[],
+  customGroups: readonly string[],
+  scope: FleetScope,
+): FleetScopeView {
+  if (scope === null) {
+    return { hosts: [...hosts], groupPaths: [...customGroups] };
+  }
+  const target = topLevelGroupPath(scope);
+  const byId = new Map(hosts.map(host => [host.id, host]));
+  const included = new Set<string>();
+  const queue: Host[] = [];
+  for (const host of hosts) {
+    if (hostScopePath(host) !== target) continue;
+    included.add(host.id);
+    queue.push(host);
+  }
+  while (queue.length > 0) {
+    const host = queue.shift();
+    if (!host) break;
+    for (const id of host.hostChain?.hostIds ?? []) {
+      if (included.has(id)) continue;
+      const next = byId.get(id);
+      if (!next) continue;
+      included.add(id);
+      queue.push(next);
+    }
+  }
+
+  const scopedHosts = hosts.filter(host => included.has(host.id));
+  const groups = new Set<string>();
+  for (const path of customGroups) {
+    if (topLevelGroupPath(path) === target) groups.add(path);
+  }
+  for (const host of scopedHosts) {
+    const group = host.group?.trim();
+    if (group) groups.add(group);
+  }
+  return { hosts: scopedHosts, groupPaths: [...groups] };
+}
+
+/**
  * A storage key for a scope.
  *
  * `encodeURIComponent` is injective and escapes the separator, so two scopes
