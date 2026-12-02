@@ -4,7 +4,7 @@
  * The drawer is where a rollout is composed, and it is a drawer rather than a
  * column because a pipeline does not fit in 380px and because the canvas is
  * worth the whole window when nothing is being composed. It holds three
- * tabs: the target, the step, and the frozen plan the two of them make.
+ * tabs: the target, the steps, and the frozen plan the two of them make.
  *
  * The drawer owns no state of its own beyond which tab is open: the values
  * belong to the panel, which is also what submits them.
@@ -14,12 +14,11 @@ import React, { useCallback, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 
 import { useI18n } from '../../../application/i18n/I18nProvider';
-import type { RolloutFailurePolicy } from '../../../infrastructure/ai/harness/policy/planStore';
+import type { FleetStepDraft } from '../../../domain/fleetPipeline';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
+import FleetPipelineEditor from './FleetPipelineEditor';
 import FleetTargetBuilder, { type FleetTargetClusterOption } from './FleetTargetBuilder';
-
-export type FleetGateKind = 'none' | 'exit-code' | 'command' | 'ask';
 
 /** The kinds of thing a release can be aimed at. */
 export type FleetTargetKind = 'group' | 'cluster' | 'tags' | 'hosts';
@@ -38,13 +37,8 @@ export interface FleetComposerDraft {
   pickedHostIds: string[];
   /** The machines taken back out of the rule. */
   excludedHostIds: string[];
-  command: string;
-  strategy: 'all' | 'batch';
-  batchSize: number;
-  canaryHostIds: string[];
-  gateKind: FleetGateKind;
-  gateCommand: string;
-  onFailure: RolloutFailurePolicy;
+  /** The steps of the release, in the order the operator wrote them. */
+  steps: FleetStepDraft[];
 }
 
 export interface FleetComposerMember {
@@ -53,15 +47,27 @@ export interface FleetComposerMember {
   hostname: string;
 }
 
+/**
+ * A change to the draft.
+ *
+ * The steps may be given as an updater rather than as a list: a card that
+ * wrote the whole list from its own copy would lose an edit made in the same
+ * tick, and the draft is the panel's to merge.
+ */
+export type FleetComposerPatch =
+  Partial<Omit<FleetComposerDraft, 'steps'>>
+  & { steps?: FleetStepDraft[] | ((current: FleetStepDraft[]) => FleetStepDraft[]) };
+
 export interface FleetComposerPreview {
   ok: boolean;
-  summary?: string;
+  /** One line per step: what it does, to how many machines, in what cadence. */
+  lines?: readonly string[];
   errors: readonly string[];
 }
 
 export interface FleetComposerDrawerProps {
   draft: FleetComposerDraft;
-  onChange: (patch: Partial<FleetComposerDraft>) => void;
+  onChange: (patch: FleetComposerPatch) => void;
   groups: readonly string[];
   clusters: readonly FleetTargetClusterOption[];
   /** The tags the fleet knows, for the operator to click rather than type. */
@@ -75,11 +81,6 @@ export interface FleetComposerDrawerProps {
   width: number;
   onWidthChange: (width: number) => void;
 }
-
-const inputClass =
-  'w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground '
-  + 'placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring '
-  + 'disabled:pointer-events-none disabled:opacity-50';
 
 const labelClass = 'block text-[11px] font-medium text-muted-foreground';
 
@@ -124,17 +125,6 @@ export function FleetComposerDrawer({
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', stop);
   }, [onWidthChange, width]);
-
-  const batching = draft.strategy === 'batch';
-
-  const toggleCanary = (hostId: string): void => {
-    const current = draft.canaryHostIds;
-    onChange({
-      canaryHostIds: current.includes(hostId)
-        ? current.filter(candidate => candidate !== hostId)
-        : [...current, hostId],
-    });
-  };
 
   const tabButton = (id: DrawerTab, label: string): React.ReactElement => (
     <button
@@ -208,139 +198,11 @@ export function FleetComposerDrawer({
         ) : null}
 
         {tab === 'step' ? (
-          <>
-            <div>
-              <label className={labelClass} htmlFor="fleet-command">
-                {t('vault.fleet.commandLabel')}
-              </label>
-              <textarea
-                id="fleet-command"
-                className={`${inputClass} mt-1 min-h-[64px] font-mono text-[11px]`}
-                value={draft.command}
-                onChange={event => onChange({ command: event.target.value })}
-                placeholder="apt-get install -y nginx=1.25.*"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className={labelClass} htmlFor="fleet-strategy">
-                  {t('vault.fleet.strategyLabel')}
-                </label>
-                <select
-                  id="fleet-strategy"
-                  className={`${inputClass} mt-1`}
-                  value={draft.strategy}
-                  onChange={event => onChange({ strategy: event.target.value as 'all' | 'batch' })}
-                >
-                  <option value="batch">{t('vault.fleet.strategy.batch')}</option>
-                  <option value="all">{t('vault.fleet.strategy.all')}</option>
-                </select>
-              </div>
-              <div>
-                <label className={labelClass} htmlFor="fleet-on-failure">
-                  {t('vault.fleet.onFailureLabel')}
-                </label>
-                <select
-                  id="fleet-on-failure"
-                  className={`${inputClass} mt-1`}
-                  value={draft.onFailure}
-                  onChange={event => onChange({ onFailure: event.target.value as RolloutFailurePolicy })}
-                >
-                  <option value="pause">{t('vault.fleet.onFailure.pause')}</option>
-                  <option value="rollback">{t('vault.fleet.onFailure.rollback')}</option>
-                  <option value="continue">{t('vault.fleet.onFailure.continue')}</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className={labelClass} htmlFor="fleet-batch-size">
-                  {t('vault.fleet.batchSizeLabel')}
-                </label>
-                <Input
-                  id="fleet-batch-size"
-                  type="number"
-                  min={1}
-                  className="mt-1 h-8 text-xs"
-                  value={draft.batchSize}
-                  disabled={!batching}
-                  onChange={event => onChange({ batchSize: Number(event.target.value) })}
-                />
-              </div>
-              <div>
-                <label className={labelClass} htmlFor="fleet-gate">
-                  {t('vault.fleet.gateLabel')}
-                </label>
-                <select
-                  id="fleet-gate"
-                  className={`${inputClass} mt-1`}
-                  value={draft.gateKind}
-                  disabled={!batching}
-                  onChange={event => onChange({ gateKind: event.target.value as FleetGateKind })}
-                >
-                  <option value="none">{t('vault.fleet.gate.none')}</option>
-                  <option value="exit-code">{t('vault.fleet.gate.exit-code')}</option>
-                  <option value="command">{t('vault.fleet.gate.command')}</option>
-                  <option value="ask">{t('vault.fleet.gate.ask')}</option>
-                </select>
-              </div>
-            </div>
-
-            {draft.gateKind === 'command' && batching ? (
-              <div>
-                <label className={labelClass} htmlFor="fleet-gate-command">
-                  {t('vault.fleet.gateCommandLabel')}
-                </label>
-                <Input
-                  id="fleet-gate-command"
-                  className="mt-1 h-8 font-mono text-[11px]"
-                  value={draft.gateCommand}
-                  onChange={event => onChange({ gateCommand: event.target.value })}
-                  placeholder="curl -sf localhost/health"
-                />
-              </div>
-            ) : null}
-
-            {!batching ? (
-              <p className="text-[10px] leading-4 text-amber-600" data-testid="fleet-all-hint">
-                {t('vault.fleet.allStrategyHint')}
-              </p>
-            ) : null}
-
-            {/* The canary list stays on screen when the strategy ignores it:
-                a field that disappears reads as a field that was never there,
-                and the hint above says why it is greyed out. */}
-            <div className="space-y-1 rounded-md border border-border/60 p-2">
-              <div className="text-[11px] text-muted-foreground">
-                {t('vault.fleet.canaryTitle')}
-              </div>
-              {members.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground">{t('vault.fleet.emptyGroup')}</p>
-              ) : null}
-              {members.map(member => (
-                <label
-                  key={member.hostId}
-                  data-testid="fleet-canary"
-                  className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-[11px] hover:bg-muted/40"
-                >
-                  <input
-                    type="checkbox"
-                    className="shrink-0"
-                    disabled={!batching}
-                    checked={draft.canaryHostIds.includes(member.hostId)}
-                    onChange={() => toggleCanary(member.hostId)}
-                    aria-label={t('vault.fleet.canaryAria', { label: member.label })}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{member.label}</span>
-                </label>
-              ))}
-              <p className="pt-1 text-[10px] leading-4 text-muted-foreground">
-                {t('vault.fleet.canaryHint')}
-              </p>
-            </div>
-          </>
+          <FleetPipelineEditor
+            steps={draft.steps}
+            onChange={steps => onChange({ steps })}
+            members={members}
+          />
         ) : null}
 
         {tab === 'preview' ? (
@@ -349,9 +211,11 @@ export function FleetComposerDrawer({
               {t('vault.fleet.previewTitle')}
             </div>
             {preview.ok ? (
-              <p className="text-[11px] leading-4 text-foreground" data-testid="fleet-preview">
-                {preview.summary}
-              </p>
+              <ul className="space-y-0.5 text-[11px] leading-4 text-foreground" data-testid="fleet-preview">
+                {(preview.lines ?? []).map((line, index) => (
+                  <li key={`${line}:${index}`}>{line}</li>
+                ))}
+              </ul>
             ) : (
               <ul className="space-y-0.5 text-[11px] text-red-600" data-testid="fleet-draft-errors">
                 {preview.errors.map((message, index) => (

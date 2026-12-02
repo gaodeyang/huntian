@@ -4,14 +4,25 @@ import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { I18nProvider } from '../../../application/i18n/I18nProvider';
+import { newFleetStepDraft, type FleetStepDraft } from '../../../domain/fleetPipeline';
 import {
   FleetComposerDrawer,
   type FleetComposerDraft,
   type FleetComposerMember,
+  type FleetComposerPatch,
 } from './FleetComposerDrawer';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
   .IS_REACT_ACT_ENVIRONMENT = true;
+
+/** One step of the release, as the composer holds it. */
+const step = (overrides: Partial<FleetStepDraft> = {}): FleetStepDraft =>
+  newFleetStepDraft({
+    id: 's1',
+    title: 'Upgrade nginx',
+    command: 'apt-get install -y nginx',
+    ...overrides,
+  });
 
 const DRAFT: FleetComposerDraft = {
   goal: 'Upgrade nginx',
@@ -22,13 +33,7 @@ const DRAFT: FleetComposerDraft = {
   tagAny: '',
   pickedHostIds: [],
   excludedHostIds: [],
-  command: 'apt-get install -y nginx',
-  strategy: 'batch',
-  batchSize: 2,
-  canaryHostIds: [],
-  gateKind: 'none',
-  gateCommand: '',
-  onFailure: 'pause',
+  steps: [step()],
 };
 
 const MEMBERS: FleetComposerMember[] = [
@@ -39,9 +44,14 @@ const MEMBERS: FleetComposerMember[] = [
 
 interface Counter { count: number }
 
+/** A patch with its steps resolved, so the harness can compare them. */
+interface ResolvedPatch extends Partial<Omit<FleetComposerDraft, 'steps'>> {
+  steps?: FleetStepDraft[];
+}
+
 interface Harness {
   renderer: ReactTestRenderer;
-  changes: Partial<FleetComposerDraft>[];
+  changes: ResolvedPatch[];
   closed: Counter;
   submitted: Counter;
 }
@@ -50,6 +60,10 @@ interface Harness {
  * The drawer is controlled: it owns no draft state, the panel does. The
  * harness therefore keeps the draft and applies the patches, so the drawer
  * behaves the way it does in the panel rather than standing still.
+ *
+ * The patch may say "the steps become this" as a function of the steps the
+ * drawer last saw, so the harness resolves it against the newest steps rather
+ * than the ones it rendered — the same merge the panel does.
  */
 function ControlledDrawer({
   initial,
@@ -57,15 +71,22 @@ function ControlledDrawer({
   ...rest
 }: {
   initial: FleetComposerDraft;
-  onChange: (patch: Partial<FleetComposerDraft>) => void;
+  onChange: (patch: ResolvedPatch) => void;
 } & Omit<React.ComponentProps<typeof FleetComposerDrawer>, 'draft' | 'onChange'>) {
   const [draft, setDraft] = React.useState(initial);
+  const latest = React.useRef(initial);
   return (
     <FleetComposerDrawer
       draft={draft}
-      onChange={patch => {
-        onChange(patch);
-        setDraft(current => ({ ...current, ...patch }));
+      onChange={(patch: FleetComposerPatch) => {
+        const { steps, ...rest2 } = patch;
+        const resolved = steps
+          ? (typeof steps === 'function' ? steps(latest.current.steps) : steps)
+          : undefined;
+        const next = { ...latest.current, ...rest2, ...(resolved ? { steps: resolved } : {}) };
+        latest.current = next;
+        onChange(resolved ? { ...rest2, steps: resolved } : rest2);
+        setDraft(next);
       }}
       {...rest}
     />
@@ -74,7 +95,7 @@ function ControlledDrawer({
 
 async function mount(overrides: Partial<React.ComponentProps<typeof FleetComposerDrawer>> = {}): Promise<Harness> {
   const { draft: initialDraft, ...rest } = overrides;
-  const changes: Partial<FleetComposerDraft>[] = [];
+  const changes: ResolvedPatch[] = [];
   const closed: Counter = { count: 0 };
   const submitted: Counter = { count: 0 };
   let renderer!: ReactTestRenderer;
@@ -117,25 +138,32 @@ function byId(renderer: ReactTestRenderer, id: string) {
   return renderer.root.findAll(node => node.props.id === id, { deep: true })[0];
 }
 
+async function openSteps(renderer: ReactTestRenderer): Promise<void> {
+  await act(async () => { one(renderer, 'fleet-drawer-tab-step').props.onClick(); });
+}
+
 test('the drawer opens on the target tab and the tabs switch', async () => {
   const { renderer } = await mount();
 
   assert.equal(one(renderer, 'fleet-drawer-tab-target').props['aria-pressed'], true);
   assert.ok(byId(renderer, 'fleet-goal'));
-  assert.equal(byId(renderer, 'fleet-command'), undefined);
+  // The pipeline lives on the step tab, so it is not on screen yet.
+  assert.equal(all(renderer, 'fleet-step').length, 0);
 
-  await act(async () => { one(renderer, 'fleet-drawer-tab-step').props.onClick(); });
+  await openSteps(renderer);
   assert.equal(one(renderer, 'fleet-drawer-tab-step').props['aria-pressed'], true);
-  assert.ok(byId(renderer, 'fleet-command'));
+  assert.equal(all(renderer, 'fleet-step').length, 1);
   assert.equal(byId(renderer, 'fleet-goal'), undefined);
 
   await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
   assert.ok(one(renderer, 'fleet-submit'));
-  assert.equal(byId(renderer, 'fleet-command'), undefined);
+  assert.equal(all(renderer, 'fleet-step').length, 0);
 });
 
 test('the target tab lists the groups and clears the canaries when the target moves', async () => {
-  const { renderer, changes } = await mount();
+  const { renderer, changes } = await mount({
+    draft: { ...DRAFT, steps: [step({ canaryHostIds: ['h1'] })] },
+  });
 
   const options = byId(renderer, 'fleet-target-group')
     .findAll(node => node.type === 'option', { deep: true })
@@ -150,7 +178,7 @@ test('the target tab lists the groups and clears the canaries when the target mo
   assert.deepEqual(changes[0], {
     groupPath: 'prod/db',
     excludedHostIds: [],
-    canaryHostIds: [],
+    steps: [step({ canaryHostIds: [] })],
   });
 });
 
@@ -190,7 +218,7 @@ test('switching the kind drops the fields that belonged to the old one', async (
     tagAny: '',
     pickedHostIds: [],
     excludedHostIds: [],
-    canaryHostIds: [],
+    steps: [step()],
   });
 });
 
@@ -216,7 +244,7 @@ test('a tag the fleet knows can be clicked instead of typed', async () => {
   assert.equal(suggestions.length, 2);
 
   await act(async () => { suggestions[0].props.onClick(); });
-  assert.deepEqual(changes[0], { tagAll: 'edge', excludedHostIds: [], canaryHostIds: [] });
+  assert.deepEqual(changes[0], { tagAll: 'edge', excludedHostIds: [], steps: [step()] });
 });
 
 test('a machine can be taken out of the rule without changing the rule', async () => {
@@ -226,7 +254,8 @@ test('a machine can be taken out of the rule without changing the rule', async (
   assert.equal(boxes.length, 3);
 
   await act(async () => { boxes[0].props.onChange(); });
-  assert.deepEqual(changes[0], { excludedHostIds: ['h1'] });
+  // The machine leaves the release, so it cannot stay the canary of a step.
+  assert.deepEqual(changes[0], { excludedHostIds: ['h1'], steps: [step()] });
 });
 
 test('the target tab shows the members of the chosen group', async () => {
@@ -254,7 +283,7 @@ test('an unusable preview blocks the send and lists what is wrong', async () => 
 
 test('a sound preview shows the summary and sends the draft', async () => {
   const { renderer, submitted } = await mount({
-    preview: { ok: true, summary: '3 host(s), on failure: pause', errors: [] },
+    preview: { ok: true, lines: ['1. Upgrade nginx — 3 host(s)'], errors: [] },
   });
   await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
 
@@ -267,7 +296,7 @@ test('a sound preview shows the summary and sends the draft', async () => {
 
 test('a handoff failure is shown next to the preview', async () => {
   const { renderer } = await mount({
-    preview: { ok: true, summary: '3 host(s)', errors: [] },
+    preview: { ok: true, lines: ['1. Upgrade nginx — 3 host(s)'], errors: [] },
     handoffError: 'a chat holds one plan at a time',
   });
   await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
@@ -277,7 +306,7 @@ test('a handoff failure is shown next to the preview', async () => {
 
 test('a send in flight cannot be sent again', async () => {
   const { renderer } = await mount({
-    preview: { ok: true, summary: '3 host(s)', errors: [] },
+    preview: { ok: true, lines: ['1. Upgrade nginx — 3 host(s)'], errors: [] },
     submitting: true,
   });
   await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
@@ -294,12 +323,12 @@ test('the close button closes the drawer', async () => {
 
 test('"all at once" greys out the fields a single batch would ignore', async () => {
   const { renderer } = await mount({
-    draft: { ...DRAFT, strategy: 'all' },
+    draft: { ...DRAFT, steps: [step({ strategy: 'all' })] },
   });
-  await act(async () => { one(renderer, 'fleet-drawer-tab-step').props.onClick(); });
+  await openSteps(renderer);
 
-  assert.equal(byId(renderer, 'fleet-batch-size').props.disabled, true);
-  assert.equal(byId(renderer, 'fleet-gate').props.disabled, true);
+  assert.equal(one(renderer, 'fleet-step-batch-size').props.disabled, true);
+  assert.equal(one(renderer, 'fleet-step-gate').props.disabled, true);
   assert.equal(all(renderer, 'fleet-all-hint').length, 1);
   const boxes = all(renderer, 'fleet-canary')
     .flatMap(node => node.findAll(child => child.type === 'input'));
@@ -309,11 +338,11 @@ test('"all at once" greys out the fields a single batch would ignore', async () 
 
 test('a command gate asks for the command it will run', async () => {
   const { renderer } = await mount({
-    draft: { ...DRAFT, gateKind: 'command' },
+    draft: { ...DRAFT, steps: [step({ gateKind: 'command' })] },
   });
-  await act(async () => { one(renderer, 'fleet-drawer-tab-step').props.onClick(); });
+  await openSteps(renderer);
 
-  assert.ok(byId(renderer, 'fleet-gate-command'));
+  assert.ok(one(renderer, 'fleet-step-gate-command'));
 });
 
 /** A window that records the listeners the resize handle registers. */

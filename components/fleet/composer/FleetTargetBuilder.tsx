@@ -15,9 +15,11 @@ import React from 'react';
 
 import { useI18n } from '../../../application/i18n/I18nProvider';
 import { tagColor } from '../../../domain/fleetTagColor';
+import { withoutFleetCanaries, withoutFleetCanary } from '../../../domain/fleetPipeline';
 import type {
   FleetComposerDraft,
   FleetComposerMember,
+  FleetComposerPatch,
   FleetTargetKind,
 } from './FleetComposerDrawer';
 
@@ -31,7 +33,7 @@ export interface FleetTargetClusterOption {
 
 export interface FleetTargetBuilderProps {
   draft: FleetComposerDraft;
-  onChange: (patch: Partial<FleetComposerDraft>) => void;
+  onChange: (patch: FleetComposerPatch) => void;
   groups: readonly string[];
   clusters: readonly FleetTargetClusterOption[];
   /** The tags the fleet knows, for the operator to click rather than type. */
@@ -64,6 +66,9 @@ export function FleetTargetBuilder({
   /**
    * Changing the kind changes what the other fields mean, so the fields that
    * belonged to the old kind are dropped rather than kept as a stale answer.
+   *
+   * The canaries go with them: a canary is one of the machines the step runs
+   * on, so a canary picked for the old target may not be in the new one.
    */
   const changeKind = (kind: FleetTargetKind): void => {
     onChange({
@@ -74,23 +79,26 @@ export function FleetTargetBuilder({
       tagAny: kind === 'tags' ? draft.tagAny : '',
       pickedHostIds: kind === 'hosts' ? draft.pickedHostIds : [],
       excludedHostIds: [],
-      canaryHostIds: [],
+      steps: current => withoutFleetCanaries(current),
     });
   };
 
   const toggleExcluded = (hostId: string): void => {
-    const current = draft.excludedHostIds;
+    const excludedIds = draft.excludedHostIds;
+    const excluded = !excludedIds.includes(hostId);
     onChange({
-      excludedHostIds: current.includes(hostId)
-        ? current.filter(id => id !== hostId)
-        : [...current, hostId],
+      excludedHostIds: excluded
+        ? [...excludedIds, hostId]
+        : excludedIds.filter(id => id !== hostId),
+      // A machine taken out of the release cannot stay the canary of a step.
+      ...(excluded ? { steps: current => withoutFleetCanary(current, hostId) } : {}),
     });
   };
 
   const removePicked = (hostId: string): void => {
     onChange({
       pickedHostIds: draft.pickedHostIds.filter(id => id !== hostId),
-      canaryHostIds: draft.canaryHostIds.filter(id => id !== hostId),
+      steps: current => withoutFleetCanary(current, hostId),
     });
   };
 
@@ -127,7 +135,7 @@ export function FleetTargetBuilder({
             id="fleet-target-group"
             className={`${inputClass} mt-1`}
             value={draft.groupPath}
-            onChange={event => onChange({ groupPath: event.target.value, excludedHostIds: [], canaryHostIds: [] })}
+            onChange={event => onChange({ groupPath: event.target.value, excludedHostIds: [], steps: current => withoutFleetCanaries(current) })}
             data-testid="fleet-target-group"
           >
             <option value="">{t('vault.fleet.targetGroupNone')}</option>
@@ -147,7 +155,7 @@ export function FleetTargetBuilder({
             id="fleet-target-cluster"
             className={`${inputClass} mt-1`}
             value={draft.clusterId}
-            onChange={event => onChange({ clusterId: event.target.value, excludedHostIds: [], canaryHostIds: [] })}
+            onChange={event => onChange({ clusterId: event.target.value, excludedHostIds: [], steps: current => withoutFleetCanaries(current) })}
             data-testid="fleet-target-cluster"
           >
             <option value="">{t('vault.fleet.targetClusterNone')}</option>
@@ -170,7 +178,7 @@ export function FleetTargetBuilder({
               id="fleet-target-tags-all"
               className={`${inputClass} mt-1`}
               value={draft.tagAll}
-              onChange={event => onChange({ tagAll: event.target.value, excludedHostIds: [], canaryHostIds: [] })}
+              onChange={event => onChange({ tagAll: event.target.value, excludedHostIds: [], steps: current => withoutFleetCanaries(current) })}
               placeholder="edge, prod"
               data-testid="fleet-target-tags-all"
             />
@@ -183,7 +191,7 @@ export function FleetTargetBuilder({
               id="fleet-target-tags-any"
               className={`${inputClass} mt-1`}
               value={draft.tagAny}
-              onChange={event => onChange({ tagAny: event.target.value, excludedHostIds: [], canaryHostIds: [] })}
+              onChange={event => onChange({ tagAny: event.target.value, excludedHostIds: [], steps: current => withoutFleetCanaries(current) })}
               placeholder="gpu"
               data-testid="fleet-target-tags-any"
             />
@@ -194,7 +202,7 @@ export function FleetTargetBuilder({
                 <button
                   key={tag}
                   type="button"
-                  onClick={() => onChange({ tagAll: tag, excludedHostIds: [], canaryHostIds: [] })}
+                  onClick={() => onChange({ tagAll: tag, excludedHostIds: [], steps: current => withoutFleetCanaries(current) })}
                   className="cursor-pointer rounded border border-border/60 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/60"
                 >
                   <span

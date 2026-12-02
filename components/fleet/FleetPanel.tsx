@@ -47,9 +47,16 @@ import {
 import {
   buildFleetRolloutPlan,
   type FleetRolloutDraft,
+  type FleetRolloutDraftError,
 } from '../../application/state/fleetRolloutDraft';
 import { listClusters, resolveCluster, withClusterHosts } from '../../domain/fleetCluster';
 import { clusterRegions } from '../../domain/fleetClusterRegion';
+import {
+  newFleetStepDraft,
+  withoutFleetCanaries,
+  type FleetPipelineError,
+  type FleetStepDraft,
+} from '../../domain/fleetPipeline';
 import {
   fleetFilterOptions,
   groupPathsForHosts,
@@ -93,6 +100,7 @@ import {
   FleetComposerDrawer,
   type FleetComposerDraft,
   type FleetComposerMember,
+  type FleetComposerPatch,
   type FleetComposerPreview,
 } from './composer/FleetComposerDrawer';
 import { lastOutcomeFor } from './fleetStatusTone';
@@ -136,14 +144,18 @@ const EMPTY_DRAFT: FleetComposerDraft = {
   tagAny: '',
   pickedHostIds: [],
   excludedHostIds: [],
-  command: '',
-  strategy: 'batch',
-  batchSize: 2,
-  canaryHostIds: [],
-  gateKind: 'none',
-  gateCommand: '',
-  onFailure: 'pause',
+  steps: [],
 };
+
+/**
+ * A fresh draft, with one blank step to fill in.
+ *
+ * The step is created per draft rather than shared: its id is the operator's
+ * handle on it, and two panels must not hand out the same one.
+ */
+function newComposerDraft(): FleetComposerDraft {
+  return { ...EMPTY_DRAFT, steps: [newFleetStepDraft()] };
+}
 
 export function FleetPanel({
   hosts,
@@ -166,7 +178,7 @@ export function FleetPanel({
   const [composeOpen, setComposeOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [drawerWidth, setDrawerWidth] = useState(DRAWER_WIDTH);
-  const [draft, setDraft] = useState<FleetComposerDraft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<FleetComposerDraft>(newComposerDraft);
   const [submitting, setSubmitting] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<string | null>(null);
@@ -439,21 +451,49 @@ export function FleetPanel({
     goal: draft.goal,
     ...(selector ? { selector } : {}),
     hostIds: resolvedHostIds,
-    command: draft.command,
-    strategy: draft.strategy,
-    ...(draft.strategy === 'batch' ? { batchSize: draft.batchSize } : {}),
-    ...(draft.strategy === 'batch' && draft.canaryHostIds.length > 0
-      ? { canaryHostIds: draft.canaryHostIds }
-      : {}),
-    ...(draft.strategy === 'batch' && draft.gateKind !== 'none'
-      ? {
-        healthCheck: draft.gateKind === 'command'
-          ? { kind: 'command' as const, command: draft.gateCommand }
-          : { kind: draft.gateKind },
-      }
-      : {}),
-    onFailure: draft.onFailure,
+    steps: draft.steps,
   }), [draft, selector, resolvedHostIds]);
+
+  /**
+   * The number a step carries in the panel.
+   *
+   * The pipeline's errors name a step by its id, which is a handle for the
+   * machine and not for the reader, so the id is turned into the position the
+   * operator sees.
+   */
+  const stepNumber = useCallback((stepId: string): number => (
+    draft.steps.findIndex(step => step.id === stepId) + 1
+  ), [draft.steps]);
+
+  /** What a broken step says, in the panel's own words. */
+  const pipelineErrorText = useCallback((error: FleetPipelineError): string => {
+    if (error.code === 'no-steps') return t('vault.fleet.error.no-steps');
+    if (error.code === 'dependency-cycle') {
+      const numbers = error.stepIds
+        .map(stepNumber)
+        .filter(number => number > 0);
+      const message = t('vault.fleet.error.dependency-cycle');
+      return numbers.length
+        ? `${message} (${numbers.map(number => t('vault.fleet.error.step', { n: String(number) })).join(', ')})`
+        : message;
+    }
+    const number = stepNumber(error.stepId);
+    const message = t(`vault.fleet.error.${error.code}`);
+    return number > 0
+      ? `${t('vault.fleet.error.step', { n: String(number) })}: ${message}`
+      : message;
+  }, [stepNumber, t]);
+
+  /** The errors of a draft, one line each. */
+  const draftErrorLines = useCallback((error: FleetRolloutDraftError): string[] => {
+    if (error.code === 'pipeline-invalid') {
+      return error.errors.map(pipelineErrorText);
+    }
+    if (error.code === 'rollout-invalid') {
+      return [`${t('vault.fleet.error.rollout-invalid')} — ${error.detail}`];
+    }
+    return [t(`vault.fleet.error.${error.code}`)];
+  }, [pipelineErrorText, t]);
 
   // Built on every keystroke rather than only on submit, so the composer shows
   // the harness's own verdict — the same validation `plan_propose` runs.
@@ -462,20 +502,21 @@ export function FleetPanel({
     if (!result.ok) {
       return {
         ok: false,
-        errors: result.errors.map(error => (
-          `${t(`vault.fleet.error.${error.code}`)}`
-          + (error.code === 'rollout-invalid' ? ` — ${error.detail}` : '')
-        )),
+        errors: result.errors.flatMap(draftErrorLines),
       };
     }
-    const step = result.plan.steps[0];
-    const summary = describeRollout(
-      step.hosts,
-      step.rollout,
-      hostId => targets.find(target => target.hostId === hostId)?.label ?? hostId,
-    );
-    return { ok: true, errors: [], ...(summary ? { summary } : {}) };
-  }, [rolloutDraft, targets, t]);
+    // One line per step: the pipeline is what will be approved, so the preview
+    // is the pipeline and not its first step.
+    const lines = result.plan.steps.map((step, index) => {
+      const detail = describeRollout(
+        step.hosts,
+        step.rollout,
+        hostId => targets.find(target => target.hostId === hostId)?.label ?? hostId,
+      );
+      return `${index + 1}. ${step.title}${detail ? ` — ${detail}` : ''}`;
+    });
+    return { ok: true, errors: [], lines };
+  }, [draftErrorLines, rolloutDraft, targets]);
 
   const scopedRuns = useMemo(() => selectRunsInScope(runs, scope), [runs, scope]);
 
@@ -519,7 +560,7 @@ export function FleetPanel({
       clusterId: '',
       pickedHostIds: [],
       excludedHostIds: [],
-      canaryHostIds: [],
+      steps: withoutFleetCanaries(current.steps),
     }));
   }, []);
 
@@ -527,8 +568,15 @@ export function FleetPanel({
     clearTopologyPositions();
   }, []);
 
-  const updateDraft = useCallback((patch: Partial<FleetComposerDraft>) => {
-    setDraft(current => ({ ...current, ...patch }));
+  const updateDraft = useCallback((patch: FleetComposerPatch) => {
+    setDraft(current => {
+      const { steps, ...rest } = patch;
+      return {
+        ...current,
+        ...rest,
+        ...(steps ? { steps: typeof steps === 'function' ? steps(current.steps) : steps } : {}),
+      };
+    });
   }, []);
 
   // The buttons on the topology toolbar. The canvas reports a selection rather
@@ -536,36 +584,27 @@ export function FleetPanel({
   // operator ticked by hand when they click empty canvas by accident.
   const applySelectionAsTarget = useCallback((target: TopologyTarget) => {
     // A new target invalidates the canaries picked for the old one.
+    const cleared = { excludedHostIds: [], steps: (current: FleetStepDraft[]) => withoutFleetCanaries(current) };
     if (target.kind === 'group') {
-      updateDraft({
-        targetKind: 'group',
-        groupPath: target.groupPath,
-        excludedHostIds: [],
-        canaryHostIds: [],
-      });
+      updateDraft({ targetKind: 'group', groupPath: target.groupPath, ...cleared });
       return;
     }
     if (target.kind === 'cluster') {
-      updateDraft({
-        targetKind: 'cluster',
-        clusterId: target.clusterId,
-        excludedHostIds: [],
-        canaryHostIds: [],
-      });
+      updateDraft({ targetKind: 'cluster', clusterId: target.clusterId, ...cleared });
       return;
     }
-    updateDraft({
-      targetKind: 'hosts',
-      pickedHostIds: target.hostIds,
-      excludedHostIds: [],
-      canaryHostIds: [],
-    });
+    updateDraft({ targetKind: 'hosts', pickedHostIds: target.hostIds, ...cleared });
   }, [updateDraft]);
 
   const applySelectionAsCanaries = useCallback((hostIds: string[]) => {
     // A canary only exists in the batched strategy, so applying one switches to
-    // it rather than writing state nothing will read.
-    updateDraft({ strategy: 'batch', canaryHostIds: hostIds });
+    // it rather than writing state nothing will read. Every step runs on the
+    // same machines, so the selection is the canary of every step.
+    updateDraft({
+      steps: (current: FleetStepDraft[]) => current.map(
+        step => ({ ...step, strategy: 'batch' as const, canaryHostIds: hostIds }),
+      ),
+    });
   }, [updateDraft]);
 
   const handleSubmit = async (): Promise<void> => {

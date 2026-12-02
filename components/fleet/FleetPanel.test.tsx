@@ -108,7 +108,8 @@ async function compose(renderer: ReactTestRenderer): Promise<void> {
   // The command lives on the step tab, not on the target one.
   await act(async () => { one(renderer, 'fleet-drawer-tab-step').props.onClick(); });
   await act(async () => {
-    byId(renderer, 'fleet-command').props.onChange({
+    one(renderer, 'fleet-step-title').props.onChange({ target: { value: 'Upgrade nginx to 1.25' } });
+    one(renderer, 'fleet-step-command').props.onChange({
       target: { value: 'apt-get install -y nginx=1.25.*' },
     });
   });
@@ -203,10 +204,10 @@ test('the preview is the one-line summary the approval card will show', async ()
   // Tick web-01 as the canary and arm a command gate between the batches.
   await act(async () => {
     all(renderer, 'fleet-canary')[0].findAll(node => node.type === 'input')[0].props.onChange();
-    byId(renderer, 'fleet-gate').props.onChange({ target: { value: 'command' } });
+    one(renderer, 'fleet-step-gate').props.onChange({ target: { value: 'command' } });
   });
   await act(async () => {
-    byId(renderer, 'fleet-gate-command').props.onChange({
+    one(renderer, 'fleet-step-gate-command').props.onChange({
       target: { value: 'curl -sf localhost/health' },
     });
   });
@@ -221,17 +222,59 @@ test('the preview is the one-line summary the approval card will show', async ()
   assert.equal(one(renderer, 'fleet-submit').props.disabled, false);
 });
 
+test('the preview says what each step of the pipeline will do', async () => {
+  const renderer = await mountPanel();
+  await openComposer(renderer);
+  await compose(renderer);
+
+  // A second step: stop the service, then push the new config.
+  await act(async () => { one(renderer, 'fleet-step-add').props.onClick(); });
+  await act(async () => {
+    all(renderer, 'fleet-step-title')[1].props.onChange({ target: { value: 'Sync the config' } });
+    all(renderer, 'fleet-step-kind')[1].props.onChange({ target: { value: 'upload' } });
+  });
+  await act(async () => {
+    // Only the second step is a file step, so it is the only one with paths.
+    all(renderer, 'fleet-step-local')[0].props.onChange({ target: { value: '/tmp/nginx.conf' } });
+    all(renderer, 'fleet-step-remote')[0].props.onChange({
+      target: { value: '/etc/nginx/nginx.conf' },
+    });
+  });
+  await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
+
+  assert.equal(all(renderer, 'fleet-draft-errors').length, 0);
+  const lines = text(one(renderer, 'fleet-preview'));
+  assert.match(lines, /1\. Upgrade nginx to 1\.25/);
+  assert.match(lines, /2\. Sync the config/);
+});
+
+test('a step with no command is refused, and the panel says which step', async () => {
+  const renderer = await mountPanel();
+  await openComposer(renderer);
+  await compose(renderer);
+  // The second step is still blank.
+  await act(async () => { one(renderer, 'fleet-step-add').props.onClick(); });
+  await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
+
+  const errors = all(renderer, 'fleet-draft-errors');
+  assert.equal(errors.length, 1);
+  const lines = text(errors[0]);
+  assert.match(lines, /Step 2/);
+  assert.match(lines, /A command is required/);
+  assert.equal(one(renderer, 'fleet-submit').props.disabled, true);
+});
+
 test('"all at once" disables the fields a single batch would ignore, and says why', async () => {
   const renderer = await mountPanel();
   await openComposer(renderer);
   await compose(renderer);
   await act(async () => {
-    byId(renderer, 'fleet-strategy').props.onChange({ target: { value: 'all' } });
+    one(renderer, 'fleet-step-strategy').props.onChange({ target: { value: 'all' } });
   });
 
   assert.equal(all(renderer, 'fleet-all-hint').length, 1);
-  assert.equal(byId(renderer, 'fleet-batch-size').props.disabled, true);
-  assert.equal(byId(renderer, 'fleet-gate').props.disabled, true);
+  assert.equal(one(renderer, 'fleet-step-batch-size').props.disabled, true);
+  assert.equal(one(renderer, 'fleet-step-gate').props.disabled, true);
   const canaryBoxes = all(renderer, 'fleet-canary')
     .flatMap(node => node.findAll(child => child.type === 'input'));
   assert.equal(canaryBoxes.length, 3);
@@ -254,9 +297,11 @@ test('submitting hands the draft to the Huntian chat and reports what came back'
   assert.equal(seen.length, 1);
   assert.equal(seen[0].goal, 'Upgrade nginx to 1.25');
   assert.deepEqual(seen[0].selector, { kind: 'group', groupPath: 'prod/web' });
-  assert.equal(seen[0].command, 'apt-get install -y nginx=1.25.*');
-  assert.equal(seen[0].strategy, 'batch');
-  assert.equal(seen[0].batchSize, 2);
+  assert.equal(seen[0].steps.length, 1);
+  assert.equal(seen[0].steps[0].title, 'Upgrade nginx to 1.25');
+  assert.equal(seen[0].steps[0].command, 'apt-get install -y nginx=1.25.*');
+  assert.equal(seen[0].steps[0].strategy, 'batch');
+  assert.equal(seen[0].steps[0].batchSize, 2);
   assert.match(text(renderer.toJSON()), /a chat holds one plan at a time/i);
   unregister();
 });

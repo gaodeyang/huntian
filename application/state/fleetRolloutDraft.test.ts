@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   buildFleetRolloutPlan,
-  FLEET_ROLLOUT_CAPABILITY_ID,
-  FLEET_ROLLOUT_STEP_ID,
   type FleetRolloutDraft,
 } from './fleetRolloutDraft';
+import { newFleetStepDraft, type FleetStepDraft } from '../../domain/fleetPipeline';
 import { stepInvocations } from '../../infrastructure/ai/harness/policy/planStore';
 import { toPlanStepViews } from '../../infrastructure/ai/harness/policy/planApproval';
 import { planRolloutBatches } from '../../infrastructure/ai/harness/orchestration/rollout';
@@ -18,21 +17,31 @@ const TARGETS: FleetTarget[] = [
   { hostId: 'h3', hostname: '10.0.0.13', label: 'web-03', groupPath: 'prod/web/canary' },
 ];
 
+/** One command step, as the composer holds it. */
+function step(overrides: Partial<FleetStepDraft> = {}): FleetStepDraft {
+  return newFleetStepDraft({
+    id: 's1',
+    title: 'Upgrade nginx to 1.25',
+    command: 'apt-get install -y nginx=1.25.*',
+    ...overrides,
+  });
+}
+
 /**
- * A draft as the panel composes it: a rule, and the machines that rule
- * resolved to when the release was composed.
+ * A draft as the panel composes it: a rule, the machines that rule resolved to
+ * when the release was composed, and the steps of the release.
  */
 function draft(overrides: Partial<FleetRolloutDraft> = {}): FleetRolloutDraft {
   return {
     goal: 'Upgrade nginx to 1.25',
     selector: { kind: 'group', groupPath: 'prod/web' },
     hostIds: ['h1', 'h2', 'h3'],
-    command: 'apt-get install -y nginx=1.25.*',
-    strategy: 'batch',
-    batchSize: 2,
-    canaryHostIds: ['h1'],
-    healthCheck: { kind: 'command', command: 'curl -sf localhost/health' },
-    onFailure: 'pause',
+    steps: [step({
+      batchSize: 2,
+      canaryHostIds: ['h1'],
+      gateKind: 'command',
+      gateCommand: 'curl -sf localhost/health',
+    })],
     ...overrides,
   };
 }
@@ -59,19 +68,19 @@ test('a composed rollout becomes the one-step plan the agent would have proposed
   assert.equal(plan.createdAt, 1000);
   assert.equal(plan.steps.length, 1);
 
-  const [step] = plan.steps;
-  assert.equal(step.id, FLEET_ROLLOUT_STEP_ID);
-  assert.equal(step.status, 'pending');
-  assert.equal(step.group, 'prod/web');
-  assert.deepEqual(step.dependsOn, []);
-  assert.deepEqual(step.invocation, {
-    capabilityId: FLEET_ROLLOUT_CAPABILITY_ID,
+  const [frozen] = plan.steps;
+  assert.equal(frozen.id, 's1');
+  assert.equal(frozen.status, 'pending');
+  assert.equal(frozen.group, 'prod/web');
+  assert.deepEqual(frozen.dependsOn, []);
+  assert.deepEqual(frozen.invocation, {
+    capabilityId: 'terminal.execute',
     args: { command: 'apt-get install -y nginx=1.25.*' },
   });
   // The group is frozen into an explicit host list, with names for the card.
-  assert.deepEqual(step.hosts, ['h1', 'h2', 'h3']);
-  assert.deepEqual(step.hostLabels, { h1: 'web-01', h2: 'web-02', h3: 'web-03' });
-  assert.deepEqual(step.rollout, {
+  assert.deepEqual(frozen.hosts, ['h1', 'h2', 'h3']);
+  assert.deepEqual(frozen.hostLabels, { h1: 'web-01', h2: 'web-02', h3: 'web-03' });
+  assert.deepEqual(frozen.rollout, {
     strategy: 'batch',
     batchSize: 2,
     canaryHosts: ['h1'],
@@ -128,15 +137,34 @@ test('the batch layout the panel promises is the one the scheduler walks', () =>
   ]);
 });
 
-test('a draft missing its goal, target or command says which', () => {
-  const result = build({ goal: '  ', hostIds: [], command: '' });
+test('a draft missing its goal or target says which', () => {
+  const result = build({ goal: '  ', hostIds: [] });
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.deepEqual(result.errors.map(error => error.code), [
     'goal-required',
     'target-required',
-    'command-required',
   ]);
+});
+
+test('a step without a command is refused as a broken pipeline', () => {
+  const result = build({ steps: [step({ command: '' })] });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.deepEqual(result.errors, [{
+    code: 'pipeline-invalid',
+    errors: [{ code: 'command-required', stepId: 's1' }],
+  }]);
+});
+
+test('a release with no steps at all is refused', () => {
+  const result = build({ steps: [] });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.deepEqual(result.errors, [{
+    code: 'pipeline-invalid',
+    errors: [{ code: 'no-steps' }],
+  }]);
 });
 
 test('a target that resolves to nothing is refused before a plan exists', () => {
@@ -147,7 +175,7 @@ test('a target that resolves to nothing is refused before a plan exists', () => 
 });
 
 test('a canary outside the target is refused — it would silently never run', () => {
-  const result = build({ canaryHostIds: ['h9'] });
+  const result = build({ steps: [step({ canaryHostIds: ['h9'] })] });
   assert.equal(result.ok, false);
   if (result.ok) return;
   const [error] = result.errors;
@@ -156,7 +184,7 @@ test('a canary outside the target is refused — it would silently never run', (
 });
 
 test('batching without a batch size is refused', () => {
-  const result = build({ batchSize: undefined });
+  const result = build({ steps: [step({ batchSize: undefined as unknown as number })] });
   assert.equal(result.ok, false);
   if (result.ok) return;
   const [error] = result.errors;
@@ -165,7 +193,7 @@ test('batching without a batch size is refused', () => {
 });
 
 test('a command gate without a probe command is refused', () => {
-  const result = build({ healthCheck: { kind: 'command' } });
+  const result = build({ steps: [step({ gateKind: 'command', gateCommand: '' })] });
   assert.equal(result.ok, false);
   if (result.ok) return;
   const [error] = result.errors;
@@ -175,10 +203,13 @@ test('a command gate without a probe command is refused', () => {
 
 test('"all at once" freezes no batch size, canary or gate the scheduler would ignore', () => {
   const result = build({
-    strategy: 'all',
-    batchSize: 4,
-    canaryHostIds: ['h1'],
-    healthCheck: { kind: 'command', command: 'curl -sf localhost/health' },
+    steps: [step({
+      strategy: 'all',
+      batchSize: 4,
+      canaryHostIds: ['h1'],
+      gateKind: 'command',
+      gateCommand: 'curl -sf localhost/health',
+    })],
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
@@ -194,12 +225,12 @@ test('"all at once" freezes no batch size, canary or gate the scheduler would ig
   assert.ok(!view.rollout!.summary!.includes('gate'));
 });
 
-test('the goal is trimmed into both the plan and its single step title', () => {
+test('the goal is trimmed into the plan, and the step keeps its own title', () => {
   const result = build({ goal: '  Rotate the CA bundle  ' });
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.plan.goal, 'Rotate the CA bundle');
-  assert.equal(result.plan.steps[0].title, 'Rotate the CA bundle');
+  assert.equal(result.plan.steps[0].title, 'Upgrade nginx to 1.25');
 });
 
 test('only a group target names a group on the step', () => {
@@ -237,4 +268,94 @@ test('a draft with no rule at all still names its machines', () => {
   if (!result.ok) return;
   assert.deepEqual(result.plan.steps[0].hosts, ['h1', 'h2', 'h3']);
   assert.equal(result.plan.steps[0].group, undefined);
+});
+
+test('a pipeline of three steps becomes a plan of three steps', () => {
+  const result = build({
+    steps: [
+      step({ id: 's1', title: 'Stop nginx', command: 'systemctl stop nginx' }),
+      step({ id: 's2', title: 'Upgrade nginx', command: 'apt-get install -y nginx=1.25.*' }),
+      step({ id: 's3', title: 'Sync the config', kind: 'upload', command: '', upload: {
+        localPath: '/tmp/nginx.conf',
+        remotePath: '/etc/nginx/nginx.conf',
+        mode: '644',
+      } }),
+    ],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  assert.deepEqual(result.plan.steps.map(entry => entry.id), ['s1', 's2', 's3']);
+  assert.deepEqual(result.plan.steps.map(entry => entry.title), [
+    'Stop nginx',
+    'Upgrade nginx',
+    'Sync the config',
+  ]);
+  assert.deepEqual(result.plan.steps.map(entry => entry.invocation?.capabilityId), [
+    'terminal.execute',
+    'terminal.execute',
+    'sftp.upload',
+  ]);
+  assert.deepEqual(result.plan.steps[2].invocation?.args, {
+    localPath: '/tmp/nginx.conf',
+    remotePath: '/etc/nginx/nginx.conf',
+    mode: '644',
+  });
+  // Every step runs on the whole target: a step on a different set of
+  // machines would be a release the operator never asked for.
+  for (const frozen of result.plan.steps) {
+    assert.deepEqual(frozen.hosts, ['h1', 'h2', 'h3']);
+  }
+});
+
+test('a step that waits for another says so, and the scheduler can walk it', () => {
+  const result = build({
+    steps: [
+      step({ id: 's1', title: 'Stop nginx', command: 'systemctl stop nginx' }),
+      step({ id: 's2', title: 'Upgrade nginx', command: 'apt-get install -y nginx=1.25.*', dependsOn: ['s1'] }),
+    ],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  assert.deepEqual(result.plan.steps[0].dependsOn, []);
+  assert.deepEqual(result.plan.steps[1].dependsOn, ['s1']);
+});
+
+test('each step keeps its own rollout shape', () => {
+  const result = build({
+    steps: [
+      step({ id: 's1', title: 'Stop nginx', command: 'systemctl stop nginx', strategy: 'all' }),
+      step({
+        id: 's2',
+        title: 'Upgrade nginx',
+        command: 'apt-get install -y nginx=1.25.*',
+        strategy: 'batch',
+        batchSize: 2,
+        canaryHostIds: ['h1'],
+        gateKind: 'exit-code',
+        onFailure: 'continue',
+      }),
+    ],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  assert.deepEqual(result.plan.steps[0].rollout, { strategy: 'all', onFailure: 'pause' });
+  assert.deepEqual(result.plan.steps[1].rollout, {
+    strategy: 'batch',
+    batchSize: 2,
+    canaryHosts: ['h1'],
+    healthCheck: { kind: 'exit-code' },
+    onFailure: 'continue',
+  });
+});
+
+test('a step whose gate has no probe command is refused', () => {
+  const result = build({ steps: [step({ gateKind: 'command', gateCommand: '  ' })] });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  const [error] = result.errors;
+  assert.equal(error.code, 'rollout-invalid');
+  assert.match((error as { detail: string }).detail, /healthCheck\.command is required/);
 });

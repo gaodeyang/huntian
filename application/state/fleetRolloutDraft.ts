@@ -12,9 +12,22 @@
  * resolved to is what the plan names: what the user approves names every
  * machine that will run, so a group that gains a machine, or a tag that gains
  * one, cannot widen an approved rollout behind their back.
+ *
+ * A release is a *pipeline*. Each step freezes its own invocation and its own
+ * rollout shape -- a config push and a service restart want different cadences
+ * -- and the steps are chained by their dependencies. The scheduler already
+ * walks steps in dependency-first order, so a pipeline is a composer feature
+ * rather than new engine work.
  */
 
 import { generateId } from '../../infrastructure/ai/aiChatStreamingSupport';
+import {
+  fleetStepArgs,
+  fleetStepCapabilityId,
+  validateFleetPipeline,
+  type FleetPipelineError,
+  type FleetStepDraft,
+} from '../../domain/fleetPipeline';
 import type { FleetSelector } from '../../domain/fleetSelector';
 import type { FleetTarget } from '../../infrastructure/ai/harness/fleet/types';
 import {
@@ -24,17 +37,10 @@ import {
 import type {
   HealthCheck,
   OpsPlan,
-  RolloutFailurePolicy,
   RolloutPolicy,
 } from '../../infrastructure/ai/harness/policy/planStore';
 
-/** The step id a panel-composed rollout uses; the plan has exactly one step. */
-export const FLEET_ROLLOUT_STEP_ID = 's1';
-
-/** What a rollout step freezes. The scheduler injects `sessionId` per host. */
-export const FLEET_ROLLOUT_CAPABILITY_ID = 'terminal.execute';
-
-/** What the panel collects: one command, one target, one rollout shape. */
+/** What the panel collects: a goal, a target, and the steps of the release. */
 export interface FleetRolloutDraft {
   goal: string;
   /**
@@ -52,13 +58,14 @@ export interface FleetRolloutDraft {
    * arrives, so the plan names machines that really exist.
    */
   hostIds: string[];
-  command: string;
-  strategy: 'all' | 'batch';
-  batchSize?: number;
-  /** Released alone and gated first; every entry must be one of the targets. */
-  canaryHostIds?: string[];
-  healthCheck?: HealthCheck;
-  onFailure: RolloutFailurePolicy;
+  /**
+   * The steps of the release, in the order the operator wrote them.
+   *
+   * Every step runs on the whole target: the target is what the release is
+   * aimed at, and a step that ran on a different set of machines would be a
+   * release the operator never asked for.
+   */
+  steps: FleetStepDraft[];
 }
 
 /**
@@ -69,8 +76,8 @@ export interface FleetRolloutDraft {
 export type FleetRolloutDraftError =
   | { code: 'goal-required' }
   | { code: 'target-required' }
-  | { code: 'command-required' }
   | { code: 'target-empty' }
+  | { code: 'pipeline-invalid'; errors: FleetPipelineError[] }
   | { code: 'rollout-invalid'; detail: string };
 
 export interface FleetRolloutPlanContext {
@@ -86,20 +93,32 @@ export type FleetRolloutPlanResult =
   | { ok: false; errors: FleetRolloutDraftError[] };
 
 /**
- * The frozen policy. 'all' is a single batch, so a batch size, a canary and a
- * between-batch gate have nothing to act on: freezing them anyway would put a
- * promise on the approval card that the scheduler never keeps. The panel greys
- * those fields out for the same reason.
+ * The frozen policy of one step.
+ *
+ * 'all' is a single batch, so a batch size, a canary and a between-batch gate
+ * have nothing to act on: freezing them anyway would put a promise on the
+ * approval card that the scheduler never keeps. The panel greys those fields
+ * out for the same reason.
  */
-function toRolloutPolicy(draft: FleetRolloutDraft): RolloutPolicy {
-  if (draft.strategy !== 'batch') return { strategy: 'all', onFailure: draft.onFailure };
+function toRolloutPolicy(step: FleetStepDraft): RolloutPolicy {
+  if (step.strategy !== 'batch') return { strategy: 'all', onFailure: step.onFailure };
+  const healthCheck = toHealthCheck(step);
   return {
     strategy: 'batch',
-    ...(draft.batchSize !== undefined ? { batchSize: draft.batchSize } : {}),
-    ...(draft.canaryHostIds?.length ? { canaryHosts: [...draft.canaryHostIds] } : {}),
-    ...(draft.healthCheck ? { healthCheck: { ...draft.healthCheck } } : {}),
-    onFailure: draft.onFailure,
+    ...(step.batchSize !== undefined ? { batchSize: step.batchSize } : {}),
+    ...(step.canaryHostIds.length ? { canaryHosts: [...step.canaryHostIds] } : {}),
+    ...(healthCheck ? { healthCheck } : {}),
+    onFailure: step.onFailure,
   };
+}
+
+/** The gate of a step; no gate is the absence of one, not a 'none' kind. */
+function toHealthCheck(step: FleetStepDraft): HealthCheck | undefined {
+  if (step.gateKind === 'none') return undefined;
+  if (step.gateKind === 'command') {
+    return { kind: 'command', command: step.gateCommand.trim() };
+  }
+  return { kind: step.gateKind };
 }
 
 /**
@@ -126,25 +145,34 @@ export function buildFleetRolloutPlan(
 ): FleetRolloutPlanResult {
   const errors: FleetRolloutDraftError[] = [];
   const goal = draft.goal.trim();
-  const command = draft.command.trim();
   if (!goal) errors.push({ code: 'goal-required' });
   if (!draft.hostIds.length) errors.push({ code: 'target-required' });
-  if (!command) errors.push({ code: 'command-required' });
+
+  // The pipeline's own shape: a step with no command, a dependency on a step
+  // that is not there. These are the composer's mistakes, not the harness's.
+  const pipelineErrors = validateFleetPipeline(draft.steps);
+  if (pipelineErrors.length > 0) {
+    errors.push({ code: 'pipeline-invalid', errors: pipelineErrors });
+  }
+
+  const hosts = context.targets.map(target => target.hostId);
   if (draft.hostIds.length > 0 && context.targets.length === 0) {
     errors.push({ code: 'target-empty' });
   }
 
-  const hosts = context.targets.map(target => target.hostId);
-  const rollout = toRolloutPolicy(draft);
   // The shape rules belong to the scheduler, not to the panel: a batch size the
   // planner would clamp or a canary outside the target list is rejected here on
   // the same terms the model's plan_propose is. Skipped for an empty target --
   // every canary is outside it, and 'target-empty' already says all of that.
   if (hosts.length > 0) {
-    const shapeErrors = [
-      ...validateRolloutShape(FLEET_ROLLOUT_STEP_ID, rollout),
-      ...validateRolloutTargets(FLEET_ROLLOUT_STEP_ID, rollout, hosts),
-    ];
+    const shapeErrors: string[] = [];
+    for (const step of draft.steps) {
+      const rollout = toRolloutPolicy(step);
+      shapeErrors.push(
+        ...validateRolloutShape(step.id, rollout),
+        ...validateRolloutTargets(step.id, rollout, hosts),
+      );
+    }
     if (shapeErrors.length > 0) {
       errors.push({ code: 'rollout-invalid', detail: shapeErrors.join(' ') });
     }
@@ -162,17 +190,17 @@ export function buildFleetRolloutPlan(
       id: context.planId ?? `plan_${generateId()}`,
       chatSessionId: context.chatSessionId,
       goal,
-      steps: [{
-        id: FLEET_ROLLOUT_STEP_ID,
-        title: goal,
-        hosts,
-        hostLabels,
+      steps: draft.steps.map(step => ({
+        id: step.id,
+        title: step.title.trim(),
+        hosts: [...hosts],
+        hostLabels: { ...hostLabels },
         ...(group ? { group } : {}),
         status: 'pending',
-        dependsOn: [],
-        invocation: { capabilityId: FLEET_ROLLOUT_CAPABILITY_ID, args: { command } },
-        rollout,
-      }],
+        dependsOn: [...step.dependsOn],
+        invocation: { capabilityId: fleetStepCapabilityId(step), args: fleetStepArgs(step) },
+        rollout: toRolloutPolicy(step),
+      })),
       status: 'awaiting_approval',
       createdAt: now,
       updatedAt: now,
