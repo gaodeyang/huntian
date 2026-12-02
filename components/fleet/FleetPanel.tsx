@@ -48,7 +48,8 @@ import {
   buildFleetRolloutPlan,
   type FleetRolloutDraft,
 } from '../../application/state/fleetRolloutDraft';
-import { listClusters, resolveCluster } from '../../domain/fleetCluster';
+import { listClusters, resolveCluster, withClusterHosts } from '../../domain/fleetCluster';
+import { clusterRegions } from '../../domain/fleetClusterRegion';
 import {
   fleetFilterOptions,
   groupPathsForHosts,
@@ -57,6 +58,11 @@ import {
   type FleetFilter,
 } from '../../domain/fleetFilters';
 import {
+  fleetSelectorOf,
+  parseTagList,
+  resolveSelector,
+} from '../../domain/fleetSelector';
+import {
   collectScopePaths,
   hostScopePath,
   scopeContainsGroup,
@@ -64,10 +70,14 @@ import {
   topLevelGroupPath,
   type FleetScope,
 } from '../../domain/fleetScope';
-import { buildFleetTopology, topologyHostId } from '../../domain/fleetTopology';
+import {
+  buildFleetTopology,
+  topologyHostId,
+  topologyHostNodeIds,
+} from '../../domain/fleetTopology';
 import { applyGroupDefaults, resolveGroupDefaults } from '../../domain/groupConfig';
 import { dispatchVaultHostGroupMove } from '../../domain/vaultHostDrag';
-import { buildFleetTargets } from '../../infrastructure/ai/harness/fleet/targetRegistry';
+import { buildFleetTargetsByIds } from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import { describeRollout } from '../../infrastructure/ai/harness/orchestration/rollout';
 import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
 import type { GroupConfig, Host, ProxyProfile } from '../../types';
@@ -86,7 +96,8 @@ import {
   type FleetComposerPreview,
 } from './composer/FleetComposerDrawer';
 import { lastOutcomeFor } from './fleetStatusTone';
-import type { PendingGroupMove } from './topology/dropTarget';
+import type { PendingClusterMove, PendingGroupMove } from './topology/dropTarget';
+import type { TopologyTarget } from './topology/selection';
 
 /** The canvas pulls in React Flow and ELK, so it is its own chunk. */
 const FleetTopologyCanvas = lazy(() => import('./topology/FleetTopologyCanvas'));
@@ -108,12 +119,23 @@ export interface FleetPanelProps {
    */
   moveHostToGroup?: (hostId: string, groupPath: string | null) => void;
   moveHostsToGroup?: (hostIds: ReadonlySet<string>, groupPath: string | null) => void;
+  /**
+   * The vault's own group-config door. Cluster membership lives on the group
+   * config, so this is how a machine joins a cluster.
+   */
+  onUpdateGroupConfigs?: (configs: GroupConfig[]) => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
 }
 
 const EMPTY_DRAFT: FleetComposerDraft = {
   goal: '',
-  group: '',
+  targetKind: 'group',
+  groupPath: '',
+  clusterId: '',
+  tagAll: '',
+  tagAny: '',
+  pickedHostIds: [],
+  excludedHostIds: [],
   command: '',
   strategy: 'batch',
   batchSize: 2,
@@ -131,6 +153,7 @@ export function FleetPanel({
   isActive,
   moveHostToGroup,
   moveHostsToGroup,
+  onUpdateGroupConfigs,
   onNotify,
 }: FleetPanelProps) {
   const { t } = useI18n();
@@ -209,12 +232,21 @@ export function FleetPanel({
     return groupPathsForHosts(visibleHosts);
   }, [filter, scopeGroupPaths, visibleHosts]);
 
+  // The clusters of the scope, resolved against the whole scope rather than
+  // against the machines a filter happens to be showing: a membership is a fact
+  // about the vault, and a narrowed picture still has to know it.
+  const scopeClusters = useMemo(
+    () => clusterRegions(scopedGroupConfigs, scoped.hosts),
+    [scopedGroupConfigs, scoped.hosts],
+  );
+
   // The same inheritance the host tree applies, so a proxy set on a group shows
   // up as an egress here rather than only on machines that override it.
   const topology = useMemo(() => buildFleetTopology({
     hosts: visibleHosts,
     customGroups: visibleGroups,
     groupConfigs: scopedGroupConfigs,
+    clusters: scopeClusters,
     ...(proxyProfiles ? { proxyProfiles } : {}),
     // An ungrouped machine has no ancestor chain to walk, and `resolveGroupDefaults`
     // splits the path it is given -- the same guard every other caller has.
@@ -222,7 +254,7 @@ export function FleetPanel({
       host,
       host.group ? resolveGroupDefaults(host.group, scopedGroupConfigs) : {},
     ),
-  }), [visibleHosts, visibleGroups, scopedGroupConfigs, proxyProfiles]);
+  }), [visibleHosts, visibleGroups, scopedGroupConfigs, scopeClusters, proxyProfiles]);
 
   const statusFor = useCallback(
     (hostId: string) => lastOutcomeFor(runs, hostId),
@@ -233,7 +265,11 @@ export function FleetPanel({
   // held here until the operator confirms it. The canvas has already undone the
   // drawing, so cancelling leaves nothing behind.
   const [pendingMove, setPendingMove] = useState<PendingGroupMove | null>(null);
+  // A drop inside a cluster container is a real change to that cluster's
+  // membership, and it asks the same way.
+  const [pendingClusterMove, setPendingClusterMove] = useState<PendingClusterMove | null>(null);
   const canMoveHosts = Boolean(moveHostsToGroup) || Boolean(moveHostToGroup);
+  const canEditClusters = Boolean(onUpdateGroupConfigs);
 
   const hostsById = useMemo(() => new Map(hosts.map(host => [host.id, host])), [hosts]);
 
@@ -278,9 +314,95 @@ export function FleetPanel({
       }))
     : '';
 
+  // The cluster a machine belongs to, so every copy of it can be let go when it
+  // moves: a machine in two clusters is drawn twice, and a placement made for
+  // one copy says nothing about the other.
+  const clusterIdsByHost = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const region of scopeClusters) {
+      for (const hostId of region.hostIds) {
+        const list = map.get(hostId);
+        if (list) list.push(region.clusterId);
+        else map.set(hostId, [region.clusterId]);
+      }
+    }
+    return map;
+  }, [scopeClusters]);
+
+  const handleConfirmClusterMove = useCallback(() => {
+    const move = pendingClusterMove;
+    setPendingClusterMove(null);
+    if (!move || !onUpdateGroupConfigs) return;
+    const region = scopeClusters.find(entry => entry.clusterId === move.clusterId);
+    if (!region) {
+      onNotify?.(t('vault.fleet.topology.clusterMissing'), 'error');
+      return;
+    }
+    const config = groupConfigs.find(entry => entry.path === region.groupPath);
+    if (!config) {
+      onNotify?.(t('vault.fleet.topology.clusterMissing'), 'error');
+      return;
+    }
+    // The membership is the cluster's own list plus the machines the gesture
+    // added; `withClusterHosts` refuses a machine that is not in the group,
+    // because a cluster is a subset of its group.
+    const next = withClusterHosts(
+      config,
+      move.clusterId,
+      [...region.hostIds, ...move.hostIds],
+      hosts,
+    );
+    onUpdateGroupConfigs(groupConfigs.map(entry => (entry.path === config.path ? next : entry)));
+    // The machines now sit in a different box, so their old placement is stale.
+    const nodeIds = move.hostIds.flatMap(hostId => [
+      topologyHostId(hostId),
+      ...topologyHostNodeIds(hostId, clusterIdsByHost.get(hostId) ?? []),
+    ]);
+    releaseTopologyPositions(nodeIds);
+  }, [pendingClusterMove, onUpdateGroupConfigs, scopeClusters, groupConfigs, hosts, onNotify, t, clusterIdsByHost]);
+
+  const clusterMessage = pendingClusterMove
+    ? (pendingClusterMove.hostIds.length === 1
+      ? t('vault.fleet.topology.clusterMoveOne', {
+        label: pendingClusterMove.labels[0],
+        cluster: scopeClusters.find(entry => entry.clusterId === pendingClusterMove.clusterId)?.name
+          ?? pendingClusterMove.clusterId,
+      })
+      : t('vault.fleet.topology.clusterMoveMany', {
+        count: pendingClusterMove.hostIds.length,
+        cluster: scopeClusters.find(entry => entry.clusterId === pendingClusterMove.clusterId)?.name
+          ?? pendingClusterMove.clusterId,
+      }))
+    : '';
+
+  // The rule the operator picked, and the machines it resolves to.
+  //
+  // The rule is resolved here, once, when the release is composed. What it
+  // resolves to is what the plan freezes, so a group that gains a machine after
+  // this moment cannot widen a release the operator has already seen.
+  const selector = useMemo(() => fleetSelectorOf({
+    kind: draft.targetKind,
+    groupPath: draft.groupPath,
+    clusterId: draft.clusterId,
+    tagsAll: parseTagList(draft.tagAll),
+    tagsAny: parseTagList(draft.tagAny),
+    hostIds: draft.pickedHostIds,
+    exceptHostIds: draft.excludedHostIds,
+  }), [draft]);
+
+  const resolvedHostIds = useMemo(
+    () => (selector
+      ? resolveSelector(selector, { hosts: scoped.hosts, groupConfigs: scopedGroupConfigs })
+      : []),
+    [selector, scoped.hosts, scopedGroupConfigs],
+  );
+
   // The same resolver the agent's `fleet.targets.resolve` uses, on the same
   // vault hosts: what the composer previews is what the plan will freeze.
-  const targets = useMemo(() => buildFleetTargets(scoped.hosts, draft.group), [scoped.hosts, draft.group]);
+  const targets = useMemo(
+    () => buildFleetTargetsByIds(scoped.hosts, resolvedHostIds),
+    [scoped.hosts, resolvedHostIds],
+  );
 
   const members = useMemo<FleetComposerMember[]>(
     () => targets.map(target => ({
@@ -291,9 +413,32 @@ export function FleetPanel({
     [targets],
   );
 
+  // The clusters on offer as targets, and the tags the operator can click
+  // instead of typing.
+  const clusterOptions = useMemo(
+    () => scopeClusters
+      .filter(region => region.hostIds.length > 0)
+      .map(region => ({
+        clusterId: region.clusterId,
+        name: region.name,
+        groupPath: region.groupPath,
+        memberCount: region.hostIds.length,
+      })),
+    [scopeClusters],
+  );
+
+  const tagOptions = useMemo(() => {
+    const tags = new Set<string>();
+    for (const host of scoped.hosts) {
+      for (const tag of hostTags(host, scopedGroupConfigs)) tags.add(tag);
+    }
+    return [...tags].sort((a, b) => a.localeCompare(b));
+  }, [scoped.hosts, scopedGroupConfigs]);
+
   const rolloutDraft = useMemo<FleetRolloutDraft>(() => ({
     goal: draft.goal,
-    group: draft.group,
+    ...(selector ? { selector } : {}),
+    hostIds: resolvedHostIds,
     command: draft.command,
     strategy: draft.strategy,
     ...(draft.strategy === 'batch' ? { batchSize: draft.batchSize } : {}),
@@ -308,7 +453,7 @@ export function FleetPanel({
       }
       : {}),
     onFailure: draft.onFailure,
-  }), [draft]);
+  }), [draft, selector, resolvedHostIds]);
 
   // Built on every keystroke rather than only on submit, so the composer shows
   // the harness's own verdict — the same validation `plan_propose` runs.
@@ -366,7 +511,16 @@ export function FleetPanel({
     setScope(next);
     // A filter names a group of one environment; it means nothing in another.
     setFilter(null);
-    setDraft(current => ({ ...current, group: '', canaryHostIds: [] }));
+    // A target names machines of one environment; another environment's scope
+    // holds different machines, so the old rule means nothing here either.
+    setDraft(current => ({
+      ...current,
+      groupPath: '',
+      clusterId: '',
+      pickedHostIds: [],
+      excludedHostIds: [],
+      canaryHostIds: [],
+    }));
   }, []);
 
   const handleResetLayout = useCallback(() => {
@@ -377,12 +531,35 @@ export function FleetPanel({
     setDraft(current => ({ ...current, ...patch }));
   }, []);
 
-  // The two buttons on the topology toolbar. The canvas reports a selection
-  // rather than binding it live, so nothing here can overwrite a canary list the
+  // The buttons on the topology toolbar. The canvas reports a selection rather
+  // than binding it live, so nothing here can overwrite a canary list the
   // operator ticked by hand when they click empty canvas by accident.
-  const applySelectionAsTarget = useCallback((groupPath: string) => {
+  const applySelectionAsTarget = useCallback((target: TopologyTarget) => {
     // A new target invalidates the canaries picked for the old one.
-    updateDraft({ group: groupPath, canaryHostIds: [] });
+    if (target.kind === 'group') {
+      updateDraft({
+        targetKind: 'group',
+        groupPath: target.groupPath,
+        excludedHostIds: [],
+        canaryHostIds: [],
+      });
+      return;
+    }
+    if (target.kind === 'cluster') {
+      updateDraft({
+        targetKind: 'cluster',
+        clusterId: target.clusterId,
+        excludedHostIds: [],
+        canaryHostIds: [],
+      });
+      return;
+    }
+    updateDraft({
+      targetKind: 'hosts',
+      pickedHostIds: target.hostIds,
+      excludedHostIds: [],
+      canaryHostIds: [],
+    });
   }, [updateDraft]);
 
   const applySelectionAsCanaries = useCallback((hostIds: string[]) => {
@@ -458,6 +635,7 @@ export function FleetPanel({
                 onUseSelectionAsTarget={applySelectionAsTarget}
                 onUseSelectionAsCanaries={applySelectionAsCanaries}
                 {...(canMoveHosts ? { onPlanGroupMove: setPendingMove } : {})}
+                {...(canEditClusters ? { onPlanClusterMove: setPendingClusterMove } : {})}
               />
             </LazyLoadBoundary>
           </Suspense>
@@ -468,6 +646,8 @@ export function FleetPanel({
             draft={draft}
             onChange={updateDraft}
             groups={scopeGroupPaths}
+            clusters={clusterOptions}
+            tags={tagOptions}
             members={members}
             preview={preview}
             submitting={submitting}
@@ -504,6 +684,17 @@ export function FleetPanel({
           if (!open) setPendingMove(null);
         }}
         onConfirm={handleConfirmMove}
+      />
+
+      <ConfirmDialog
+        open={pendingClusterMove !== null}
+        title={t('vault.fleet.topology.clusterMoveTitle')}
+        {...(clusterMessage ? { message: clusterMessage } : {})}
+        confirmLabel={t('vault.fleet.topology.clusterMoveConfirm')}
+        onOpenChange={open => {
+          if (!open) setPendingClusterMove(null);
+        }}
+        onConfirm={handleConfirmClusterMove}
       />
     </div>
   );

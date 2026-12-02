@@ -17,7 +17,7 @@ import {
   type OnNodeDrag,
   type OnSelectionChangeFunc,
 } from '@xyflow/react';
-import { AlertTriangle, Crosshair, FlaskConical } from 'lucide-react';
+import { AlertTriangle, Boxes, Crosshair, FlaskConical } from 'lucide-react';
 
 import '@xyflow/react/dist/style.css';
 
@@ -39,19 +39,24 @@ import type { FleetHostStatus } from '../../../infrastructure/ai/harness/fleet/t
 import { Button } from '../../ui/button';
 import {
   resolveNodeDrag,
+  type ContainerDropRect,
   type DraggedTopologyNode,
-  type GroupDropRect,
+  type PendingClusterMove,
   type PendingGroupMove,
 } from './dropTarget';
+import ClusterNode from './ClusterNode';
 import GroupNode from './GroupNode';
 import HostNode from './HostNode';
 import InfraNode from './InfraNode';
 import {
   EMPTY_TOPOLOGY_SELECTION,
   topologySelectionOf,
+  topologyTargetOf,
   type TopologySelection,
+  type TopologyTarget,
 } from './selection';
 import {
+  isClusterFlowNode,
   isGroupFlowNode,
   isHostFlowNode,
   toFlowGraph,
@@ -65,6 +70,7 @@ import {
 const NODE_TYPES: NodeTypes = {
   host: HostNode,
   group: GroupNode,
+  cluster: ClusterNode,
   subnet: InfraNode,
   proxy: InfraNode,
 };
@@ -88,11 +94,17 @@ export interface FleetTopologyCanvasProps {
    */
   onPlanGroupMove?: (move: PendingGroupMove) => void;
   /**
+   * The operator let go of one or more machines inside a cluster container.
+   * The same split as a group move: the canvas reports it, the panel asks and
+   * writes the membership.
+   */
+  onPlanClusterMove?: (move: PendingClusterMove) => void;
+  /**
    * The operator asked the composer below to use what is selected up here.
    * Required rather than optional: with no composer to feed these buttons mean
    * nothing, and there is no read-only version of them worth showing.
    */
-  onUseSelectionAsTarget: (groupPath: string) => void;
+  onUseSelectionAsTarget: (target: TopologyTarget) => void;
   onUseSelectionAsCanaries: (hostIds: string[]) => void;
 }
 
@@ -100,12 +112,13 @@ function TopologyFlow({
   topology,
   statusFor,
   onPlanGroupMove,
+  onPlanClusterMove,
   onUseSelectionAsTarget,
   onUseSelectionAsCanaries,
 }: FleetTopologyCanvasProps) {
   const { t } = useI18n();
   const { fitView, getInternalNode, getNodes } = useReactFlow<TopologyFlowNode>();
-  const { positions, collapsedGroups } = useFleetTopology();
+  const { positions, collapsedGroups, collapsedClusters } = useFleetTopology();
 
   // Read once, at mount. React Flow re-applies `defaultViewport` whenever the
   // prop identity changes, so binding it to the store would yank the canvas
@@ -171,9 +184,10 @@ function TopologyFlow({
       edges: topology.edges,
       issues: topology.issues,
       collapsedGroups,
+      collapsedClusters,
       ...(statusFor ? { statusFor } : {}),
     });
-  }, [laidOut, topology.edges, topology.issues, collapsedGroups, statusFor]);
+  }, [laidOut, topology.edges, topology.issues, collapsedGroups, collapsedClusters, statusFor]);
 
   useEffect(() => {
     if (!graph) return;
@@ -214,16 +228,36 @@ function TopologyFlow({
     };
   }, [getInternalNode]);
 
+  /**
+   * The clusters every machine belongs to.
+   *
+   * A machine in two clusters is drawn once in each box, so the box a copy
+   * sits in is only one of its memberships -- the drag planner needs all of
+   * them to tell "already a member" from "about to become one".
+   */
+  const clusterIdsByHost = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const node of topology.nodes) {
+      if (node.kind !== 'host' || !node.clusterId || !node.hostId) continue;
+      const list = map.get(node.hostId);
+      if (list) list.push(node.clusterId);
+      else map.set(node.hostId, [node.clusterId]);
+    }
+    return map;
+  }, [topology]);
+
   const draggedOf = useCallback((node: TopologyFlowNode): DraggedTopologyNode => {
     const box = boxOf(node);
     const centre = { centerX: box.x + box.width / 2, centerY: box.y + box.height / 2 };
     if (isHostFlowNode(node)) {
+      const clusterIds = clusterIdsByHost.get(node.data.hostId);
       return {
         id: node.id,
         kind: 'host',
         label: node.data.label,
         hostId: node.data.hostId,
         ...(node.data.groupPath ? { groupPath: node.data.groupPath } : {}),
+        ...(clusterIds?.length ? { clusterIds } : {}),
         ...centre,
       };
     }
@@ -236,20 +270,46 @@ function TopologyFlow({
         ...centre,
       };
     }
+    if (isClusterFlowNode(node)) {
+      return {
+        id: node.id,
+        kind: 'cluster',
+        label: node.data.label,
+        groupPath: node.data.groupPath,
+        clusterId: node.data.clusterId,
+        ...centre,
+      };
+    }
     // A subnet or a proxy can be dragged but can never re-home anything, so
     // the planner only needs to be able to recognise it and skip it.
     return { id: node.id, kind: node.data.kind, label: node.data.label, ...centre };
-  }, [boxOf]);
+  }, [boxOf, clusterIdsByHost]);
 
   /**
    * Every container on the canvas, not just the dragged ones: the target of a
    * drop is by definition something the operator did not grab.
    */
-  const groupRects = useCallback((): GroupDropRect[] => {
-    const rects: GroupDropRect[] = [];
+  const containerRects = useCallback((): ContainerDropRect[] => {
+    const rects: ContainerDropRect[] = [];
     for (const node of getNodes()) {
-      if (!isGroupFlowNode(node)) continue;
-      rects.push({ id: node.id, groupPath: node.data.groupPath, ...boxOf(node) });
+      if (isGroupFlowNode(node)) {
+        rects.push({
+          id: node.id,
+          kind: 'group',
+          groupPath: node.data.groupPath,
+          ...boxOf(node),
+        });
+        continue;
+      }
+      if (isClusterFlowNode(node)) {
+        rects.push({
+          id: node.id,
+          kind: 'cluster',
+          groupPath: node.data.groupPath,
+          clusterId: node.data.clusterId,
+          ...boxOf(node),
+        });
+      }
     }
     return rects;
   }, [getNodes, boxOf]);
@@ -284,12 +344,12 @@ function TopologyFlow({
 
     const outcome = resolveNodeDrag({
       dragged: moved.map(draggedOf),
-      groups: groupRects(),
+      containers: containerRects(),
       positions: Object.fromEntries(moved.map((node) => [
         node.id,
         { x: node.position.x, y: node.position.y },
       ])),
-      canMoveHosts: Boolean(onPlanGroupMove),
+      canMoveHosts: Boolean(onPlanGroupMove) || Boolean(onPlanClusterMove),
     });
 
     if (outcome.kind === 'repositioned') {
@@ -297,18 +357,19 @@ function TopologyFlow({
       return;
     }
 
-    // The gesture meant "re-home these machines", not "put the drawing here",
-    // so undo the drawing: if the panel confirms, the vault change re-derives
-    // the topology and the machines move for real; if the operator cancels,
-    // nothing has happened at all.
+    // The gesture meant "re-home these machines" or "put these machines in that
+    // cluster", not "put the drawing here", so undo the drawing: if the panel
+    // confirms, the vault change re-derives the topology and the machines move
+    // for real; if the operator cancels, nothing has happened at all.
     if (origins) {
       setNodes((current) => current.map((node) => {
         const origin = origins.get(node.id);
         return origin ? { ...node, position: origin } : node;
       }));
     }
-    onPlanGroupMove?.(outcome.move);
-  }, [onPlanGroupMove, draggedOf, groupRects, setNodes, setEdges]);
+    if (outcome.kind === 'group-move') onPlanGroupMove?.(outcome.move);
+    else onPlanClusterMove?.(outcome.move);
+  }, [onPlanGroupMove, onPlanClusterMove, draggedOf, containerRects, setNodes, setEdges]);
 
   const onMoveEnd: OnMoveEnd = useCallback((_event, viewport) => {
     setTopologyViewport(viewport);
@@ -316,10 +377,10 @@ function TopologyFlow({
 
   const issueCount = topology.issues.length;
   const hasHosts = topology.nodes.some((node) => node.kind === 'host');
-  const selectedCount = selection.hostIds.length + selection.groupCount;
+  const selectedCount = selection.hostIds.length + selection.groupCount + selection.clusterCount;
   // Non-null exactly when one container is selected, which is the only case the
   // composer can be aimed without guessing between `prod` and `prod/web`.
-  const targetGroup = selection.groupPath;
+  const target = topologyTargetOf(selection);
 
   return (
     <div className="space-y-1.5">
@@ -349,31 +410,43 @@ function TopologyFlow({
           <span className="text-[11px] text-muted-foreground">
             {t('vault.fleet.topology.selected', { count: selectedCount })}
           </span>
-          {selection.groupCount > 0 ? (
+          {selection.groupCount + selection.clusterCount > 0 ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
               data-testid="fleet-topology-use-target"
-              disabled={!targetGroup}
-              title={targetGroup ?? t('vault.fleet.topology.ambiguousGroups')}
-              onClick={() => { if (targetGroup) onUseSelectionAsTarget(targetGroup); }}
+              disabled={!target}
+              title={target ? undefined : t('vault.fleet.topology.ambiguousGroups')}
+              onClick={() => { if (target) onUseSelectionAsTarget(target); }}
             >
               <Crosshair size={12} className="mr-1" />
               {t('vault.fleet.topology.useAsTarget')}
             </Button>
           ) : null}
           {selection.hostIds.length > 0 ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="fleet-topology-use-canary"
-              onClick={() => { onUseSelectionAsCanaries(selection.hostIds); }}
-            >
-              <FlaskConical size={12} className="mr-1" />
-              {t('vault.fleet.topology.useAsCanary')}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="fleet-topology-use-machines"
+                onClick={() => { onUseSelectionAsTarget({ kind: 'hosts', hostIds: selection.hostIds }); }}
+              >
+                <Boxes size={12} className="mr-1" />
+                {t('vault.fleet.topology.useAsMachines')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="fleet-topology-use-canary"
+                onClick={() => { onUseSelectionAsCanaries(selection.hostIds); }}
+              >
+                <FlaskConical size={12} className="mr-1" />
+                {t('vault.fleet.topology.useAsCanary')}
+              </Button>
+            </>
           ) : null}
         </div>
       ) : null}

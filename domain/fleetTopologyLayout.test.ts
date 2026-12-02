@@ -129,7 +129,7 @@ test("a parentId pointing outside the node set is dropped, not forwarded", async
     layout: fakeEngine({}, seen),
   });
 
-  assert.deepEqual(seen[0]?.nodes, [{ id: "host:a", width: 200, height: 60 }]);
+  assert.deepEqual(seen[0]?.nodes, [{ id: "host:a", width: 200, height: 78 }]);
 });
 
 test("a group grows to cover a child pinned outside what the engine sized", async () => {
@@ -146,9 +146,9 @@ test("a group grows to cover a child pinned outside what the engine sized", asyn
     }),
   });
 
-  // 400 + 200 wide + 20 right padding, 500 + 60 tall + 20 bottom padding.
+  // 400 + 200 wide + 20 right padding, 500 + 78 tall + 20 bottom padding.
   assert.equal(byId(laidOut, "group:prod")?.width, 620);
-  assert.equal(byId(laidOut, "group:prod")?.height, 580);
+  assert.equal(byId(laidOut, "group:prod")?.height, 598);
 });
 
 test("a nested group grows from the inside out", async () => {
@@ -224,7 +224,7 @@ test("overlaying saved positions is synchronous and does not call the engine", a
   assert.deepEqual(overlaid.map((entry) => entry.pinned), [false, true]);
   // The container grew to cover the child that was just dragged outside it.
   assert.equal(byId(overlaid, "group:prod")?.width, 620);
-  assert.equal(byId(overlaid, "group:prod")?.height, 580);
+  assert.equal(byId(overlaid, "group:prod")?.height, 598);
 });
 
 test("overlaying nothing leaves the automatic layout as it was", async () => {

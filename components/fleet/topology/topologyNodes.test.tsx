@@ -15,11 +15,13 @@ import {
   setTopologyGroupCollapsed,
 } from '../../../application/state/fleetTopologyStore';
 import type { LaidOutTopologyNode } from '../../../domain/fleetTopologyLayout';
+import ClusterNode from './ClusterNode';
 import GroupNode from './GroupNode';
 import HostNode from './HostNode';
 import InfraNode from './InfraNode';
 import {
   toFlowGraph,
+  type ClusterFlowNode,
   type FlowGraphInput,
   type GroupFlowNode,
   type HostFlowNode,
@@ -51,6 +53,8 @@ const hostProps = (node: TopologyFlowNode): NodeProps<HostFlowNode> =>
   asRendered(node) as NodeProps<HostFlowNode>;
 const groupProps = (node: TopologyFlowNode): NodeProps<GroupFlowNode> =>
   asRendered(node) as NodeProps<GroupFlowNode>;
+const clusterProps = (node: TopologyFlowNode): NodeProps<ClusterFlowNode> =>
+  asRendered(node) as NodeProps<ClusterFlowNode>;
 const infraProps = (node: TopologyFlowNode): NodeProps<SubnetFlowNode | ProxyFlowNode> =>
   asRendered(node) as NodeProps<SubnetFlowNode | ProxyFlowNode>;
 
@@ -255,4 +259,94 @@ test('subnets and proxies render as their own kinds, not as React Flow defaults'
   assert.match(subnet, /10\.0\.0\.0\/24/);
   assert.match(proxy, /data-node-kind="proxy"/);
   assert.match(proxy, /socks5:\/\/1\.2\.3\.4:1080/);
+});
+
+test('a machine shows the cluster it is the copy of', () => {
+  const nodes = buildGraph({
+    nodes: [laid('host:a@c1', {
+      hostId: 'a',
+      label: 'web-1',
+      clusterId: 'c1',
+      clusterName: 'frontend',
+    })],
+    edges: [],
+  });
+
+  const html = render(<HostNode {...hostProps(pick(nodes, 'host:a@c1'))} />);
+
+  assert.match(html, /data-cluster-id="c1"/);
+  assert.match(html, /frontend/);
+});
+
+test('the labels on a machine are dots, and only four of them', () => {
+  // A machine can carry a dozen labels, and the picture is about the shape of
+  // the fleet, not about reading every label.
+  const nodes = buildGraph({
+    nodes: [laid('host:a', { hostId: 'a', label: 'web-1', tags: ['a', 'b', 'c', 'd', 'e', 'f'] })],
+    edges: [],
+  });
+
+  const html = render(<HostNode {...hostProps(pick(nodes, 'host:a'))} />);
+
+  assert.equal((html.match(/data-testid="fleet-topology-tag"/g) ?? []).length, 4);
+  assert.match(html, /\+2/);
+});
+
+test('a machine with no labels shows no dots', () => {
+  const nodes = buildGraph({
+    nodes: [laid('host:a', { hostId: 'a', label: 'web-1' })],
+    edges: [],
+  });
+
+  const html = render(<HostNode {...hostProps(pick(nodes, 'host:a'))} />);
+
+  assert.doesNotMatch(html, /fleet-topology-tag/);
+});
+
+test('a cluster node shows its name and how many machines sit in it', () => {
+  const nodes = buildGraph({
+    nodes: [
+      laid('cluster:c1', { kind: 'cluster', label: 'frontend', groupPath: 'prod', clusterId: 'c1' }),
+      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', parentId: 'cluster:c1' }),
+    ],
+    edges: [],
+  });
+
+  const html = render(<ClusterNode {...clusterProps(pick(nodes, 'cluster:c1'))} />);
+
+  assert.match(html, /data-node-kind="cluster"/);
+  assert.match(html, /data-cluster-id="c1"/);
+  assert.match(html, />frontend</);
+  assert.match(html, /1 machine\(s\)/);
+});
+
+test('collapsing a cluster writes to the topology store and nowhere else', async () => {
+  const nodes = buildGraph({
+    nodes: [laid('cluster:c1', { kind: 'cluster', label: 'frontend', groupPath: 'prod', clusterId: 'c1' })],
+    edges: [],
+  });
+
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(
+      <I18nProvider locale="en">
+        <ReactFlowProvider>
+          <ClusterNode {...clusterProps(pick(nodes, 'cluster:c1'))} />
+        </ReactFlowProvider>
+      </I18nProvider>,
+    );
+  });
+
+  assert.deepEqual(getFleetTopologySnapshot().collapsedClusters, []);
+
+  const toggle = renderer.root.findByProps({ 'data-testid': 'fleet-topology-collapse' });
+  await act(async () => {
+    toggle.props.onClick();
+  });
+
+  assert.deepEqual(getFleetTopologySnapshot().collapsedClusters, ['c1']);
+  // Folding a box is view state. It moves no coordinate and no machine.
+  assert.deepEqual(getFleetTopologySnapshot().positions, {});
+
+  renderer.unmount();
 });

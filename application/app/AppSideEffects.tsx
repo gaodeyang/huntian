@@ -41,6 +41,8 @@ import { isTerminalBootEpochCurrent } from '../../domain/terminalBootEpoch';
 import { initGlobalPlanReconcile } from '../../infrastructure/ai/harness/orchestration/planReconcile';
 import {
   buildFleetTargets,
+  buildFleetTargetsByIds,
+  setFleetTargetIdResolver,
   setFleetTargetResolver,
 } from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import {
@@ -1456,9 +1458,17 @@ export function AppSideEffects() {
   // agent needs is injected here instead of the harness reaching into the
   // vault state. The closure reads the ref, so the resolver always sees the
   // current hosts without being re-registered on every change.
+  //
+  // The by-id resolver answers the other question: a rollout composed in the
+  // panel already named its machines, and those names are looked up rather
+  // than re-decided from a rule.
   useEffect(() => {
     setFleetTargetResolver((group) => buildFleetTargets(hostsRef.current, group));
-    return () => setFleetTargetResolver(undefined);
+    setFleetTargetIdResolver((hostIds) => buildFleetTargetsByIds(hostsRef.current, hostIds));
+    return () => {
+      setFleetTargetResolver(undefined);
+      setFleetTargetIdResolver(undefined);
+    };
   }, []);
 
   // The fleet's view of a machine. The app owns the vault and the

@@ -15,7 +15,13 @@ import {
 
 const DRAFT: FleetComposerDraft = {
   goal: 'Upgrade nginx',
-  group: 'prod/web',
+  targetKind: 'group',
+  groupPath: 'prod/web',
+  clusterId: '',
+  tagAll: '',
+  tagAny: '',
+  pickedHostIds: [],
+  excludedHostIds: [],
   command: 'apt-get install -y nginx',
   strategy: 'batch',
   batchSize: 2,
@@ -40,7 +46,34 @@ interface Harness {
   submitted: Counter;
 }
 
+/**
+ * The drawer is controlled: it owns no draft state, the panel does. The
+ * harness therefore keeps the draft and applies the patches, so the drawer
+ * behaves the way it does in the panel rather than standing still.
+ */
+function ControlledDrawer({
+  initial,
+  onChange,
+  ...rest
+}: {
+  initial: FleetComposerDraft;
+  onChange: (patch: Partial<FleetComposerDraft>) => void;
+} & Omit<React.ComponentProps<typeof FleetComposerDrawer>, 'draft' | 'onChange'>) {
+  const [draft, setDraft] = React.useState(initial);
+  return (
+    <FleetComposerDrawer
+      draft={draft}
+      onChange={patch => {
+        onChange(patch);
+        setDraft(current => ({ ...current, ...patch }));
+      }}
+      {...rest}
+    />
+  );
+}
+
 async function mount(overrides: Partial<React.ComponentProps<typeof FleetComposerDrawer>> = {}): Promise<Harness> {
+  const { draft: initialDraft, ...rest } = overrides;
   const changes: Partial<FleetComposerDraft>[] = [];
   const closed: Counter = { count: 0 };
   const submitted: Counter = { count: 0 };
@@ -48,10 +81,14 @@ async function mount(overrides: Partial<React.ComponentProps<typeof FleetCompose
   await act(async () => {
     renderer = create(
       <I18nProvider locale="en">
-        <FleetComposerDrawer
-          draft={DRAFT}
+        <ControlledDrawer
+          initial={initialDraft ?? DRAFT}
           onChange={patch => changes.push(patch)}
           groups={['prod/web', 'prod/db']}
+          clusters={[
+            { clusterId: 'c1', name: 'web-core', groupPath: 'prod/web', memberCount: 2 },
+          ]}
+          tags={['edge', 'gpu']}
           members={MEMBERS}
           preview={{ ok: false, errors: ['A goal is required.'] }}
           submitting={false}
@@ -60,7 +97,7 @@ async function mount(overrides: Partial<React.ComponentProps<typeof FleetCompose
           onClose={() => { closed.count += 1; }}
           width={420}
           onWidthChange={() => {}}
-          {...overrides}
+          {...rest}
         />
       </I18nProvider>,
     );
@@ -108,8 +145,88 @@ test('the target tab lists the groups and clears the canaries when the target mo
   await act(async () => {
     byId(renderer, 'fleet-target-group').props.onChange({ target: { value: 'prod/db' } });
   });
-  // A canary from the old target would be a machine the new target does not hold.
-  assert.deepEqual(changes[0], { group: 'prod/db', canaryHostIds: [] });
+  // A canary from the old target would be a machine the new target does not hold,
+  // and an excluded machine may not be in the new target at all.
+  assert.deepEqual(changes[0], {
+    groupPath: 'prod/db',
+    excludedHostIds: [],
+    canaryHostIds: [],
+  });
+});
+
+test('the four kinds of target each bring their own field', async () => {
+  const { renderer } = await mount();
+
+  // A group is the default, so it starts on the group select.
+  assert.ok(byId(renderer, 'fleet-target-group'));
+  assert.equal(byId(renderer, 'fleet-target-cluster'), undefined);
+
+  await act(async () => { one(renderer, 'fleet-target-kind-cluster').props.onClick(); });
+  assert.ok(byId(renderer, 'fleet-target-cluster'));
+  assert.equal(byId(renderer, 'fleet-target-group'), undefined);
+
+  await act(async () => { one(renderer, 'fleet-target-kind-tags').props.onClick(); });
+  assert.ok(byId(renderer, 'fleet-target-tags-all'));
+  assert.ok(byId(renderer, 'fleet-target-tags-any'));
+  assert.equal(byId(renderer, 'fleet-target-cluster'), undefined);
+
+  await act(async () => { one(renderer, 'fleet-target-kind-hosts').props.onClick(); });
+  assert.equal(byId(renderer, 'fleet-target-tags-all'), undefined);
+  assert.ok(one(renderer, 'fleet-target-hosts-hint'));
+});
+
+test('switching the kind drops the fields that belonged to the old one', async () => {
+  const { renderer, changes } = await mount();
+
+  await act(async () => { one(renderer, 'fleet-target-kind-cluster').props.onClick(); });
+
+  // The cluster is a different rule from the group, so the group answer and
+  // everything derived from it is dropped rather than kept as a stale answer.
+  assert.deepEqual(changes[0], {
+    targetKind: 'cluster',
+    groupPath: '',
+    clusterId: '',
+    tagAll: '',
+    tagAny: '',
+    pickedHostIds: [],
+    excludedHostIds: [],
+    canaryHostIds: [],
+  });
+});
+
+test('the cluster target names the cluster and the group that owns it', async () => {
+  const { renderer } = await mount({ draft: { ...DRAFT, targetKind: 'cluster' } });
+
+  const options = byId(renderer, 'fleet-target-cluster')
+    .findAll(node => node.type === 'option', { deep: true })
+    .map(option => option.props.value);
+  assert.deepEqual(options, ['', 'c1']);
+  const label = byId(renderer, 'fleet-target-cluster')
+    .findAll(node => node.type === 'option', { deep: true })[1]
+    .children.join('');
+  assert.match(label, /web-core/);
+  assert.match(label, /prod\/web/);
+});
+
+test('a tag the fleet knows can be clicked instead of typed', async () => {
+  const { renderer, changes } = await mount({ draft: { ...DRAFT, targetKind: 'tags' } });
+
+  const suggestions = all(renderer, 'fleet-target-tag-suggestions')[0]
+    .findAll(node => node.type === 'button', { deep: true });
+  assert.equal(suggestions.length, 2);
+
+  await act(async () => { suggestions[0].props.onClick(); });
+  assert.deepEqual(changes[0], { tagAll: 'edge', excludedHostIds: [], canaryHostIds: [] });
+});
+
+test('a machine can be taken out of the rule without changing the rule', async () => {
+  const { renderer, changes } = await mount();
+
+  const boxes = all(renderer, 'fleet-target-exclude');
+  assert.equal(boxes.length, 3);
+
+  await act(async () => { boxes[0].props.onChange(); });
+  assert.deepEqual(changes[0], { excludedHostIds: ['h1'] });
 });
 
 test('the target tab shows the members of the chosen group', async () => {

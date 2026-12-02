@@ -59,7 +59,8 @@ const ORIGIN: TopologyPosition = { x: 0, y: 0 };
 
 const DEFAULT_SIZES: Record<TopologyNode['kind'], TopologyNodeSize> = {
   group: { width: 260, height: 180 },
-  host: { width: 200, height: 60 },
+  cluster: { width: 220, height: 140 },
+  host: { width: 200, height: 78 },
   subnet: { width: 150, height: 44 },
   proxy: { width: 190, height: 48 },
 };
@@ -96,7 +97,7 @@ function depthOf(nodeId: string, parentOf: Map<string, string | undefined>): num
 }
 
 /**
- * Grow group containers until they hold their children.
+ * Grow the containers until they hold their children.
  *
  * ELK already sizes a container around the children it placed, so this only
  * does work when a pinned child was dragged somewhere the container no longer
@@ -118,7 +119,7 @@ function growGroupsToContainChildren(nodes: LaidOutTopologyNode[]): void {
   }
 
   const groups = nodes
-    .filter((node) => node.kind === 'group' && childrenOf.has(node.id))
+    .filter((node) => (node.kind === 'group' || node.kind === 'cluster') && childrenOf.has(node.id))
     .map((node) => ({ node, depth: depthOf(node.id, parentOf) }))
     // Deepest first: a parent grows to fit children whose size was just grown.
     .sort((a, b) => b.depth - a.depth);

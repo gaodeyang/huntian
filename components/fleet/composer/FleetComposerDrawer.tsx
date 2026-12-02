@@ -17,12 +17,27 @@ import { useI18n } from '../../../application/i18n/I18nProvider';
 import type { RolloutFailurePolicy } from '../../../infrastructure/ai/harness/policy/planStore';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
+import FleetTargetBuilder, { type FleetTargetClusterOption } from './FleetTargetBuilder';
 
 export type FleetGateKind = 'none' | 'exit-code' | 'command' | 'ask';
 
+/** The kinds of thing a release can be aimed at. */
+export type FleetTargetKind = 'group' | 'cluster' | 'tags' | 'hosts';
+
 export interface FleetComposerDraft {
   goal: string;
-  group: string;
+  /** Which kind of target the operator picked. */
+  targetKind: FleetTargetKind;
+  groupPath: string;
+  clusterId: string;
+  /** Every one of these tags. */
+  tagAll: string;
+  /** At least one of these tags. */
+  tagAny: string;
+  /** The machines picked by hand. */
+  pickedHostIds: string[];
+  /** The machines taken back out of the rule. */
+  excludedHostIds: string[];
   command: string;
   strategy: 'all' | 'batch';
   batchSize: number;
@@ -48,6 +63,9 @@ export interface FleetComposerDrawerProps {
   draft: FleetComposerDraft;
   onChange: (patch: Partial<FleetComposerDraft>) => void;
   groups: readonly string[];
+  clusters: readonly FleetTargetClusterOption[];
+  /** The tags the fleet knows, for the operator to click rather than type. */
+  tags: readonly string[];
   members: readonly FleetComposerMember[];
   preview: FleetComposerPreview;
   submitting: boolean;
@@ -74,6 +92,8 @@ export function FleetComposerDrawer({
   draft,
   onChange,
   groups,
+  clusters,
+  tags,
   members,
   preview,
   submitting,
@@ -176,42 +196,14 @@ export function FleetComposerDrawer({
               />
             </div>
 
-            <div>
-              <label className={labelClass} htmlFor="fleet-target-group">{t('vault.fleet.targetGroupLabel')}</label>
-              <select
-                id="fleet-target-group"
-                className={`${inputClass} mt-1`}
-                value={draft.group}
-                onChange={event => onChange({ group: event.target.value, canaryHostIds: [] })}
-                data-testid="fleet-target-group"
-              >
-                <option value="">{t('vault.fleet.targetGroupNone')}</option>
-                {groups.map(path => (
-                  <option key={path} value={path}>{path}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1 rounded-md border border-border/60 p-2">
-              <div className="text-[11px] text-muted-foreground">
-                {t('vault.fleet.members', { count: String(members.length) })}
-              </div>
-              {members.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground">{t('vault.fleet.emptyGroup')}</p>
-              ) : null}
-              {members.map(member => (
-                <div
-                  key={member.hostId}
-                  data-testid="fleet-target-member"
-                  className="flex items-center gap-2 rounded px-1 py-0.5 text-[11px]"
-                >
-                  <span className="min-w-0 flex-1 truncate">{member.label}</span>
-                  <span className="shrink-0 truncate font-mono text-[10px] text-muted-foreground">
-                    {member.hostname}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <FleetTargetBuilder
+              draft={draft}
+              onChange={onChange}
+              groups={groups}
+              clusters={clusters}
+              tags={tags}
+              members={members}
+            />
           </>
         ) : null}
 

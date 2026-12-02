@@ -65,7 +65,8 @@ test('a confirmed move lets go of the hand placement it invalidates', () => {
   // A saved coordinate is relative to the container the node sat in, so keeping
   // it across a re-homing would seat the machine at a stale offset inside its
   // new group and stretch that container around it.
-  assert.match(panel, /releaseTopologyPositions\(move\.hostIds\.map\(topologyHostId\)\)/);
+  assert.match(panel, /const nodeIds = move\.hostIds\.map\(topologyHostId\);/);
+  assert.match(panel, /releaseTopologyPositions\(nodeIds\);/);
 });
 
 test('the selection is read from the canvas and never written back into it', () => {
@@ -89,26 +90,33 @@ test('the toolbar hands the selection up rather than aiming a rollout itself', (
   ]) {
     assert.doesNotMatch(canvas, forbidden);
   }
-  assert.match(canvas, /onUseSelectionAsTarget\(targetGroup\)/);
+  assert.match(canvas, /onUseSelectionAsTarget\(target\)/);
+  assert.match(canvas, /onUseSelectionAsTarget\(\{ kind: 'hosts', hostIds: selection\.hostIds \}\)/);
   assert.match(canvas, /onUseSelectionAsCanaries\(selection\.hostIds\)/);
   assert.match(panel, /onUseSelectionAsTarget=\{applySelectionAsTarget\}/);
   assert.match(panel, /onUseSelectionAsCanaries=\{applySelectionAsCanaries\}/);
 });
 
 test('the toolbar will not choose between two selected containers', () => {
-  // `topologySelectionOf` returns a null `groupPath` unless exactly one group is
+  // `topologyTargetOf` returns nothing unless exactly one container is
   // selected, and the button is keyed off that: guessing between `prod` and
-  // `prod/web` would aim a rollout at machines nobody picked.
-  assert.match(canvas, /const targetGroup = selection\.groupPath;/);
-  assert.match(canvas, /disabled=\{!targetGroup\}/);
+  // `prod/web`, or between a group and a cluster, would aim a rollout at
+  // machines nobody picked.
+  assert.match(canvas, /const target = topologyTargetOf\(selection\);/);
+  assert.match(canvas, /disabled=\{!target\}/);
 });
 
 test('what a selection means is decided by the panel, not the canvas', () => {
   // Retargeting clears the canaries picked for the old target, the same as the
   // group list does; and a canary only exists in the batched strategy, so
   // applying one switches to it instead of writing state nothing reads.
-  assert.match(panel, /setGroup\(groupPath\);/);
-  assert.match(panel, /setStrategy\('batch'\);/);
+  assert.match(panel, /const applySelectionAsTarget = useCallback\(\(target: TopologyTarget\) => \{/);
+  assert.match(
+    panel,
+    /targetKind: 'group',\s*groupPath: target\.groupPath,\s*excludedHostIds: \[\],\s*canaryHostIds: \[\],/,
+  );
+  assert.match(panel, /targetKind: 'cluster',\s*clusterId: target\.clusterId,/);
+  assert.match(panel, /updateDraft\(\{ strategy: 'batch', canaryHostIds: hostIds \}\)/);
 });
 
 test('the React Flow attribution stays on screen', () => {

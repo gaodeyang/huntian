@@ -191,7 +191,7 @@ test('an incomplete draft shows the harness verdict and cannot be sent', async (
 
   assert.equal(all(renderer, 'fleet-draft-errors').length, 1);
   assert.match(text(renderer.toJSON()), /A goal is required\./);
-  assert.match(text(renderer.toJSON()), /Pick a group\./);
+  assert.match(text(renderer.toJSON()), /Pick a target\./);
   assert.equal(one(renderer, 'fleet-submit').props.disabled, true);
 });
 
@@ -253,7 +253,7 @@ test('submitting hands the draft to the Huntian chat and reports what came back'
 
   assert.equal(seen.length, 1);
   assert.equal(seen[0].goal, 'Upgrade nginx to 1.25');
-  assert.equal(seen[0].group, 'prod/web');
+  assert.deepEqual(seen[0].selector, { kind: 'group', groupPath: 'prod/web' });
   assert.equal(seen[0].command, 'apt-get install -y nginx=1.25.*');
   assert.equal(seen[0].strategy, 'batch');
   assert.equal(seen[0].batchSize, 2);

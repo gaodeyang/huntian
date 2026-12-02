@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { GroupConfig, Host } from "./models.ts";
-import { pickSpread, resolveSelector, selectorSize } from "./fleetSelector.ts";
+import {
+  fleetSelectorOf,
+  matchesTags,
+  parseTagList,
+  pickSpread,
+  resolveSelector,
+  selectorSize,
+} from "./fleetSelector.ts";
 
 const host = (id: string, overrides: Partial<Host> = {}): Host => ({
   id,
@@ -140,4 +147,84 @@ test("a spread pick covers the whole list when it takes everything", () => {
   assert.deepEqual(pickSpread(["a", "b", "c"], 5), ["a", "b", "c"]);
   assert.deepEqual(pickSpread(["a", "b", "c"], 0), []);
   assert.deepEqual(pickSpread([], 2), []);
+});
+
+test("a typed tag list is trimmed, split and de-duplicated", () => {
+  // The operator types tags into one field, so the field is a list, not a
+  // single value: `edge, prod` is two tags and `edge, edge` is one.
+  assert.deepEqual(parseTagList("edge, prod"), ["edge", "prod"]);
+  assert.deepEqual(parseTagList("  edge ,  prod  "), ["edge", "prod"]);
+  assert.deepEqual(parseTagList("edge,edge"), ["edge"]);
+  assert.deepEqual(parseTagList(""), []);
+  assert.deepEqual(parseTagList("  ,  "), []);
+});
+
+test("a machine matches a tag rule on the tags it and its groups carry", () => {
+  // The group tags are inherited, so the picture, the filter chips and the
+  // composer all mean the same thing by "edge".
+  const tagged = HOSTS[0];
+  assert.equal(matchesTags(tagged, { all: ["role=web"] }), true);
+  assert.equal(matchesTags(tagged, { all: ["role=web", "env=prod"] }), true);
+  assert.equal(matchesTags(tagged, { all: ["role=web", "env=staging"] }), false);
+  assert.equal(matchesTags(tagged, { any: ["role=db", "env=prod"] }), true);
+  assert.equal(matchesTags(tagged, { any: ["role=db"] }), false);
+  // A rule with no tags at all matches everything: it asks for nothing.
+  assert.equal(matchesTags(tagged, {}), true);
+});
+
+test("a group rule with nothing in it names no target", () => {
+  assert.equal(fleetSelectorOf({ kind: "group", groupPath: "" }), null);
+  assert.equal(fleetSelectorOf({ kind: "group", groupPath: "   " }), null);
+  assert.equal(fleetSelectorOf({ kind: "group" }), null);
+  assert.equal(fleetSelectorOf({ kind: "cluster", clusterId: "" }), null);
+  assert.equal(fleetSelectorOf({ kind: "tags" }), null);
+  assert.equal(fleetSelectorOf({ kind: "tags", tagsAll: [], tagsAny: [] }), null);
+  assert.equal(fleetSelectorOf({ kind: "hosts", hostIds: [] }), null);
+});
+
+test("each kind of target becomes the rule it names", () => {
+  assert.deepEqual(
+    fleetSelectorOf({ kind: "group", groupPath: "prod/web" }),
+    { kind: "group", groupPath: "prod/web" },
+  );
+  assert.deepEqual(
+    fleetSelectorOf({ kind: "cluster", clusterId: "c1" }),
+    { kind: "cluster", clusterId: "c1" },
+  );
+  assert.deepEqual(
+    fleetSelectorOf({ kind: "tags", tagsAll: ["edge"], tagsAny: ["gpu"] }),
+    { kind: "tags", all: ["edge"], any: ["gpu"] },
+  );
+  assert.deepEqual(
+    fleetSelectorOf({ kind: "hosts", hostIds: ["h1", "h2"] }),
+    { kind: "hosts", hostIds: ["h1", "h2"] },
+  );
+});
+
+test("a tag rule with only one half still says which half it means", () => {
+  assert.deepEqual(fleetSelectorOf({ kind: "tags", tagsAll: ["edge"] }), {
+    kind: "tags",
+    all: ["edge"],
+  });
+  assert.deepEqual(fleetSelectorOf({ kind: "tags", tagsAny: ["gpu"] }), {
+    kind: "tags",
+    any: ["gpu"],
+  });
+});
+
+test("a machine taken out of a rule is a rule with a subtraction", () => {
+  assert.deepEqual(
+    fleetSelectorOf({
+      kind: "group",
+      groupPath: "prod/web",
+      exceptHostIds: ["h2"],
+    }),
+    { kind: "minus", base: { kind: "group", groupPath: "prod/web" }, exceptHostIds: ["h2"] },
+  );
+  // A rule with nothing taken out is the rule itself, not a subtraction of
+  // nothing: the plan names the group, and a group is what the picture shows.
+  assert.deepEqual(
+    fleetSelectorOf({ kind: "group", groupPath: "prod/web", exceptHostIds: [] }),
+    { kind: "group", groupPath: "prod/web" },
+  );
 });

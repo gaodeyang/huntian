@@ -136,7 +136,9 @@ function VaultConnectionLogsSection({
  *
  * It also hands the panel the same `moveHostToGroup` / `moveHostsToGroup` the
  * host tree drags into, so re-homing a machine from the topology writes through
- * one door and keeps the managed-source handling that lives behind it.
+ * one door and keeps the managed-source handling that lives behind it. Cluster
+ * membership lives on the group config, so the group-config door comes along
+ * for the same reason.
  */
 function FleetSection({
   FleetPanel,
@@ -146,6 +148,7 @@ function FleetSection({
   proxyProfiles,
   moveHostToGroup,
   moveHostsToGroup,
+  onUpdateGroupConfigs,
 }: {
   FleetPanel: React.ComponentType<any>;
   hosts: any[];
@@ -154,6 +157,7 @@ function FleetSection({
   proxyProfiles: any[];
   moveHostToGroup?: (hostId: string, groupPath: string | null) => void;
   moveHostsToGroup?: (hostIds: ReadonlySet<string>, groupPath: string | null) => void;
+  onUpdateGroupConfigs?: (configs: any[]) => void;
 }) {
   return (
     <FleetPanel
@@ -164,6 +168,7 @@ function FleetSection({
       isActive
       {...(moveHostToGroup ? { moveHostToGroup } : {})}
       {...(moveHostsToGroup ? { moveHostsToGroup } : {})}
+      {...(onUpdateGroupConfigs ? { onUpdateGroupConfigs } : {})}
       onNotify={(message: string, tone?: 'info' | 'error') => {
         if (tone === 'error') toast.error(message);
         else toast.success(message);
@@ -1553,6 +1558,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                     proxyProfiles={proxyProfiles}
                     moveHostToGroup={moveHostToGroup}
                     moveHostsToGroup={moveHostsToGroup}
+                    onUpdateGroupConfigs={onUpdateGroupConfigs}
                   />
                 </Suspense>
               </LazyLoadBoundary>

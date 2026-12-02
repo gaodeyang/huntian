@@ -92,7 +92,7 @@ import {
   selectRolloutForSession,
   useFleetRuns,
 } from '../application/state/fleetRunsStore';
-import { resolveFleetTargets } from '../infrastructure/ai/harness/fleet/targetRegistry';
+import { resolveFleetTargetsByIds } from '../infrastructure/ai/harness/fleet/targetRegistry';
 import { globalOpsPlanStore, type PlanStatus } from '../infrastructure/ai/harness/policy/planStore';
 import { useConversationExport } from './ai/hooks/useConversationExport';
 import { useAgentContextUsage } from '../application/state/useAgentCompactionUi';
@@ -2076,9 +2076,13 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   /**
    * The fleet panel's handoff. The panel composes a draft but owns no session,
    * so the plan is written here — into the same store `plan_propose` writes —
-   * and the model is then asked to raise it. The group is resolved through the
-   * app's own resolver, so the panel and `fleet.targets.resolve` cannot disagree
-   * about who is in the group.
+   * and the model is then asked to raise it.
+   *
+   * The draft's target is a frozen list of machines, not a rule: the panel
+   * resolved the rule when the release was composed, and re-resolving it here
+   * would let a group that gained a machine widen a release the operator had
+   * already seen. The list is resolved through the app's own by-id resolver, so
+   * the panel and the vault cannot disagree about who is in it.
    */
   const handleFleetRolloutDraft = useCallback(async (
     draft: FleetRolloutDraft,
@@ -2095,7 +2099,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
 
     const built = buildFleetRolloutPlan(draft, {
       chatSessionId: session.id,
-      targets: resolveFleetTargets(draft.group),
+      targets: resolveFleetTargetsByIds(draft.hostIds),
     });
     if ('errors' in built) return { ok: false, reason: 'invalid', errors: built.errors };
 

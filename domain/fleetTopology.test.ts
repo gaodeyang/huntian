@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { Host, ProxyProfile } from "./models.ts";
+import type { GroupConfig, Host, ProxyProfile } from "./models.ts";
 import {
   buildFleetTopology,
+  topologyClusterHostId,
+  topologyClusterId,
   topologyGroupId,
   topologyHostId,
 } from "./fleetTopology.ts";
@@ -262,4 +264,117 @@ test("a host with no label falls back to its hostname, then to its id", () => {
 
   assert.equal(nodeById(topology, "host:h1")?.label, "10.0.0.5");
   assert.equal(nodeById(topology, "host:h2")?.label, "h2");
+});
+
+const CONFIGS: GroupConfig[] = [
+  { path: "prod", clusters: [{ id: "c1", name: "frontend", hostIds: ["web-01", "web-02", "web-03"] }] },
+  { path: "prod/web", clusters: [{ id: "c2", name: "eu", hostIds: ["web-02"] }] },
+];
+
+/** web-01 and web-03 sit in `prod`; web-02 sits in the nested `prod/web`. */
+const CLUSTER_HOSTS = (): Host[] => [
+  host("web-01", { group: "prod" }),
+  host("web-02", { group: "prod/web" }),
+  host("web-03", { group: "prod" }),
+];
+
+test("a cluster is a box drawn inside the group that owns it", () => {
+  const topology = build(CLUSTER_HOSTS(), { groupConfigs: CONFIGS });
+
+  assert.deepEqual(nodeById(topology, topologyClusterId("c1")), {
+    id: "cluster:c1",
+    kind: "cluster",
+    label: "frontend",
+    groupPath: "prod",
+    clusterId: "c1",
+    parentId: "group:prod",
+  });
+  assert.equal(nodeById(topology, topologyClusterId("c2"))?.parentId, "group:prod/web");
+});
+
+test("a machine in a cluster is drawn inside it, not loose in its group", () => {
+  // A picture that shows a machine three times reads as three machines, so the
+  // copy inside the cluster is the only copy.
+  const topology = build(CLUSTER_HOSTS(), { groupConfigs: CONFIGS });
+
+  assert.equal(nodeById(topology, topologyHostId("web-01")), undefined);
+  assert.deepEqual(nodeById(topology, topologyClusterHostId("web-01", "c1")), {
+    id: "host:web-01@c1",
+    kind: "host",
+    label: "web-01",
+    hostId: "web-01",
+    clusterId: "c1",
+    clusterName: "frontend",
+    parentId: "cluster:c1",
+    groupPath: "prod",
+    address: "web-01.example.com",
+  });
+});
+
+test("a machine in two clusters is drawn once per cluster", () => {
+  // The two copies need two ids: a hand placement made for one copy says
+  // nothing about the other.
+  const topology = build(CLUSTER_HOSTS(), { groupConfigs: CONFIGS });
+
+  const copies = topology.nodes.filter((node) => node.hostId === "web-02");
+  assert.deepEqual(copies.map((node) => node.id), [
+    "host:web-02@c1",
+    "host:web-02@c2",
+  ]);
+  assert.deepEqual(copies.map((node) => node.clusterName), ["frontend", "eu"]);
+});
+
+test("the cluster edge says which box holds the machine", () => {
+  const topology = build(CLUSTER_HOSTS(), { groupConfigs: CONFIGS });
+
+  assert.deepEqual(
+    topology.edges.filter((edge) => edge.kind === "cluster-member").map((edge) => [edge.source, edge.target]),
+    [
+      ["cluster:c1", "host:web-01@c1"],
+      ["cluster:c1", "host:web-02@c1"],
+      ["cluster:c2", "host:web-02@c2"],
+      ["cluster:c1", "host:web-03@c1"],
+    ],
+  );
+});
+
+test("a cluster whose group is not on screen is not drawn", () => {
+  // A box with nowhere to sit would be a floating label.
+  const topology = build([host("web-01", { group: "prod" })], {
+    groupConfigs: [{ path: "staging", clusters: [{ id: "c9", name: "hidden", hostIds: ["web-01"] }] }],
+  });
+
+  assert.equal(nodeById(topology, topologyClusterId("c9")), undefined);
+});
+
+test("the network edges hang off the first copy of a machine", () => {
+  // The network picture must not be repeated once per cluster, so the jump
+  // chain and the proxy hang off one copy.
+  const topology = build(
+    [
+      host("web-01", { group: "prod", hostname: "10.0.0.5" }),
+      host("web-02", { group: "prod/web", hostname: "10.0.0.9" }),
+      host("web-03", { group: "prod", hostname: "10.0.1.20" }),
+    ],
+    { groupConfigs: CONFIGS },
+  );
+
+  assert.deepEqual(
+    topology.edges.filter((edge) => edge.kind === "same-subnet").map((edge) => edge.source),
+    ["host:web-01@c1", "host:web-02@c1"],
+  );
+});
+
+test("the tags a machine carries are on its node, sorted", () => {
+  const topology = build([host("web-01", { group: "prod", tags: ["role=web", "env=prod"] })], {
+    groupConfigs: [{ path: "prod", tags: ["env=prod", "tier=edge"] }],
+  });
+
+  assert.deepEqual(nodeById(topology, "host:web-01")?.tags, ["env=prod", "role=web", "tier=edge"]);
+});
+
+test("a machine with no tags has none on its node", () => {
+  const topology = build([host("web-01", { group: "prod" })]);
+
+  assert.equal(nodeById(topology, "host:web-01")?.tags, undefined);
 });

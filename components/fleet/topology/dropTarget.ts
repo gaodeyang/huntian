@@ -3,15 +3,20 @@
  *
  * One gesture has two possible outcomes and they are not interchangeable:
  * dropping a machine inside a group container is a real change to `host.group`,
- * while dropping it anywhere else only moves the drawing. That decision is the
- * whole safety story of the canvas, so it lives here as a pure function rather
- * than inside a pointer handler, where it could not be tested.
+ * dropping it inside a cluster container is a real change to that cluster's
+ * membership, and dropping it anywhere else only moves the drawing. That
+ * decision is the whole safety story of the canvas, so it lives here as a pure
+ * function rather than inside a pointer handler, where it could not be tested.
  */
 
-export type GroupDropRect = {
+export type ContainerDropRect = {
   /** Topology node id of the container. */
   id: string;
+  kind: 'group' | 'cluster';
+  /** The group's path; for a cluster, the group that owns it. */
   groupPath: string;
+  /** The cluster id, for a cluster container. */
+  clusterId?: string;
   x: number;
   y: number;
   width: number;
@@ -20,10 +25,12 @@ export type GroupDropRect = {
 
 export type DraggedTopologyNode = {
   id: string;
-  kind: 'group' | 'host' | 'subnet' | 'proxy';
+  kind: 'group' | 'cluster' | 'host' | 'subnet' | 'proxy';
   label: string;
   hostId?: string;
   groupPath?: string;
+  /** The clusters the machine belongs to, whichever copy was grabbed. */
+  clusterIds?: string[];
   /** Absolute centre, in canvas coordinates. */
   centerX: number;
   centerY: number;
@@ -35,9 +42,25 @@ export type PendingGroupMove = {
   groupPath: string;
 };
 
-const depthOf = (groupPath: string): number => groupPath.split('/').filter(Boolean).length;
+export type PendingClusterMove = {
+  hostIds: string[];
+  labels: string[];
+  clusterId: string;
+};
 
-const contains = (rect: GroupDropRect, x: number, y: number): boolean =>
+/**
+ * How deep a container sits.
+ *
+ * A cluster is drawn inside its group, so it is one level deeper than it --
+ * which is what makes it win the "innermost container" contest against the
+ * group it sits in.
+ */
+const depthOf = (container: ContainerDropRect): number => {
+  const depth = container.groupPath.split('/').filter(Boolean).length;
+  return container.kind === 'cluster' ? depth + 1 : depth;
+};
+
+const contains = (rect: ContainerDropRect, x: number, y: number): boolean =>
   x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
 
 /**
@@ -47,19 +70,19 @@ const contains = (rect: GroupDropRect, x: number, y: number): boolean =>
  * Ties (two containers of equal depth overlapping) go to the smaller box, since
  * that is the one the operator can see.
  */
-export function deepestGroupAt(
-  groups: readonly GroupDropRect[],
+export function deepestContainerAt(
+  containers: readonly ContainerDropRect[],
   point: { x: number; y: number },
-): GroupDropRect | null {
-  let best: GroupDropRect | null = null;
-  for (const rect of groups) {
+): ContainerDropRect | null {
+  let best: ContainerDropRect | null = null;
+  for (const rect of containers) {
     if (!contains(rect, point.x, point.y)) continue;
     if (!best) {
       best = rect;
       continue;
     }
-    const depth = depthOf(rect.groupPath);
-    const bestDepth = depthOf(best.groupPath);
+    const depth = depthOf(rect);
+    const bestDepth = depthOf(best);
     if (depth > bestDepth) {
       best = rect;
     } else if (depth === bestDepth && rect.width * rect.height < best.width * best.height) {
@@ -70,39 +93,70 @@ export function deepestGroupAt(
 }
 
 /**
- * Turn a finished node drag into either a membership change or nothing at all.
+ * What a finished drag would change.
+ *
+ * `group` re-homes the machines; `cluster` adds them to a cluster. Both are
+ * proposals -- nothing has been written when this is returned.
+ */
+export type ContainerMove =
+  | { kind: 'group'; move: PendingGroupMove }
+  | { kind: 'cluster'; move: PendingClusterMove };
+
+/**
+ * Turn a finished node drag into the membership change it means, if any.
  *
  * Returns null -- meaning "this was just tidying the picture" -- whenever the
- * drop cannot mean exactly one unambiguous move: a non-host was dragged, the
- * machines landed in different containers, or every machine is already where it
- * was dropped.
+ * drop cannot mean exactly one unambiguous change: a non-machine was dragged,
+ * the machines landed in different containers, or every machine is already
+ * where it was dropped.
  */
-export function planGroupMove(
+export function planContainerMove(
   dragged: readonly DraggedTopologyNode[],
-  groups: readonly GroupDropRect[],
-): PendingGroupMove | null {
+  containers: readonly ContainerDropRect[],
+): ContainerMove | null {
   const hosts = dragged.filter((node): node is DraggedTopologyNode & { hostId: string } => (
     node.kind === 'host' && Boolean(node.hostId)
   ));
   if (!hosts.length) return null;
 
-  let target: GroupDropRect | null = null;
-  const moving: { hostId: string; label: string }[] = [];
+  let target: ContainerDropRect | null = null;
+  const landing: { hostId: string; label: string; node: DraggedTopologyNode }[] = [];
 
   for (const host of hosts) {
-    const landing = deepestGroupAt(groups, { x: host.centerX, y: host.centerY });
-    if (!landing) return null;
-    if (!target) target = landing;
-    else if (target.id !== landing.id) return null;
-    if (host.groupPath === landing.groupPath) continue;
-    moving.push({ hostId: host.hostId, label: host.label });
+    const found = deepestContainerAt(containers, { x: host.centerX, y: host.centerY });
+    if (!found) return null;
+    if (!target) target = found;
+    else if (target.id !== found.id) return null;
+    landing.push({ hostId: host.hostId, label: host.label, node: host });
   }
 
-  if (!target || !moving.length) return null;
+  if (!target) return null;
+
+  if (target.kind === 'cluster') {
+    const clusterId = target.clusterId;
+    if (!clusterId) return null;
+    // A machine already in the cluster has nothing to be added to.
+    const moving = landing.filter(entry => !(entry.node.clusterIds ?? []).includes(clusterId));
+    if (!moving.length) return null;
+    return {
+      kind: 'cluster',
+      move: {
+        hostIds: moving.map(entry => entry.hostId),
+        labels: moving.map(entry => entry.label),
+        clusterId,
+      },
+    };
+  }
+
+  const moving = landing.filter(entry => entry.node.groupPath !== target.groupPath);
+  if (!moving.length) return null;
   return {
-    hostIds: moving.map((entry) => entry.hostId),
-    labels: moving.map((entry) => entry.label),
-    groupPath: target.groupPath,
+    kind: 'group',
+    move: {
+      hostIds: moving.map(entry => entry.hostId),
+      labels: moving.map(entry => entry.label),
+      groupPath: target.groupPath,
+    },
   };
 }
 
@@ -110,7 +164,9 @@ export type NodeDragOutcome =
   /** The gesture only moved the drawing. */
   | { kind: 'repositioned'; positions: Record<string, { x: number; y: number }> }
   /** The gesture asked for machines to be re-homed. Nothing has been moved. */
-  | { kind: 'group-move'; move: PendingGroupMove };
+  | { kind: 'group-move'; move: PendingGroupMove }
+  /** The gesture asked for machines to join a cluster. Nothing has been moved. */
+  | { kind: 'cluster-move'; move: PendingClusterMove };
 
 /**
  * The two-drag separation, stated as a type.
@@ -126,12 +182,13 @@ export type NodeDragOutcome =
  */
 export function resolveNodeDrag(input: {
   dragged: readonly DraggedTopologyNode[];
-  groups: readonly GroupDropRect[];
+  containers: readonly ContainerDropRect[];
   /** Where each dragged node came to rest, keyed by topology node id. */
   positions: Readonly<Record<string, { x: number; y: number }>>;
   canMoveHosts: boolean;
 }): NodeDragOutcome {
-  const move = input.canMoveHosts ? planGroupMove(input.dragged, input.groups) : null;
-  if (move) return { kind: 'group-move', move };
+  const move = input.canMoveHosts ? planContainerMove(input.dragged, input.containers) : null;
+  if (move?.kind === 'group') return { kind: 'group-move', move: move.move };
+  if (move?.kind === 'cluster') return { kind: 'cluster-move', move: move.move };
   return { kind: 'repositioned', positions: { ...input.positions } };
 }

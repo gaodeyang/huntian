@@ -25,6 +25,12 @@ export type HostNodeData = {
   pinned: boolean;
   /** Its jump chain has a problem the operator should look at. */
   broken: boolean;
+  /** The cluster this copy belongs to; absent for a machine in no cluster. */
+  clusterId?: string;
+  /** The cluster's name, so a copy says which copy it is. */
+  clusterName?: string;
+  /** The labels the machine carries, its own and its groups'. */
+  tags?: string[];
 };
 
 export type GroupNodeData = {
@@ -35,6 +41,16 @@ export type GroupNodeData = {
   collapsed: boolean;
 };
 
+export type ClusterNodeData = {
+  clusterId: string;
+  label: string;
+  /** The group that owns the cluster; the container it is drawn inside. */
+  groupPath: string;
+  /** The machines drawn inside this box. */
+  memberCount: number;
+  collapsed: boolean;
+};
+
 export type InfraNodeData = {
   kind: 'subnet' | 'proxy';
   label: string;
@@ -42,9 +58,15 @@ export type InfraNodeData = {
 
 export type HostFlowNode = Node<HostNodeData, 'host'>;
 export type GroupFlowNode = Node<GroupNodeData, 'group'>;
+export type ClusterFlowNode = Node<ClusterNodeData, 'cluster'>;
 export type SubnetFlowNode = Node<InfraNodeData, 'subnet'>;
 export type ProxyFlowNode = Node<InfraNodeData, 'proxy'>;
-export type TopologyFlowNode = HostFlowNode | GroupFlowNode | SubnetFlowNode | ProxyFlowNode;
+export type TopologyFlowNode =
+  | HostFlowNode
+  | GroupFlowNode
+  | ClusterFlowNode
+  | SubnetFlowNode
+  | ProxyFlowNode;
 
 /**
  * This project compiles without `strictNullChecks`, which makes `undefined
@@ -58,11 +80,15 @@ export const isHostFlowNode = (node: TopologyFlowNode): node is HostFlowNode =>
 export const isGroupFlowNode = (node: TopologyFlowNode): node is GroupFlowNode =>
   node.type === 'group';
 
+export const isClusterFlowNode = (node: TopologyFlowNode): node is ClusterFlowNode =>
+  node.type === 'cluster';
+
 export type FlowGraphInput = {
   nodes: readonly LaidOutTopologyNode[];
   edges: readonly TopologyEdge[];
   issues?: readonly TopologyIssue[];
   collapsedGroups?: readonly string[];
+  collapsedClusters?: readonly string[];
   statusFor?: (hostId: string) => FleetHostStatus | undefined;
 };
 
@@ -73,6 +99,7 @@ export type FlowGraph = {
 
 /** A collapsed container stops showing its members, so it stops needing room. */
 const COLLAPSED_GROUP_SIZE = { width: 220, height: 56 };
+const COLLAPSED_CLUSTER_SIZE = { width: 180, height: 44 };
 
 /**
  * React Flow measures a node from its rendered content, but a container has no
@@ -99,7 +126,10 @@ const EDGE_PRESENTATION = {
   'same-subnet': {
     style: { stroke: '#64748b', strokeWidth: 1, strokeDasharray: '2 3', opacity: 0.65 },
   },
-} as const satisfies Record<Exclude<TopologyEdge['kind'], 'contains'>, Partial<Edge>>;
+} as const satisfies Record<
+  Exclude<TopologyEdge['kind'], 'contains' | 'cluster-member'>,
+  Partial<Edge>
+>;
 
 /** Every ancestor of a slash path, deepest last: `a/b/c` -> a, a/b, a/b/c. */
 function ancestorPaths(groupPath: string): string[] {
@@ -116,9 +146,11 @@ export function toFlowGraph({
   edges,
   issues = [],
   collapsedGroups = [],
+  collapsedClusters = [],
   statusFor,
 }: FlowGraphInput): FlowGraph {
   const collapsed = new Set(collapsedGroups);
+  const collapsedClusterIds = new Set(collapsedClusters);
 
   const brokenHostIds = new Set<string>();
   for (const issue of issues) {
@@ -126,11 +158,26 @@ export function toFlowGraph({
     brokenHostIds.add(issue.relatedId);
   }
 
-  const hostCountByGroup = new Map<string, number>();
+  // The count is of machines, not of nodes: a machine in two clusters is drawn
+  // twice, and a container that said "12 hosts" while showing 13 boxes would
+  // be counting something the operator cannot see.
+  const hostsByGroup = new Map<string, Set<string>>();
+  const membersByCluster = new Map<string, number>();
   for (const node of nodes) {
-    if (node.kind !== 'host' || !node.groupPath) continue;
-    for (const path of ancestorPaths(node.groupPath)) {
-      hostCountByGroup.set(path, (hostCountByGroup.get(path) ?? 0) + 1);
+    if (node.kind === 'host') {
+      if (node.clusterId) {
+        membersByCluster.set(
+          node.clusterId,
+          (membersByCluster.get(node.clusterId) ?? 0) + 1,
+        );
+      }
+      if (!node.groupPath) continue;
+      for (const path of ancestorPaths(node.groupPath)) {
+        const machines = hostsByGroup.get(path);
+        if (machines) machines.add(node.hostId ?? node.id);
+        else hostsByGroup.set(path, new Set([node.hostId ?? node.id]));
+      }
+      continue;
     }
   }
 
@@ -138,6 +185,9 @@ export function toFlowGraph({
   // leaving a nested group floating outside its hidden parent would be a picture
   // of a cluster that does not exist.
   const hiddenByCollapse = (node: LaidOutTopologyNode): boolean => {
+    if (node.kind === 'host' && node.clusterId && collapsedClusterIds.has(node.clusterId)) {
+      return true;
+    }
     if (collapsed.size === 0) return false;
     if (node.kind === 'subnet' || node.kind === 'proxy') return false;
     const { groupPath } = node;
@@ -174,7 +224,31 @@ export function toFlowGraph({
         data: {
           groupPath,
           label: node.label,
-          hostCount: hostCountByGroup.get(groupPath) ?? 0,
+          hostCount: hostsByGroup.get(groupPath)?.size ?? 0,
+          collapsed: isCollapsed,
+        },
+      });
+      continue;
+    }
+
+    if (node.kind === 'cluster') {
+      const clusterId = node.clusterId ?? node.id;
+      const isCollapsed = collapsedClusterIds.has(clusterId);
+      flowNodes.push({
+        id: node.id,
+        type: 'cluster',
+        position: node.position,
+        ...(node.parentId ? { parentId: node.parentId } : {}),
+        ...sizeOf(
+          isCollapsed ? COLLAPSED_CLUSTER_SIZE.width : node.width,
+          isCollapsed ? COLLAPSED_CLUSTER_SIZE.height : node.height,
+        ),
+        selectable: true,
+        data: {
+          clusterId,
+          label: node.label,
+          groupPath: node.groupPath ?? '',
+          memberCount: membersByCluster.get(clusterId) ?? 0,
           collapsed: isCollapsed,
         },
       });
@@ -196,6 +270,9 @@ export function toFlowGraph({
           label: node.label,
           ...(node.address ? { address: node.address } : {}),
           ...(node.groupPath ? { groupPath: node.groupPath } : {}),
+          ...(node.clusterId ? { clusterId: node.clusterId } : {}),
+          ...(node.clusterName ? { clusterName: node.clusterName } : {}),
+          ...(node.tags?.length ? { tags: node.tags } : {}),
           ...(status ? { status } : {}),
           pinned: node.pinned,
           broken: brokenHostIds.has(hostId),
@@ -217,8 +294,9 @@ export function toFlowGraph({
   const flowEdges: Edge[] = [];
   for (const edge of edges) {
     // Containment is drawn as nesting: a host already sits inside its group's
-    // box, so an edge between them would only scribble inside the container.
-    if (edge.kind === 'contains') continue;
+    // box, and a cluster's member inside the cluster's box, so an edge between
+    // them would only scribble inside the container.
+    if (edge.kind === 'contains' || edge.kind === 'cluster-member') continue;
     if (!visible.has(edge.source) || !visible.has(edge.target)) continue;
     flowEdges.push({
       id: edge.id,

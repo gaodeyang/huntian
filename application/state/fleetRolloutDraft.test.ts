@@ -18,10 +18,15 @@ const TARGETS: FleetTarget[] = [
   { hostId: 'h3', hostname: '10.0.0.13', label: 'web-03', groupPath: 'prod/web/canary' },
 ];
 
+/**
+ * A draft as the panel composes it: a rule, and the machines that rule
+ * resolved to when the release was composed.
+ */
 function draft(overrides: Partial<FleetRolloutDraft> = {}): FleetRolloutDraft {
   return {
     goal: 'Upgrade nginx to 1.25',
-    group: 'prod/web',
+    selector: { kind: 'group', groupPath: 'prod/web' },
+    hostIds: ['h1', 'h2', 'h3'],
     command: 'apt-get install -y nginx=1.25.*',
     strategy: 'batch',
     batchSize: 2,
@@ -123,25 +128,25 @@ test('the batch layout the panel promises is the one the scheduler walks', () =>
   ]);
 });
 
-test('a draft missing its goal, group or command says which', () => {
-  const result = build({ goal: '  ', group: '', command: '' });
+test('a draft missing its goal, target or command says which', () => {
+  const result = build({ goal: '  ', hostIds: [], command: '' });
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.deepEqual(result.errors.map(error => error.code), [
     'goal-required',
-    'group-required',
+    'target-required',
     'command-required',
   ]);
 });
 
-test('a group that resolves to nothing is refused before a plan exists', () => {
+test('a target that resolves to nothing is refused before a plan exists', () => {
   const result = build({}, []);
   assert.equal(result.ok, false);
   if (result.ok) return;
-  assert.deepEqual(result.errors, [{ code: 'group-empty' }]);
+  assert.deepEqual(result.errors, [{ code: 'target-empty' }]);
 });
 
-test('a canary outside the group is refused — it would silently never run', () => {
+test('a canary outside the target is refused — it would silently never run', () => {
   const result = build({ canaryHostIds: ['h9'] });
   assert.equal(result.ok, false);
   if (result.ok) return;
@@ -195,4 +200,41 @@ test('the goal is trimmed into both the plan and its single step title', () => {
   if (!result.ok) return;
   assert.equal(result.plan.goal, 'Rotate the CA bundle');
   assert.equal(result.plan.steps[0].title, 'Rotate the CA bundle');
+});
+
+test('only a group target names a group on the step', () => {
+  // The step's group is a rule that can be expanded, so it is only set when
+  // the rule IS the group. A cluster, a tag set or a hand-picked list names its
+  // machines and nothing else.
+  const cluster = build({ selector: { kind: 'cluster', clusterId: 'c1' } });
+  assert.equal(cluster.ok, true);
+  if (cluster.ok) assert.equal(cluster.plan.steps[0].group, undefined);
+
+  const tags = build({ selector: { kind: 'tags', all: ['edge'] } });
+  assert.equal(tags.ok, true);
+  if (tags.ok) assert.equal(tags.plan.steps[0].group, undefined);
+
+  const picked = build({ selector: { kind: 'hosts', hostIds: ['h1', 'h2', 'h3'] } });
+  assert.equal(picked.ok, true);
+  if (picked.ok) assert.equal(picked.plan.steps[0].group, undefined);
+});
+
+test('a group with machines taken out of it does not name the group either', () => {
+  // The excluded machines are in the frozen list, not in the rule. Putting the
+  // group on the step would be a rule that adds them back.
+  const result = build({
+    selector: { kind: 'minus', base: { kind: 'group', groupPath: 'prod/web' }, exceptHostIds: ['h3'] },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.plan.steps[0].group, undefined);
+  assert.deepEqual(result.plan.steps[0].hosts, ['h1', 'h2', 'h3']);
+});
+
+test('a draft with no rule at all still names its machines', () => {
+  const result = build({ selector: undefined });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.plan.steps[0].hosts, ['h1', 'h2', 'h3']);
+  assert.equal(result.plan.steps[0].group, undefined);
 });

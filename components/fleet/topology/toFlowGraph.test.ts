@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import type { TopologyEdge, TopologyIssue } from '../../../domain/fleetTopology';
 import type { LaidOutTopologyNode } from '../../../domain/fleetTopologyLayout';
-import { toFlowGraph, type GroupFlowNode, type HostFlowNode } from './toFlowGraph';
+import { toFlowGraph, type ClusterFlowNode, type GroupFlowNode, type HostFlowNode } from './toFlowGraph';
 
 const laid = (
   id: string,
@@ -39,6 +39,9 @@ const host = (graph: ReturnType<typeof toFlowGraph>, id: string) =>
 
 const group = (graph: ReturnType<typeof toFlowGraph>, id: string) =>
   graph.nodes.find((node): node is GroupFlowNode => node.id === id);
+
+const cluster = (graph: ReturnType<typeof toFlowGraph>, id: string) =>
+  graph.nodes.find((node): node is ClusterFlowNode => node.id === id);
 
 test('a laid-out node keeps its type, parent and size', () => {
   const { nodes } = toFlowGraph({
@@ -200,4 +203,83 @@ test('infrastructure nodes are not selectable', () => {
 
 test('an empty layout maps to an empty graph rather than throwing', () => {
   assert.deepEqual(toFlowGraph({ nodes: [], edges: [] }), { nodes: [], edges: [] });
+});
+
+test('a cluster is a box inside its group, counting the machines it holds', () => {
+  const graph = toFlowGraph({
+    nodes: [
+      laid('group:prod', { kind: 'group', groupPath: 'prod', width: 260, height: 180 }),
+      laid('cluster:c1', { kind: 'cluster', groupPath: 'prod', clusterId: 'c1', label: 'frontend', parentId: 'group:prod' }),
+      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', clusterName: 'frontend', groupPath: 'prod', parentId: 'cluster:c1' }),
+      laid('host:b@c1', { hostId: 'b', clusterId: 'c1', clusterName: 'frontend', groupPath: 'prod', parentId: 'cluster:c1' }),
+    ],
+    edges: [],
+  });
+
+  const box = cluster(graph, 'cluster:c1');
+  assert.equal(box?.type, 'cluster');
+  assert.equal(box?.parentId, 'group:prod');
+  assert.equal(box?.data.clusterId, 'c1');
+  assert.equal(box?.data.label, 'frontend');
+  assert.equal(box?.data.groupPath, 'prod');
+  assert.equal(box?.data.memberCount, 2);
+  assert.equal(box?.data.collapsed, false);
+});
+
+test('a copy of a machine says which cluster it is the copy of', () => {
+  const graph = toFlowGraph({
+    nodes: [
+      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', clusterName: 'frontend' }),
+      laid('host:a@c2', { hostId: 'a', clusterId: 'c2', clusterName: 'eu' }),
+    ],
+    edges: [],
+  });
+
+  assert.equal(host(graph, 'host:a@c1')?.data.clusterName, 'frontend');
+  assert.equal(host(graph, 'host:a@c2')?.data.clusterName, 'eu');
+  // Both copies are the same machine, so the status is looked up by host id.
+  assert.equal(host(graph, 'host:a@c2')?.data.hostId, 'a');
+});
+
+test('collapsing a cluster hides its members but keeps the box', () => {
+  const graph = toFlowGraph({
+    nodes: [
+      laid('cluster:c1', { kind: 'cluster', clusterId: 'c1', label: 'frontend', width: 200, height: 140 }),
+      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', parentId: 'cluster:c1' }),
+      laid('host:b', { hostId: 'b' }),
+    ],
+    edges: [],
+    collapsedClusters: ['c1'],
+  });
+
+  assert.deepEqual(graph.nodes.map((node) => node.id).sort(), ['cluster:c1', 'host:b']);
+  const box = cluster(graph, 'cluster:c1');
+  assert.equal(box?.data.collapsed, true);
+  assert.equal(box?.width, 180);
+  assert.equal(box?.height, 44);
+});
+
+test('cluster membership is drawn as nesting, never as an edge', () => {
+  const graph = toFlowGraph({
+    nodes: [
+      laid('cluster:c1', { kind: 'cluster', clusterId: 'c1' }),
+      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', parentId: 'cluster:c1' }),
+      laid('host:b', { hostId: 'b' }),
+    ],
+    edges: [
+      edge('m', 'cluster-member', 'cluster:c1', 'host:a@c1'),
+      edge('j', 'jumps-through', 'host:b', 'host:a@c1'),
+    ],
+  });
+
+  assert.deepEqual(graph.edges.map((entry) => entry.id), ['j']);
+});
+
+test('the labels on a machine reach the node', () => {
+  const graph = toFlowGraph({
+    nodes: [laid('host:a', { hostId: 'a', tags: ['edge', 'prod'] })],
+    edges: [],
+  });
+
+  assert.deepEqual(host(graph, 'host:a')?.data.tags, ['edge', 'prod']);
 });
