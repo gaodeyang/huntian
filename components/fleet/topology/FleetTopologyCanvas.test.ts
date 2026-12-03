@@ -111,12 +111,15 @@ test('what a selection means is decided by the panel, not the canvas', () => {
   // group list does; and a canary only exists in the batched strategy, so
   // applying one switches to it instead of writing state nothing reads.
   assert.match(panel, /const applySelectionAsTarget = useCallback\(\(target: TopologyTarget\) => \{/);
+  // The canary lives on the step, not on the draft, so retargeting clears the
+  // canary of every step along with the machines taken back out.
   assert.match(
     panel,
-    /targetKind: 'group',\s*groupPath: target\.groupPath,\s*excludedHostIds: \[\],\s*canaryHostIds: \[\],/,
+    /const cleared = \{ excludedHostIds: \[\], steps: \(current: FleetStepDraft\[\]\) => withoutFleetCanaries\(current\) \};/,
   );
-  assert.match(panel, /targetKind: 'cluster',\s*clusterId: target\.clusterId,/);
-  assert.match(panel, /updateDraft\(\{ strategy: 'batch', canaryHostIds: hostIds \}\)/);
+  assert.match(panel, /targetKind: 'group',\s*groupPath: target\.groupPath,\s*\.\.\.cleared/);
+  assert.match(panel, /targetKind: 'cluster',\s*clusterId: target\.clusterId,\s*\.\.\.cleared/);
+  assert.match(panel, /strategy: 'batch' as const, canaryHostIds: hostIds/);
 });
 
 test('the React Flow attribution stays on screen', () => {
