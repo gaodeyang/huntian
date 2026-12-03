@@ -48,6 +48,6 @@ test('external-sdk descriptor keeps delegation traits', () => {
 
 test('huntian descriptor carries the product identity', () => {
   const descriptor = getDescriptorForAgentId('huntian');
-  assert.equal(descriptor?.displayName, '混天 huntian-AI');
+  assert.equal(descriptor?.displayName, '浑天 huntian-AI');
   assert.equal(descriptor?.label, 'policy-ops');
 });

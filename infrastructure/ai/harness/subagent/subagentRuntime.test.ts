@@ -145,7 +145,7 @@ test("a child's context does not leak into the parent", async () => {
     model: model as never,
     modelId: 'test-model',
     parentBundle: parent,
-    parentSystemInstructions: 'You are 混天 huntian-AI.',
+    parentSystemInstructions: 'You are 浑天 huntian-AI.',
     task: 'Check the error log on host-1.',
     signal: new AbortController().signal,
     chatSessionId: 'chat-1',

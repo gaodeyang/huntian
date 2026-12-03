@@ -31,7 +31,7 @@ const DESCRIPTORS: Record<AgentBackend, BackendDescriptor> = {
   'policy-ops': {
     backend: 'policy-ops',
     agentId: 'huntian',
-    displayName: '混天 huntian-AI',
+    displayName: '浑天 huntian-AI',
     description: 'Policy-executing operations agent',
     label: 'policy-ops',
     ownsModelCall: true,

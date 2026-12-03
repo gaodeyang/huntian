@@ -1104,4 +1104,4 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
 }
 
 export const policyOpsTurnDriver = new PolicyOpsTurnDriver();
-export const POLICY_OPS_DISPLAY_NAME = descriptor.displayName ?? '混天 huntian-AI';
+export const POLICY_OPS_DISPLAY_NAME = descriptor.displayName ?? '浑天 huntian-AI';

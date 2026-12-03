@@ -69,13 +69,13 @@ const hosts: TerminalSessionInfo[] = [{
   connected: true,
 }];
 
-test('system prompt identifies the agent as 混天 huntian-AI and never as Catty', () => {
+test('system prompt identifies the agent as 浑天 huntian-AI and never as Catty', () => {
   const prompt = buildHuntianSystemPrompt({
     scopeType: 'global',
     hosts,
     permissionMode: 'confirm',
   });
-  assert.ok(prompt.includes('混天 huntian-AI'));
+  assert.ok(prompt.includes('浑天 huntian-AI'));
   assert.ok(prompt.includes('never introduce yourself as any other assistant'));
   assert.ok(!prompt.includes('Catty'));
   assert.ok(!prompt.includes('catty'));

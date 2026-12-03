@@ -182,7 +182,7 @@ async function runLoop(
   const { model, calls, stepCount } = makeModel(stepChunks);
   const result = await runPolicyOpsLoop({
     model: model as never,
-    systemInstructions: 'You are 混天 huntian-AI.',
+    systemInstructions: 'You are 浑天 huntian-AI.',
     toolsBundle: overrides.bundle ?? makeBundle([], {}),
     messages: overrides.messages ?? [{ role: 'user', content: 'hello' }],
     signal: overrides.signal ?? new AbortController().signal,
@@ -209,16 +209,16 @@ async function runLoop(
 // --- spec §11 required cases ----------------------------------------------
 
 test('text-only turn streams deltas and completes', async () => {
-  const { result, events, ui } = await runLoop([textTurn('Hello from 混天')]);
+  const { result, events, ui } = await runLoop([textTurn('Hello from 浑天')]);
 
   assert.equal(result.reason, 'completed');
   const deltas = events.filter(e => e.type === 'model_delta');
   assert.equal(deltas.length, 1);
-  assert.equal((deltas[0] as { text: string }).text, 'Hello from 混天');
+  assert.equal((deltas[0] as { text: string }).text, 'Hello from 浑天');
   assert.ok(events.some(e => e.type === 'model_call_start'));
   assert.ok(events.some(e => e.type === 'step_end'));
   assert.ok(!events.some(e => e.type === 'turn_end'));
-  assert.equal(ui.messages.get('assistant-1')?.content, 'Hello from 混天');
+  assert.equal(ui.messages.get('assistant-1')?.content, 'Hello from 浑天');
 });
 
 test('tool turn executes the tool, appends the result, and calls the model again', async () => {
