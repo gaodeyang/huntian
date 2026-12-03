@@ -113,7 +113,8 @@ async function mount(overrides: Partial<React.ComponentProps<typeof FleetCompose
           members={MEMBERS}
           preview={{ ok: false, errors: ['A goal is required.'] }}
           submitting={false}
-          handoffError={null}
+          submitLabel="Send the draft"
+          error={null}
           onSubmit={() => { submitted.count += 1; }}
           onClose={() => { closed.count += 1; }}
           width={420}
@@ -294,14 +295,14 @@ test('a sound preview shows the summary and sends the draft', async () => {
   assert.equal(submitted.count, 1);
 });
 
-test('a handoff failure is shown next to the preview', async () => {
+test('a release that refused to start is shown next to the preview', async () => {
   const { renderer } = await mount({
     preview: { ok: true, lines: ['1. Upgrade nginx — 3 host(s)'], errors: [] },
-    handoffError: 'a chat holds one plan at a time',
+    error: 'The panel already holds a release.',
   });
   await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
 
-  assert.equal(all(renderer, 'fleet-handoff-error').length, 1);
+  assert.equal(all(renderer, 'fleet-rollout-error').length, 1);
 });
 
 test('a send in flight cannot be sent again', async () => {
