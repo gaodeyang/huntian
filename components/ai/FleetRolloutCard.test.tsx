@@ -180,3 +180,49 @@ test('a control in flight dims every button so a second click cannot double up',
   const renderer = await mount(<FleetRolloutCard rollout={snapshot()} onPause={() => {}} busy />);
   assert.equal(findByTestId(renderer, 'fleet-rollout-pause')[0].props.disabled, true);
 });
+
+test('a machine that was put back says so, and counts as finished', async () => {
+  const renderer = await mount(
+    <FleetRolloutCard
+      rollout={snapshot({
+        phase: 'rolled_back',
+        live: false,
+        hosts: [
+          host('h1', 'web-01', 'restored', { reason: 'Command exited with code 1. The machine was put back.' }),
+          host('h2', 'web-02', 'succeeded'),
+        ],
+      })}
+    />,
+  );
+  await act(async () => {
+    findByTestId(renderer, 'fleet-rollout-toggle')[0].props.onClick();
+  });
+  const markup = JSON.stringify(renderer.toJSON());
+
+  assert.match(markup, /Rolled back/);
+  assert.match(markup, /Restored/);
+  assert.match(markup, /2 of 2 host\(s\) finished · 1 succeeded/);
+  assert.match(markup, /1 restored/);
+});
+
+test('a machine the restore could not put back says a human is needed', async () => {
+  const renderer = await mount(
+    <FleetRolloutCard
+      rollout={snapshot({
+        phase: 'rolled_back',
+        live: false,
+        hosts: [host('h1', 'web-01', 'restore-failed', { reason: 'The restore failed: exit code 2' })],
+      })}
+      onRollback={() => {}}
+    />,
+  );
+  await act(async () => {
+    findByTestId(renderer, 'fleet-rollout-toggle')[0].props.onClick();
+  });
+  const markup = JSON.stringify(renderer.toJSON());
+
+  assert.match(markup, /Restore failed/);
+  assert.match(markup, /1 need a human/);
+  // A machine that may be half changed still needs an inverse plan.
+  assert.match(markup, /fleet-rollout-rollback/);
+});

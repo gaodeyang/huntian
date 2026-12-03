@@ -339,6 +339,24 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
                   {t('ai.plan.rolloutLabel')}: {step.rollout.summary}
                 </div>
               ) : null}
+              {/* The restore pair is a promise about what runs on its own when
+                  the change fails, so it is shown before the approval, not
+                  only in the transcript after the fact. */}
+              {step.restore ? (
+                <div className="space-y-0.5 text-[11px] text-muted-foreground leading-4">
+                  <div>{t('ai.plan.restoreLabel')}</div>
+                  <div className="pl-2">
+                    {t('ai.plan.restoreBackupLabel')}:{' '}
+                    <span className="font-mono text-[10px]">{step.restore.backupCommand}</span>
+                  </div>
+                  {step.restore.restoreCommand ? (
+                    <div className="pl-2">
+                      {t('ai.plan.restoreCommandLabel')}:{' '}
+                      <span className="font-mono text-[10px]">{step.restore.restoreCommand}</span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               {invocation ? (
                 <div className="space-y-1">
                   <button

@@ -11,6 +11,11 @@
  * This module is pure. It says what a step is and refuses the shapes that
  * cannot be executed; turning a pipeline into a plan happens one layer up,
  * where the plan's own types live.
+ *
+ * A step may also carry a RESTORE PAIR — the backup command and the restore
+ * command the operator writes. The pair belongs to the step rather than to
+ * the release, because the pair says how to undo *that* step: the backup runs
+ * before the change, the restore runs when the change failed on a machine.
  */
 
 import type { RolloutFailurePolicy } from '../infrastructure/ai/harness/policy/planStore';
@@ -35,6 +40,26 @@ export interface FleetStepUpload {
   remotePath: string;
   /** Octal mode, e.g. '644'. Empty means "leave it as it is". */
   mode: string;
+}
+
+/**
+ * The pair of commands that make a step reversible.
+ *
+ * The backup runs on the machine before the change, and the restore runs on it
+ * when the change failed. Neither is guessed: the operator writes both, so a
+ * rollback needs no model and no second approval.
+ *
+ * Turning the automatic restore off leaves the backup running — a backup
+ * nobody reads is still a record of what the machine looked like — and the
+ * failure policy then falls back to pausing.
+ */
+export interface FleetStepRestoreDraft {
+  /** Runs before the change on every machine of the step. */
+  backupCommand: string;
+  /** Runs on a machine whose change failed. */
+  restoreCommand: string;
+  /** False keeps the backup running but disables the automatic restore. */
+  autoRestore: boolean;
 }
 
 /**
@@ -63,6 +88,8 @@ export interface FleetStepDraft {
   onFailure: RolloutFailurePolicy;
   /** The ids of the steps that must finish before this one starts. */
   dependsOn: string[];
+  /** The backup/restore pair; absent when the step has no restore. */
+  restore?: FleetStepRestoreDraft;
 }
 
 /**
@@ -78,6 +105,8 @@ export type FleetPipelineError =
   | { code: 'title-required'; stepId: string }
   | { code: 'command-required'; stepId: string }
   | { code: 'upload-required'; stepId: string }
+  | { code: 'restore-incomplete'; stepId: string }
+  | { code: 'restore-required'; stepId: string }
   | { code: 'dependency-self'; stepId: string }
   | { code: 'dependency-unknown'; stepId: string; dependencyId: string }
   | { code: 'dependency-cycle'; stepIds: string[] };
@@ -102,7 +131,29 @@ export function newFleetStepDraft(overrides: Partial<FleetStepDraft> = {}): Flee
     gateCommand: '',
     onFailure: 'pause',
     dependsOn: [],
+    restore: { backupCommand: '', restoreCommand: '', autoRestore: true },
     ...overrides,
+  };
+}
+
+/**
+ * The restore pair a step freezes, if it has one.
+ *
+ * A step with no backup command has no restore: there would be nothing to put
+ * back. A step whose automatic restore is switched off still keeps the
+ * backup — the backup is a record of what the machine looked like — but
+ * freezes an empty restore command, which says "nothing is undone
+ * automatically".
+ */
+export function fleetStepRestore(step: FleetStepDraft): FleetStepRestoreDraft | undefined {
+  const restore = step.restore;
+  if (!restore) return undefined;
+  const backupCommand = restore.backupCommand.trim();
+  if (!backupCommand) return undefined;
+  return {
+    backupCommand,
+    restoreCommand: restore.autoRestore ? restore.restoreCommand.trim() : '',
+    autoRestore: restore.autoRestore,
   };
 }
 
@@ -247,6 +298,16 @@ export function validateFleetPipeline(steps: readonly FleetStepDraft[]): FleetPi
       }
     } else if (!step.command.trim()) {
       errors.push({ code: 'command-required', stepId: step.id });
+    }
+
+    // A restore without a backup has nothing to put back, and a rollback
+    // without a restore command is a promise the plan cannot keep: a step
+    // that says "roll back" has to say HOW.
+    if (step.restore?.restoreCommand.trim() && !step.restore.backupCommand.trim()) {
+      errors.push({ code: 'restore-incomplete', stepId: step.id });
+    }
+    if (step.onFailure === 'rollback' && !fleetStepRestore(step)?.restoreCommand) {
+      errors.push({ code: 'restore-required', stepId: step.id });
     }
 
     for (const dependencyId of step.dependsOn) {

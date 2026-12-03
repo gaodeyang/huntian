@@ -104,6 +104,7 @@ export function toPlanStepViews(plan: OpsPlan): PlanStepView[] {
       ? { invocation: { capabilityId: step.invocation.capabilityId, args: step.invocation.args } }
       : {}),
     ...(step.rollout ? { rollout: toRolloutView(step)! } : {}),
+    ...(step.restore ? { restore: { ...step.restore } } : {}),
   }));
 }
 
@@ -160,13 +161,14 @@ function toRolloutPolicy(view: PlanStepRolloutView): RolloutPolicy {
 }
 
 function toStepPatch(patch: Partial<PlanStepView>): Partial<Omit<PlanStep, 'id' | 'status'>> {
-  const { invocation, rollout, ...rest } = patch;
+  const { invocation, rollout, restore, ...rest } = patch;
   return {
     ...rest,
     ...(invocation
       ? { invocation: { capabilityId: invocation.capabilityId, args: invocation.args ?? {} } }
       : {}),
     ...(rollout ? { rollout: toRolloutPolicy(rollout) } : {}),
+    ...(restore ? { restore: { ...restore } } : {}),
   };
 }
 

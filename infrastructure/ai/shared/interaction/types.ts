@@ -80,6 +80,19 @@ export interface PlanStepRolloutView {
   summary?: string;
 }
 
+/**
+ * The restore pair rendered by the plan-approval card.
+ *
+ * The card shows it because the card is where the user approves what will be
+ * written to the machines: the backup runs before the change, the restore
+ * runs when the change failed.
+ */
+export interface PlanStepRestoreView {
+  backupCommand: string;
+  /** Empty means "the backup runs, but nothing is undone automatically". */
+  restoreCommand: string;
+}
+
 export interface PlanStepView {
   id: string;
   title: string;
@@ -93,6 +106,7 @@ export interface PlanStepView {
   dependsOn?: string[];
   invocation?: PlanStepInvocationView;
   rollout?: PlanStepRolloutView;
+  restore?: PlanStepRestoreView;
 }
 
 /** The machine the question is about — same scope key the memory store uses. */

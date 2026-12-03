@@ -6,6 +6,7 @@ import {
   FLEET_UPLOAD_CAPABILITY_ID,
   fleetStepArgs,
   fleetStepCapabilityId,
+  fleetStepRestore,
   moveFleetStep,
   newFleetStepDraft,
   newFleetStepId,
@@ -18,6 +19,9 @@ import {
 
 const step = (overrides: Partial<FleetStepDraft> = {}): FleetStepDraft =>
   newFleetStepDraft({ id: "s1", title: "Stop nginx", command: "systemctl stop nginx", ...overrides });
+
+const BACKUP = "cp nginx.conf nginx.conf.bak";
+const RESTORE = "cp nginx.conf.bak nginx.conf";
 
 test("two steps never share an id", () => {
   assert.notEqual(newFleetStepId(), newFleetStepId());
@@ -238,4 +242,63 @@ test("a machine taken out of the release leaves every canary it was in", () => {
 
   assert.deepEqual(cleared[0].canaryHostIds, ["h1"]);
   assert.deepEqual(cleared[1].canaryHostIds, []);
+});
+
+test("a step with no backup has no restore pair", () => {
+  assert.equal(fleetStepRestore(step()), undefined);
+  assert.equal(
+    fleetStepRestore(step({ restore: { backupCommand: "  ", restoreCommand: RESTORE, autoRestore: true } })),
+    undefined,
+  );
+});
+
+test("the restore pair is the backup and the undo, trimmed", () => {
+  const pair = fleetStepRestore(step({
+    restore: { backupCommand: `  ${BACKUP}  `, restoreCommand: `  ${RESTORE}  `, autoRestore: true },
+  }));
+
+  assert.deepEqual(pair, {
+    backupCommand: BACKUP,
+    restoreCommand: RESTORE,
+    autoRestore: true,
+  });
+});
+
+test("switching the automatic restore off keeps the backup but undoes nothing", () => {
+  const pair = fleetStepRestore(step({
+    restore: { backupCommand: BACKUP, restoreCommand: RESTORE, autoRestore: false },
+  }));
+
+  assert.deepEqual(pair, {
+    backupCommand: BACKUP,
+    restoreCommand: "",
+    autoRestore: false,
+  });
+});
+
+test("a restore command without a backup is refused", () => {
+  const errors = validateFleetPipeline([step({
+    restore: { backupCommand: "", restoreCommand: RESTORE, autoRestore: true },
+  })]);
+
+  assert.deepEqual(errors, [{ code: "restore-incomplete", stepId: "s1" }]);
+});
+
+test("a step that rolls back needs a restore command to roll back with", () => {
+  const errors = validateFleetPipeline([step({ onFailure: "rollback" })]);
+
+  assert.deepEqual(errors, [{ code: "restore-required", stepId: "s1" }]);
+});
+
+test("a step that rolls back with a restore pair is sound", () => {
+  const errors = validateFleetPipeline([step({
+    onFailure: "rollback",
+    restore: { backupCommand: BACKUP, restoreCommand: RESTORE, autoRestore: true },
+  })]);
+
+  assert.deepEqual(errors, []);
+});
+
+test("a step that pauses needs no restore pair", () => {
+  assert.deepEqual(validateFleetPipeline([step({ onFailure: "pause" })]), []);
 });

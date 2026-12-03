@@ -37,6 +37,7 @@ const PHASE_TONE: Record<RolloutPhase, Tone> = {
   completed: 'good',
   failed: 'bad',
   aborted: 'neutral',
+  rolled_back: 'good',
 };
 
 const HOST_TONE: Record<FleetHostStatus, Tone> = {
@@ -49,10 +50,18 @@ const HOST_TONE: Record<FleetHostStatus, Tone> = {
   unreachable: 'warn',
   'auth-required': 'warn',
   error: 'bad',
+  // The machine was put back: whole again, so it reads green — the badge
+  // still says "restored", so the failure it came from is not hidden.
+  restored: 'good',
+  // The restore failed too: the machine may be half changed, so it reads red
+  // and a human has to look at it.
+  'restore-failed': 'bad',
 };
 
 /** A host that ran may have changed the machine even when it did not succeed. */
-const ROLLBACKABLE: readonly FleetHostStatus[] = ['succeeded', 'failed', 'running', 'error'];
+const ROLLBACKABLE: readonly FleetHostStatus[] = [
+  'succeeded', 'failed', 'running', 'error', 'restore-failed',
+];
 
 function Badge({ tone, children }: { tone: Tone; children: React.ReactNode }) {
   return (
@@ -117,9 +126,12 @@ export function FleetRolloutCard({
     host.status === 'succeeded' || host.status === 'failed'
     || host.status === 'denied' || host.status === 'skipped'
     || host.status === 'unreachable' || host.status === 'auth-required'
-    || host.status === 'error'
+    || host.status === 'error' || host.status === 'restored'
+    || host.status === 'restore-failed'
   )).length;
   const succeeded = rollout.hosts.filter(host => host.status === 'succeeded').length;
+  const restored = rollout.hosts.filter(host => host.status === 'restored').length;
+  const needsHuman = rollout.hosts.filter(host => host.status === 'restore-failed').length;
   const canRollBack = rollout.hosts.some(host => ROLLBACKABLE.includes(host.status));
 
   return (
@@ -151,6 +163,12 @@ export function FleetRolloutCard({
               ok: String(succeeded),
               total: String(rollout.hosts.length),
             })}
+            {restored > 0
+              ? ` · ${t('ai.fleet.restoredSummary', { count: String(restored) })}`
+              : ''}
+            {needsHuman > 0
+              ? ` · ${t('ai.fleet.needsHumanSummary', { count: String(needsHuman) })}`
+              : ''}
             {rollout.groupPath ? ` · ${rollout.groupPath}` : ''}
           </div>
         </div>

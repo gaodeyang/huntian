@@ -512,6 +512,7 @@ export function FleetPanel({
         step.hosts,
         step.rollout,
         hostId => targets.find(target => target.hostId === hostId)?.label ?? hostId,
+        step.restore,
       );
       const parts = [
         t('vault.fleet.preview.hosts', { count: String(shape.hostCount) }),
@@ -534,6 +535,12 @@ export function FleetPanel({
       parts.push(t('vault.fleet.preview.onFailure', {
         policy: t(`vault.fleet.onFailure.${shape.onFailure}`),
       }));
+      if (shape.backupCommand) {
+        parts.push(t('vault.fleet.preview.backup', { command: shape.backupCommand }));
+      }
+      if (shape.restoreCommand) {
+        parts.push(t('vault.fleet.preview.restore', { command: shape.restoreCommand }));
+      }
       return `${index + 1}. ${step.title} — ${parts.join(' · ')}`;
     });
     return { ok: true, errors: [], lines };

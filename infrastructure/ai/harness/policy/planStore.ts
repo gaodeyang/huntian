@@ -51,6 +51,24 @@ export interface HealthCheck {
   timeoutMs?: number;
 }
 
+/**
+ * The automatic restore pair of a step (spec.md §3.3).
+ *
+ * The backup runs on the machine before the change; the restore runs on it
+ * when the change failed. The pair is bound to its step, not to the release:
+ * a step that fails restores itself, and a halted release restores what that
+ * step had changed.
+ *
+ * An empty restore command means "backup only" — the backup still runs, but
+ * nothing is undone automatically.
+ */
+export interface PlanStepRestore {
+  /** Runs before the change on every machine of the step. */
+  backupCommand: string;
+  /** Runs on a machine whose change failed. */
+  restoreCommand: string;
+}
+
 /** What the rollout does when a host or a gate fails. */
 export type RolloutFailurePolicy = 'pause' | 'rollback' | 'continue';
 
@@ -89,6 +107,8 @@ export interface PlanStep {
   invocation?: PlanStepInvocation;
   /** Fleet rollout semantics; absent means "run once, as before". */
   rollout?: RolloutPolicy;
+  /** The automatic restore pair; absent means "nothing is undone automatically". */
+  restore?: PlanStepRestore;
 }
 
 export interface OpsPlan {
@@ -132,11 +152,12 @@ export async function invocationHash(invocation: PlanStepInvocation): Promise<st
 
 /**
  * True when an edit changes something the approval froze: the call, the target
- * machines, or the rollout shape. All three are what the user read on the
- * card, so all three void the step's grants and send it back through approval.
+ * machines, the rollout shape, or the restore pair. All four are what the user
+ * read on the card, so all four void the step's grants and send it back
+ * through approval.
  */
 export function changesFrozenExecution(
-  step: Pick<PlanStep, 'invocation' | 'hosts' | 'rollout'>,
+  step: Pick<PlanStep, 'invocation' | 'hosts' | 'rollout' | 'restore'>,
   patch: Partial<Omit<PlanStep, 'id' | 'status'>>,
 ): boolean {
   return (patch.invocation !== undefined
@@ -144,7 +165,9 @@ export function changesFrozenExecution(
     || (patch.hosts !== undefined
       && canonicalJson(patch.hosts) !== canonicalJson(step.hosts))
     || (patch.rollout !== undefined
-      && canonicalJson(patch.rollout) !== canonicalJson(step.rollout ?? null));
+      && canonicalJson(patch.rollout) !== canonicalJson(step.rollout ?? null))
+    || (patch.restore !== undefined
+      && canonicalJson(patch.restore) !== canonicalJson(step.restore ?? null));
 }
 
 /** The probe a `command` health gate freezes alongside the step's own call. */
@@ -157,20 +180,45 @@ export function healthCheckInvocation(
 }
 
 /**
+ * The restore pair as frozen invocations.
+ *
+ * The backup and the restore are two separate calls, and each carries its own
+ * one-shot grant: a grant for the change never carries the authority to undo
+ * it, on this machine or on another.
+ */
+export function restoreInvocations(
+  step: Pick<PlanStep, 'restore'>,
+): PlanStepInvocation[] {
+  const restore = step.restore;
+  if (!restore) return [];
+  const invocations: PlanStepInvocation[] = [];
+  const backup = restore.backupCommand.trim();
+  const undo = restore.restoreCommand.trim();
+  if (backup) invocations.push({ capabilityId: 'terminal.execute', args: { command: backup } });
+  if (undo) invocations.push({ capabilityId: 'terminal.execute', args: { command: undo } });
+  return invocations;
+}
+
+/**
  * Every frozen invocation a step's approval covers — the set of one-shot plan
  * grants approval issues and the scheduler spends.
  *
  * A step with no hosts runs once, unbound. A step with hosts fans out to one
  * invocation per host, each carrying `host`, so a grant is bound to a single
  * machine. A `command` health gate is on the approval card too, so it is
- * approved (and granted) together with the step's own call.
+ * approved (and granted) together with the step's own call — and so is the
+ * restore pair, which is a pair of commands the user is approving as well.
  */
 export function stepInvocations(
-  step: Pick<PlanStep, 'hosts' | 'invocation' | 'rollout'>,
+  step: Pick<PlanStep, 'hosts' | 'invocation' | 'rollout' | 'restore'>,
 ): PlanStepInvocation[] {
   if (!step.invocation) return [];
   const gate = healthCheckInvocation(step);
-  const bases = gate ? [step.invocation, gate] : [step.invocation];
+  const bases = [
+    step.invocation,
+    ...restoreInvocations(step),
+    ...(gate ? [gate] : []),
+  ];
   if (step.hosts.length === 0) return bases;
   return bases.flatMap(base => step.hosts.map(host => ({ ...base, host })));
 }

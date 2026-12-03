@@ -23,10 +23,18 @@
  * Failure semantics follow `rollout.onFailure`: `pause` halts the step,
  * cascades `skipped` to its dependents and leaves the plan `executing` for the
  * repair cycle; `rollback` halts the same way but moves the plan to
- * `rolling_back` and asks the model to PROPOSE the inverse operations (nothing
- * is ever undone automatically); `continue` records the failed hosts and keeps
- * rolling out. No automatic retry. Session acquisition failure is a host
- * failure, never a plan abort.
+ * `rolling_back` and asks the model to PROPOSE the inverse operations;
+ * `continue` records the failed hosts and keeps rolling out. No automatic
+ * retry. Session acquisition failure is a host failure, never a plan abort.
+ *
+ * A step may carry a RESTORE PAIR — a backup command and a restore command
+ * (spec.md §3.3). The backup runs on the machine before the change, and its
+ * failure aborts that machine alone. When the change fails, the restore runs
+ * on that machine and the machine is recorded `restored` — or `restore-failed`
+ * when the restore itself failed, never a plain `failed`. A `rollback` policy
+ * on a step with a restore pair puts the machines the step had changed back as
+ * well, and the release ends `rolled_back`; without a restore pair the
+ * rollback is still a proposal the model has to make.
  */
 
 import type { ModelMessage } from 'ai';
@@ -80,6 +88,17 @@ export interface WaveHostStartEvent {
   canary: boolean;
 }
 
+/**
+ * What one machine ended on.
+ *
+ * 'restored' and 'restore-failed' are the restore pair's own outcomes: the
+ * change failed on that machine, and the operator's restore command either put
+ * it back or could not. A machine that was put back is never recorded as a
+ * plain 'failed' — 'failed' says the machine may be half-changed, and this one
+ * is not.
+ */
+export type WaveHostOutcome = 'done' | 'failed' | 'restored' | 'restore-failed';
+
 /** One machine's outcome inside a batch. */
 export interface WaveHostEvent {
   type: 'host-end';
@@ -89,7 +108,7 @@ export interface WaveHostEvent {
   host?: string;
   batch: number;
   canary: boolean;
-  status: 'done' | 'failed';
+  status: WaveHostOutcome;
   reason?: string;
   durationMs?: number;
 }
@@ -171,9 +190,10 @@ export interface WaveSchedulerResult {
   /**
    * `paused` = a step failed and the plan stays `executing` for the repair
    * cycle. `rollback-required` = the plan is `rolling_back` and the model must
-   * propose the inverse operations.
+   * propose the inverse operations. `rolled-back` = the step's own restore
+   * command put the machines back, and the plan is `rolled_back`.
    */
-  status: 'completed' | 'paused' | 'aborted' | 'rollback-required' | 'not-executable';
+  status: 'completed' | 'paused' | 'aborted' | 'rollback-required' | 'rolled-back' | 'not-executable';
   /** Model-facing tool-result text. */
   summary: string;
   done: string[];
@@ -183,6 +203,10 @@ export interface WaveSchedulerResult {
   degraded: WaveHostFailure[];
   /** Present on `rollback-required`: what the rollout already changed. */
   rollback?: { stepId: string; hosts: string[]; reason: string };
+  /** Machines the restore pair put back after their change failed. */
+  restored: WaveHostFailure[];
+  /** Machines the restore pair could not put back — they need a human. */
+  needsHuman: WaveHostFailure[];
 }
 
 /** The plan_update checklist view, enriched with step identity (spec.md §1.3). */
@@ -246,7 +270,10 @@ function describeFailure(failure: WaveHostFailure): string {
 
 interface HostTaskResult {
   host?: string;
+  /** Did the step's change take effect on this machine? */
   status: 'done' | 'failed';
+  /** What the machine is recorded as. */
+  outcome: WaveHostOutcome;
   reason?: string;
 }
 
@@ -261,6 +288,7 @@ type StepRunOutcome =
   | { status: 'degraded'; failures: WaveHostFailure[] }
   | { status: 'failed'; reason: string; host?: string }
   | { status: 'rollback'; reason: string; hosts: string[] }
+  | { status: 'rolled-back'; reason: string; hosts: string[] }
   | { status: 'aborted' };
 
 /**
@@ -304,6 +332,8 @@ async function runPlan(
       failed: [],
       skipped: [],
       degraded: [],
+      restored: [],
+      needsHuman: [],
     };
   }
 
@@ -313,8 +343,13 @@ async function runPlan(
   const failed: WaveHostFailure[] = [];
   const degraded: WaveHostFailure[] = [];
   const skipped: string[] = [];
+  /** Machines the restore pair put back after their change failed. */
+  const restored: WaveHostFailure[] = [];
+  /** Machines the restore pair could not put back — they need a human. */
+  const needsHuman: WaveHostFailure[] = [];
   let rollback: WaveSchedulerResult['rollback'];
   let rollbackRequested = false;
+  let rolledBack = false;
   let paused = false;
   let aborted = false;
   let updateSeq = 0;
@@ -371,7 +406,7 @@ async function runPlan(
     stepId: string,
     reason: string,
     host?: string,
-    halt: 'pause' | 'rollback' = 'pause',
+    halt: 'pause' | 'rollback' | 'rolled-back' = 'pause',
   ) => {
     failed.push(host === undefined ? { stepId, reason } : { stepId, host, reason });
     store.setStepStatus(planId, stepId, 'failed', reason);
@@ -379,6 +414,7 @@ async function runPlan(
     cascadeSkips(stepId);
     emitUpdate(stepId, 'completed');
     if (halt === 'rollback') rollbackRequested = true;
+    else if (halt === 'rolled-back') rolledBack = true;
     else paused = true;
   };
 
@@ -421,6 +457,46 @@ async function runPlan(
       : truncate(outcome.preview)
   );
 
+  /** True when the call was refused before it ran — the machine is as it was. */
+  const wasDenied = (outcome: ActingOutcome): boolean =>
+    outcome.output.type === 'execution-denied';
+
+  /**
+   * Runs a shell command on one machine, through the same frozen-call path as
+   * the step's own change.
+   *
+   * The backup and the restore are the operator's own commands, and they run
+   * like any other frozen call: one grant per machine, spent at the moment the
+   * command runs.
+   */
+  const runShellOn = async (
+    live: PlanStep,
+    command: string,
+    host: string | undefined,
+    toolCallId: string,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    const shell = deps.runner.toolNameForCapability('terminal.execute');
+    if (!shell) {
+      return { ok: false, reason: 'No equipped tool provides capability terminal.execute.' };
+    }
+    const invocation: PlanStepInvocation = host === undefined
+      ? { capabilityId: 'terminal.execute', args: { command } }
+      : { capabilityId: 'terminal.execute', args: { command }, host };
+    try {
+      const ran = await runInvocation(live, shell, invocation, toolCallId);
+      if ('error' in ran) return { ok: false, reason: ran.error };
+      const { outcome } = ran;
+      if (outcome.isError) return { ok: false, reason: denialReason(outcome) };
+      const code = toolResultExitCode(outcome);
+      if (typeof code === 'number' && code !== 0) {
+        return { ok: false, reason: `Command exited with code ${code}.` };
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
   const runHostTask = async (
     live: PlanStep,
     toolName: string,
@@ -441,7 +517,7 @@ async function runPlan(
         canary: batch.canary,
       });
     }
-    const report = (status: 'done' | 'failed', reason?: string): HostTaskResult => {
+    const report = (outcome: WaveHostOutcome, reason?: string): HostTaskResult => {
       if (batch.hosts.length > 0) {
         deps.onStepEvent?.({
           type: 'host-end',
@@ -450,13 +526,14 @@ async function runPlan(
           ...(host !== undefined ? { host } : {}),
           batch: batch.index,
           canary: batch.canary,
-          status,
+          status: outcome,
           ...(reason ? { reason } : {}),
           durationMs: Date.now() - startedAt,
         });
       }
       return {
-        status,
+        status: outcome === 'done' ? 'done' : 'failed',
+        outcome,
         ...(host !== undefined ? { host } : {}),
         ...(reason ? { reason } : {}),
       };
@@ -469,22 +546,103 @@ async function runPlan(
       ? `planstep-${planId}-${live.id}-b${batch.index}h${slot}`
       : `planstep-${planId}-${live.id}`;
 
+    /**
+     * The change failed on this machine.
+     *
+     * A paired restore undoes the change right here: the machine goes back to
+     * what it was, and it says so. It is never recorded as a plain 'failed',
+     * because 'failed' says the machine may be half-changed and this one is
+     * not.
+     */
+    const putBack = async (reason: string): Promise<HostTaskResult> => {
+      const undo = live.restore?.restoreCommand.trim();
+      if (!undo) return report('failed', reason);
+      const restoreId = fanOut
+        ? `planstep-${planId}-${live.id}-b${batch.index}h${slot}-restore`
+        : `planstep-${planId}-${live.id}-restore`;
+      const result = await runShellOn(live, undo, host, restoreId);
+      return result.ok
+        ? report('restored', `${reason} The machine was put back.`)
+        : report('restore-failed', `${reason} The restore failed: ${result.reason}`);
+    };
+
+    // The backup runs first: a machine that cannot be backed up must not be
+    // changed at all, so a failed backup aborts this machine and no other.
+    const backup = live.restore?.backupCommand.trim();
+    if (backup) {
+      const backupId = fanOut
+        ? `planstep-${planId}-${live.id}-b${batch.index}h${slot}-backup`
+        : `planstep-${planId}-${live.id}-backup`;
+      const result = await runShellOn(live, backup, host, backupId);
+      if (!result.ok) return report('failed', `The backup failed: ${result.reason}`);
+    }
+
     try {
       const ran = await runInvocation(live, toolName, invocation, toolCallId);
+      // A machine that could not be reached never ran anything, so there is
+      // nothing to put back.
       if ('error' in ran) return report('failed', ran.error);
       const { outcome } = ran;
-      if (outcome.isError) return report('failed', denialReason(outcome));
+      // A refused call never ran either. Any other error might have run half
+      // of the command, so it is put back.
+      if (outcome.isError) {
+        return wasDenied(outcome)
+          ? report('failed', denialReason(outcome))
+          : putBack(denialReason(outcome));
+      }
       if (live.rollout) {
         const code = toolResultExitCode(outcome);
         if (typeof code === 'number' && code !== 0) {
-          return report('failed', `Command exited with code ${code}.`);
+          return putBack(`Command exited with code ${code}.`);
         }
       }
       return report('done');
     } catch (error) {
       // One machine throwing must not take the batch down with it.
-      return report('failed', error instanceof Error ? error.message : String(error));
+      return putBack(error instanceof Error ? error.message : String(error));
     }
+  };
+
+  /**
+   * Puts back the machines a halted step had changed.
+   *
+   * The restore command is the operator's own, so a rollback needs no model
+   * and no new plan: the same frozen call, on the same machines, one grant
+   * each. A restore that fails on one machine does not undo the others — those
+   * machines are reported as needing a human.
+   */
+  const putBackChanged = async (
+    live: PlanStep,
+    hosts: ReadonlyArray<{ host: string; batch: number; canary: boolean }>,
+    command: string,
+  ): Promise<void> => {
+    if (hosts.length === 0) return;
+    await mapWithConcurrency([...hosts], concurrency, async (entry, slot) => {
+      const startedAt = Date.now();
+      const result = await runShellOn(
+        live,
+        command,
+        entry.host,
+        `planstep-${planId}-${live.id}-rollback-h${slot}`,
+      );
+      const reason = result.ok
+        ? 'The machine was put back.'
+        : `The restore failed: ${result.reason}`;
+      deps.onStepEvent?.({
+        type: 'host-end',
+        planId,
+        stepId: live.id,
+        host: entry.host,
+        batch: entry.batch,
+        canary: entry.canary,
+        status: result.ok ? 'restored' : 'restore-failed',
+        reason,
+        durationMs: Date.now() - startedAt,
+      });
+      const failure: WaveHostFailure = { stepId: live.id, host: entry.host, reason };
+      if (result.ok) restored.push(failure);
+      else needsHuman.push(failure);
+    });
   };
 
   const runHealthGate = async (
@@ -581,6 +739,8 @@ async function runPlan(
     const hostResults: HostTaskResult[] = [];
     /** Hosts a command actually ran on — the rollback plan's target list. */
     const touched: string[] = [];
+    /** Hosts whose change succeeded — the machines a rollback has to put back. */
+    const changed: Array<{ host: string; batch: number; canary: boolean }> = [];
 
     for (const batch of batches) {
       if (deps.signal.aborted) return { status: 'aborted' };
@@ -591,14 +751,42 @@ async function runPlan(
         runHostTask(live, toolName, batch, host, slot, fanOut));
       hostResults.push(...results);
       for (const result of results) {
-        if (result.host !== undefined) touched.push(result.host);
+        if (result.host === undefined) continue;
+        touched.push(result.host);
+        if (result.status === 'done') {
+          changed.push({ host: result.host, batch: batch.index, canary: batch.canary });
+        }
+        if (result.outcome === 'restored') {
+          restored.push({
+            stepId: live.id,
+            host: result.host,
+            reason: result.reason ?? 'The machine was put back.',
+          });
+        }
+        if (result.outcome === 'restore-failed') {
+          needsHuman.push({
+            stepId: live.id,
+            host: result.host,
+            reason: result.reason ?? 'The restore failed.',
+          });
+        }
       }
       if (deps.signal.aborted) return { status: 'aborted' };
 
       const failures = results.filter(result => result.status === 'failed');
       if (failures.length > 0 && onFailure !== 'continue') {
         const reason = failures[0].reason ?? 'A host task failed.';
-        if (onFailure === 'rollback') return { status: 'rollback', reason, hosts: touched };
+        if (onFailure === 'rollback') {
+          // The step's own restore command puts the machines back: the same
+          // frozen call, on the same machines, one grant each. A step without
+          // a restore pair leaves the inverse to the model, as before.
+          const undo = live.restore?.restoreCommand.trim();
+          if (undo) {
+            await putBackChanged(live, changed, undo);
+            return { status: 'rolled-back', reason, hosts: touched };
+          }
+          return { status: 'rollback', reason, hosts: touched };
+        }
         return {
           status: 'failed',
           reason,
@@ -625,7 +813,16 @@ async function runPlan(
       });
       if (gate.passed || onFailure === 'continue') continue;
       const reason = gate.reason ?? 'The health gate did not pass.';
-      if (onFailure === 'rollback') return { status: 'rollback', reason, hosts: touched };
+      if (onFailure === 'rollback') {
+        // The gate is the verdict on the batch that just ran, so the machines
+        // that batch changed are put back too.
+        const undo = live.restore?.restoreCommand.trim();
+        if (undo) {
+          await putBackChanged(live, changed, undo);
+          return { status: 'rolled-back', reason, hosts: touched };
+        }
+        return { status: 'rollback', reason, hosts: touched };
+      }
       return { status: 'failed', reason };
     }
 
@@ -696,6 +893,11 @@ async function runPlan(
       markFailed(live.id, outcome.reason, undefined, 'rollback');
       break;
     }
+    if (outcome.status === 'rolled-back') {
+      rollback = { stepId: live.id, hosts: outcome.hosts, reason: outcome.reason };
+      markFailed(live.id, outcome.reason, undefined, 'rolled-back');
+      break;
+    }
     if (outcome.status === 'failed') {
       markFailed(live.id, outcome.reason, outcome.host);
       break;
@@ -719,6 +921,10 @@ async function runPlan(
   if (aborted) {
     store.setPlanStatus(planId, 'aborted');
     status = 'aborted';
+  } else if (rolledBack) {
+    // The machines the step had changed were put back by the restore command.
+    store.setPlanStatus(planId, 'rolled_back');
+    status = 'rolled-back';
   } else if (rollbackRequested && rollback) {
     // The plan waits for the model to propose the inverse operations, which
     // the user approves like any other plan.
@@ -738,6 +944,12 @@ async function runPlan(
     lines.push(`Plan ${planId} completed: ${done.length} step(s) executed successfully.`);
   } else if (status === 'aborted') {
     lines.push(`Plan ${planId} was aborted after ${done.length} step(s).`);
+  } else if (status === 'rolled-back') {
+    lines.push(`Plan ${planId} was rolled back at step ${rollback!.stepId}: ${rollback!.reason}`);
+    lines.push(
+      `The restore command put ${restored.length} machine(s) back`
+      + `${needsHuman.length ? `; ${needsHuman.length} machine(s) could not be put back and need a human.` : '.'}`,
+    );
   } else if (status === 'rollback-required') {
     lines.push(`Plan ${planId} halted for rollback at step ${rollback!.stepId}: ${rollback!.reason}`);
   } else {
@@ -748,6 +960,10 @@ async function runPlan(
   for (const entry of degraded) {
     lines.push(`- DEGRADED ${describeFailure(entry)}: ${entry.reason} (the rollout continued per policy)`);
   }
+  for (const entry of restored) lines.push(`- RESTORED ${describeFailure(entry)}: ${entry.reason}`);
+  for (const entry of needsHuman) {
+    lines.push(`- NEEDS A HUMAN ${describeFailure(entry)}: ${entry.reason}`);
+  }
   for (const entry of skipped) lines.push(`- skipped: ${entry} (depends on a failed step)`);
 
   if (status === 'rollback-required' && rollback) {
@@ -755,6 +971,11 @@ async function runPlan(
     lines.push(
       'Rollback is a plan YOU propose: call plan_propose with the inverse operations for exactly those hosts.'
       + ' The user approves it like any other plan — nothing is undone automatically.',
+    );
+  } else if (status === 'rolled-back') {
+    lines.push(
+      'The restore command is the operator\'s own: it ran on the machines the step had changed.'
+      + ' Nothing is left to propose.',
     );
   } else if (status === 'paused') {
     lines.push('To recover, propose a repair: an edited step re-enters approval before it runs.');
@@ -766,6 +987,8 @@ async function runPlan(
     failed,
     skipped,
     degraded,
+    restored,
+    needsHuman,
     ...(rollback ? { rollback } : {}),
   };
 }

@@ -15,6 +15,7 @@ export type FleetRunStatus =
   | 'running'
   | 'paused'
   | 'rolling_back'
+  | 'rolled_back'
   | 'completed'
   | 'failed'
   | 'aborted';

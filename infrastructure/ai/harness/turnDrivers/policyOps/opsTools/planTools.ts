@@ -40,6 +40,7 @@ import { requestPlanApproval, type PlanApprovalEvent } from '../../../policy/pla
 import type { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
 import type { AuditInput, AuditSink } from '../../../policy/auditLog';
 import { resolveFleetTargets } from '../../../fleet/targetRegistry';
+import type { FleetHostStatus } from '../../../fleet/types';
 import {
   getFleetRolloutRegistry,
   type FleetRolloutRegistry,
@@ -57,6 +58,7 @@ import {
   planItems,
   type RolloutGateRequest,
   type StepSessionResolution,
+  type WaveHostOutcome,
   type WaveSchedulerResult,
   type WaveStepEvent,
 } from '../../../orchestration/waveScheduler';
@@ -341,6 +343,21 @@ function beginRollout(
 }
 
 /**
+ * How a machine's outcome lands in the run record.
+ *
+ * A machine that was put back is recorded as such: 'failed' would say it may
+ * be half-changed, and it is not.
+ */
+function hostStatusOf(outcome: WaveHostOutcome): FleetHostStatus {
+  switch (outcome) {
+    case 'done': return 'succeeded';
+    case 'failed': return 'failed';
+    case 'restored': return 'restored';
+    case 'restore-failed': return 'restore-failed';
+  }
+}
+
+/**
  * Mirrors the scheduler's per-host and gate events into the run record, which
  * is also where they reach the audit trail — the registry writes those records,
  * so a transition looks the same however it was caused.
@@ -359,7 +376,7 @@ function feedRollout(registry: FleetRolloutRegistry, runId: string, event: WaveS
     case 'host-end':
       if (event.host) {
         registry.recordHostEnd(runId, { hostId: event.host, stepId: event.stepId }, {
-          status: event.status === 'done' ? 'succeeded' : 'failed',
+          status: hostStatusOf(event.status),
           ...(event.reason ? { reason: event.reason } : {}),
           ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
         }, { batch: event.batch, canary: event.canary });
@@ -389,6 +406,9 @@ function phaseFor(result: WaveSchedulerResult): RolloutEndPhase {
       return 'aborted';
     case 'rollback-required':
       return 'rolling_back';
+    case 'rolled-back':
+      // The restore command put the machines back; the release is closed out.
+      return 'rolled_back';
     // 'paused' (a step failed and waits for a repair) and 'not-executable'.
     default:
       return 'failed';

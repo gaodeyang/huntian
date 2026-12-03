@@ -24,6 +24,7 @@ import { generateId } from '../../infrastructure/ai/aiChatStreamingSupport';
 import {
   fleetStepArgs,
   fleetStepCapabilityId,
+  fleetStepRestore,
   validateFleetPipeline,
   type FleetPipelineError,
   type FleetStepDraft,
@@ -39,6 +40,7 @@ import {
 import type {
   HealthCheck,
   OpsPlan,
+  PlanStepRestore,
   RolloutFailurePolicy,
   RolloutPolicy,
 } from '../../infrastructure/ai/harness/policy/planStore';
@@ -113,6 +115,10 @@ export interface FleetStepShape {
   /** The probe of a 'command' gate. */
   gateCommand: string;
   onFailure: RolloutFailurePolicy;
+  /** The backup command, when the step takes one. */
+  backupCommand: string;
+  /** The restore command, when the step undoes itself. */
+  restoreCommand: string;
 }
 
 /**
@@ -126,6 +132,8 @@ export function summarizeFleetStep(
   rollout: RolloutPolicy,
   /** Host id → display name. The plan names machines; the reader wants names. */
   label: (hostId: string) => string,
+  /** The step's restore pair, when it has one. */
+  restore?: PlanStepRestore,
 ): FleetStepShape {
   const batches = planRolloutBatches(hosts, rollout);
   const canary = batches.find(batch => batch.canary);
@@ -139,6 +147,8 @@ export function summarizeFleetStep(
     gateKind: check ? check.kind : 'none',
     gateCommand: check?.kind === 'command' ? check.command ?? '' : '',
     onFailure: rollout.onFailure,
+    backupCommand: restore?.backupCommand ?? '',
+    restoreCommand: restore?.restoreCommand ?? '',
   };
 }
 
@@ -173,6 +183,24 @@ function toHealthCheck(step: FleetStepDraft): HealthCheck | undefined {
     return { kind: 'command', command: step.gateCommand.trim() };
   }
   return { kind: step.gateKind };
+}
+
+/**
+ * The restore pair the plan freezes.
+ *
+ * The pair is the operator's own: the backup runs before the change and the
+ * restore runs when it failed, and neither is asked of a model. A step whose
+ * automatic restore is switched off still freezes the backup — it is a record
+ * of what the machine looked like — with an empty restore command, which says
+ * "nothing is undone automatically".
+ */
+function toPlanRestore(step: FleetStepDraft): PlanStepRestore | undefined {
+  const restore = fleetStepRestore(step);
+  if (!restore) return undefined;
+  return {
+    backupCommand: restore.backupCommand,
+    restoreCommand: restore.restoreCommand,
+  };
 }
 
 /**
@@ -244,17 +272,21 @@ export function buildFleetRolloutPlan(
       id: context.planId ?? `plan_${generateId()}`,
       chatSessionId: context.chatSessionId,
       goal,
-      steps: draft.steps.map(step => ({
-        id: step.id,
-        title: step.title.trim(),
-        hosts: [...hosts],
-        hostLabels: { ...hostLabels },
-        ...(group ? { group } : {}),
-        status: 'pending',
-        dependsOn: [...step.dependsOn],
-        invocation: { capabilityId: fleetStepCapabilityId(step), args: fleetStepArgs(step) },
-        rollout: toRolloutPolicy(step),
-      })),
+      steps: draft.steps.map(step => {
+        const restore = toPlanRestore(step);
+        return {
+          id: step.id,
+          title: step.title.trim(),
+          hosts: [...hosts],
+          hostLabels: { ...hostLabels },
+          ...(group ? { group } : {}),
+          status: 'pending',
+          dependsOn: [...step.dependsOn],
+          invocation: { capabilityId: fleetStepCapabilityId(step), args: fleetStepArgs(step) },
+          rollout: toRolloutPolicy(step),
+          ...(restore ? { restore } : {}),
+        };
+      }),
       status: 'awaiting_approval',
       createdAt: now,
       updatedAt: now,

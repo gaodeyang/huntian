@@ -123,6 +123,51 @@ test('PlanApprovalCard renders the goal, frozen invocations and localized chrome
   assert.match(markup, /Answer later/);
 });
 
+test('the approval card shows the restore pair before the user approves it', () => {
+  const request: InteractionRequest = {
+    ...twoStepRequest,
+    steps: [
+      {
+        ...twoStepRequest.steps[1],
+        restore: {
+          backupCommand: 'cp nginx.conf nginx.conf.bak',
+          restoreCommand: 'cp nginx.conf.bak nginx.conf',
+        },
+      },
+    ],
+  };
+  const markup = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <PlanApprovalCard request={request} onSubmit={() => {}} onDefer={() => {}} />
+    </I18nProvider>,
+  );
+
+  assert.match(markup, /Backup and restore/);
+  assert.match(markup, /cp nginx\.conf nginx\.conf\.bak/);
+  assert.match(markup, /cp nginx\.conf\.bak nginx\.conf/);
+});
+
+test('a step with a backup but no undo shows only the backup', () => {
+  const request: InteractionRequest = {
+    ...twoStepRequest,
+    steps: [
+      {
+        ...twoStepRequest.steps[1],
+        restore: { backupCommand: 'cp nginx.conf nginx.conf.bak', restoreCommand: '' },
+      },
+    ],
+  };
+  const markup = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <PlanApprovalCard request={request} onSubmit={() => {}} onDefer={() => {}} />
+    </I18nProvider>,
+  );
+
+  assert.match(markup, /Backup and restore/);
+  assert.match(markup, /cp nginx\.conf nginx\.conf\.bak/);
+  assert.ok(!markup.includes('Restore command'));
+});
+
 test('submit stays disabled until a decision exists, then submits approve-all', async () => {
   const payloads: PlanApprovalSubmitPayload[] = [];
   const renderer = await mount(

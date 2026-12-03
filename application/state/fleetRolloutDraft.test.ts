@@ -426,3 +426,127 @@ test('the shape of a frozen step is the shape the scheduler walks', () => {
   assert.equal(shape.batchCount, planRolloutBatches(step.hosts, step.rollout).length);
   assert.deepEqual(shape.canaryLabels, ['web-01']);
 });
+
+// --- the restore pair ------------------------------------------------------------
+
+const BACKUP = 'cp nginx.conf nginx.conf.bak';
+const RESTORE = 'cp nginx.conf.bak nginx.conf';
+
+test('the plan freezes the restore pair the operator wrote', () => {
+  const result = build({
+    steps: [step({
+      restore: { backupCommand: BACKUP, restoreCommand: RESTORE, autoRestore: true },
+    })],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  assert.deepEqual(result.plan.steps[0].restore, {
+    backupCommand: BACKUP,
+    restoreCommand: RESTORE,
+  });
+});
+
+test('the backup and the undo each get their own grant, on every machine', () => {
+  const result = build({
+    steps: [step({
+      gateKind: 'command',
+      gateCommand: 'curl -sf localhost/health',
+      restore: { backupCommand: BACKUP, restoreCommand: RESTORE, autoRestore: true },
+    })],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  const invocations = stepInvocations(result.plan.steps[0]);
+  // The change, the backup, the undo and the health probe — one per machine.
+  assert.equal(invocations.length, 12);
+  assert.deepEqual(invocations.map(call => call.args.command), [
+    'apt-get install -y nginx=1.25.*',
+    'apt-get install -y nginx=1.25.*',
+    'apt-get install -y nginx=1.25.*',
+    BACKUP,
+    BACKUP,
+    BACKUP,
+    RESTORE,
+    RESTORE,
+    RESTORE,
+    'curl -sf localhost/health',
+    'curl -sf localhost/health',
+    'curl -sf localhost/health',
+  ]);
+  assert.deepEqual(invocations.map(call => call.host), [
+    'h1', 'h2', 'h3', 'h1', 'h2', 'h3', 'h1', 'h2', 'h3', 'h1', 'h2', 'h3',
+  ]);
+});
+
+test('switching the automatic restore off keeps the backup in the plan', () => {
+  const result = build({
+    steps: [step({
+      restore: { backupCommand: BACKUP, restoreCommand: RESTORE, autoRestore: false },
+    })],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  // The backup still runs — it is a record of what the machine looked like —
+  // but nothing is undone automatically.
+  assert.deepEqual(result.plan.steps[0].restore, {
+    backupCommand: BACKUP,
+    restoreCommand: '',
+  });
+});
+
+test('a step that rolls back without a restore command is refused', () => {
+  const result = build({ steps: [step({ onFailure: 'rollback' })] });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+
+  assert.deepEqual(result.errors, [{
+    code: 'pipeline-invalid',
+    errors: [{ code: 'restore-required', stepId: 's1' }],
+  }]);
+});
+
+test('a restore command without a backup is refused', () => {
+  const result = build({
+    steps: [step({
+      restore: { backupCommand: '', restoreCommand: RESTORE, autoRestore: true },
+    })],
+  });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+
+  assert.deepEqual(result.errors, [{
+    code: 'pipeline-invalid',
+    errors: [{ code: 'restore-incomplete', stepId: 's1' }],
+  }]);
+});
+
+test('the shape of a step carries the backup and the undo', () => {
+  const shape = summarizeFleetStep(
+    ['h1'],
+    { strategy: 'all', onFailure: 'rollback' },
+    host => host,
+    { backupCommand: BACKUP, restoreCommand: RESTORE },
+  );
+
+  assert.equal(shape.backupCommand, BACKUP);
+  assert.equal(shape.restoreCommand, RESTORE);
+});
+
+test('the approval card sees the restore pair the plan froze', () => {
+  const result = build({
+    steps: [step({
+      restore: { backupCommand: BACKUP, restoreCommand: RESTORE, autoRestore: true },
+    })],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  const [view] = toPlanStepViews(result.plan);
+  assert.deepEqual(view.restore, {
+    backupCommand: BACKUP,
+    restoreCommand: RESTORE,
+  });
+});

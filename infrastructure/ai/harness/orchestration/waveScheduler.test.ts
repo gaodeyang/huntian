@@ -682,3 +682,186 @@ test('the ephemeral sessions are released on every exit path', async () => {
   assert.equal(result.status, 'paused');
   assert.deepEqual(released, ['done']);
 });
+
+// --- the restore pair -------------------------------------------------------------
+
+const BACKUP = 'cp nginx.conf nginx.conf.bak';
+const RESTORE = 'cp nginx.conf.bak nginx.conf';
+
+/** A fleet step that carries the operator's backup/restore pair. */
+function restoreStep(overrides: Partial<PlanStep> = {}): PlanStep {
+  return fleetStep({
+    restore: { backupCommand: BACKUP, restoreCommand: RESTORE },
+    ...overrides,
+  });
+}
+
+test('the backup runs before the change on every machine', async () => {
+  const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0) });
+  const { deps } = setup(planOf([restoreStep()]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'completed');
+  const indexOf = (command: string, host: string) => recording.calls.findIndex(
+    call => call.args.command === command && hostOf(call) === host,
+  );
+  for (const host of ['h1', 'h2', 'h3', 'h4']) {
+    assert.ok(indexOf(BACKUP, host) >= 0, `${host} was never backed up`);
+    assert.ok(
+      indexOf(BACKUP, host) < indexOf('systemctl restart nginx', host),
+      `${host} was changed before it was backed up`,
+    );
+  }
+});
+
+test('a machine whose change failed is put back and recorded as restored', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => (
+      call.args.command === 'systemctl restart nginx' && hostOf(call) === 'h2'
+        ? execOutcome(1)
+        : execOutcome(0)
+    ),
+  });
+  const stepEvents: WaveStepEvent[] = [];
+  const { deps } = setup(planOf([restoreStep()]), {
+    runner,
+    resolveSession: hostSessions,
+    onStepEvent: event => stepEvents.push(event),
+  });
+
+  const result = await executePlan('plan-1', deps);
+
+  // The machine was put back, so it is never recorded as a plain failure.
+  assert.deepEqual(result.restored.map(entry => entry.host), ['h2']);
+  assert.equal(result.needsHuman.length, 0);
+  const hosts = stepEvents.filter((event): event is WaveHostEvent => event.type === 'host-end');
+  assert.equal(hosts.find(event => event.host === 'h2')?.status, 'restored');
+  assert.ok(recording.calls.some(call => call.args.command === RESTORE && hostOf(call) === 'h2'));
+});
+
+test('a machine whose backup failed is never changed', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => (
+      call.args.command === BACKUP && hostOf(call) === 'h2' ? execOutcome(1) : execOutcome(0)
+    ),
+  });
+  const { deps } = setup(planOf([restoreStep()]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  // Nothing was changed on that machine, so there was nothing to put back.
+  assert.ok(!recording.calls.some(
+    call => call.args.command === 'systemctl restart nginx' && hostOf(call) === 'h2',
+  ));
+  assert.equal(result.restored.length, 0);
+  assert.deepEqual(result.failed, [{
+    stepId: 's1',
+    host: 'h2',
+    reason: 'The backup failed: Command exited with code 1.',
+  }]);
+});
+
+test('a restore that fails leaves the machine marked as needing a human', async () => {
+  const { runner } = fakeRunner({
+    outcomeFor: call => {
+      if (call.args.command === RESTORE) return execOutcome(2);
+      if (call.args.command === 'systemctl restart nginx' && hostOf(call) === 'h2') return execOutcome(1);
+      return execOutcome(0);
+    },
+  });
+  const { deps } = setup(planOf([restoreStep()]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.restored.length, 0);
+  assert.deepEqual(result.needsHuman.map(entry => entry.host), ['h2']);
+  assert.match(result.needsHuman[0].reason, /The restore failed: Command exited with code 2/);
+  assert.match(result.summary, /NEEDS A HUMAN s1\[h2\]/);
+});
+
+test('a refused call is not put back, because nothing ran', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => (call.args.command === 'systemctl restart nginx'
+      ? {
+          output: { type: 'execution-denied', reason: 'Blocked by a DENY permission rule.' },
+          isError: true,
+          preview: 'Blocked by a DENY permission rule.',
+        }
+      : execOutcome(0)),
+  });
+  const { deps } = setup(planOf([restoreStep()]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.restored.length, 0);
+  assert.equal(result.needsHuman.length, 0);
+  assert.ok(!recording.calls.some(call => call.args.command === RESTORE));
+});
+
+test('a rollback policy with a restore pair puts the changed machines back', async () => {
+  const { runner } = fakeRunner({
+    outcomeFor: call => (
+      call.args.command === 'systemctl restart nginx' && hostOf(call) === 'h2'
+        ? execOutcome(1)
+        : execOutcome(0)
+    ),
+  });
+  const { store, deps } = setup(planOf([
+    restoreStep({ rollout: { strategy: 'batch', batchSize: 2, onFailure: 'rollback' } }),
+  ]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'rolled-back');
+  assert.equal(store.getById('plan-1')?.status, 'rolled_back');
+  // h1 changed and succeeded, so it is put back too — a rollback undoes what
+  // the step did, not only what it failed at.
+  assert.deepEqual(result.restored.map(entry => entry.host).sort(), ['h1', 'h2']);
+  assert.match(result.summary, /rolled back at step s1/);
+  assert.match(result.summary, /Nothing is left to propose/);
+});
+
+test('a rollback policy without a restore pair still hands the work to the model', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => (hostOf(call) === 'h2' ? execOutcome(1) : execOutcome(0)),
+  });
+  const { store, deps } = setup(planOf([
+    fleetStep({ rollout: { strategy: 'batch', batchSize: 2, onFailure: 'rollback' } }),
+  ]), { runner, resolveSession: hostSessions });
+
+  const result = await executePlan('plan-1', deps);
+
+  assert.equal(result.status, 'rollback-required');
+  assert.equal(store.getById('plan-1')?.status, 'rolling_back');
+  assert.equal(result.restored.length, 0);
+  assert.ok(!recording.calls.some(call => call.args.command === RESTORE));
+  assert.match(result.summary, /Rollback is a plan YOU propose/);
+});
+
+test('the restore spends its own grant, not the change\'s', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => (
+      call.args.command === 'systemctl restart nginx' && hostOf(call) === 'h1'
+        ? execOutcome(1)
+        : execOutcome(0)
+    ),
+  });
+  const { deps } = setup(planOf([restoreStep()]), { runner, resolveSession: hostSessions });
+
+  await executePlan('plan-1', deps);
+
+  const restoreCall = recording.calls.find(
+    call => call.args.command === RESTORE && hostOf(call) === 'h1',
+  );
+  const expected: PlanGrantKey = {
+    planId: 'plan-1',
+    stepId: 's1',
+    invocationHash: await invocationHash({
+      capabilityId: 'terminal.execute',
+      args: { command: RESTORE },
+      host: 'h1',
+    }),
+  };
+  assert.deepEqual(restoreCall?.plan, expected);
+});

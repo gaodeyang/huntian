@@ -178,6 +178,11 @@ export function FleetPipelineEditor({
           const expanded = open.has(step.id);
           const handleProps = reorder.getItemReorderProps(step.id);
           const dragging = handleProps['data-vault-reorder-dragging'] === 'true';
+          // A rollback is only a promise the plan can keep when the step has a
+          // restore command to keep it with.
+          const canRollBack = Boolean(
+            step.restore?.autoRestore && step.restore.restoreCommand.trim(),
+          );
           return (
             <div
               key={step.id}
@@ -399,7 +404,12 @@ export function FleetPipelineEditor({
                           data-testid="fleet-step-on-failure"
                         >
                           <option value="pause">{t('vault.fleet.onFailure.pause')}</option>
-                          <option value="rollback">{t('vault.fleet.onFailure.rollback')}</option>
+                          {/* A rollback needs a restore command: without one
+                              there is nothing to put back, and the plan would
+                              be refused. */}
+                          <option value="rollback" disabled={!canRollBack}>
+                            {t('vault.fleet.onFailure.rollback')}
+                          </option>
                           <option value="continue">{t('vault.fleet.onFailure.continue')}</option>
                         </select>
                       </div>
@@ -463,6 +473,80 @@ export function FleetPipelineEditor({
                         {t('vault.fleet.canaryHint')}
                       </p>
                     </div>
+                  </div>
+
+                  <div className="space-y-2 rounded-md border border-border/60 p-2">
+                    <span className={labelClass}>{t('vault.fleet.restoreTitle')}</span>
+
+                    <div>
+                      <label className={labelClass} htmlFor={`fleet-step-backup-${step.id}`}>
+                        {t('vault.fleet.restoreBackupLabel')}
+                      </label>
+                      <input
+                        id={`fleet-step-backup-${step.id}`}
+                        className={`${inputClass} mt-1 font-mono text-[11px]`}
+                        value={step.restore?.backupCommand ?? ''}
+                        placeholder="cp /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak"
+                        onChange={event => patchStep(step.id, current => ({
+                          ...current,
+                          restore: {
+                            backupCommand: event.target.value,
+                            restoreCommand: current.restore?.restoreCommand ?? '',
+                            autoRestore: current.restore?.autoRestore ?? true,
+                          },
+                        }))}
+                        data-testid="fleet-step-backup"
+                      />
+                    </div>
+
+                    <div>
+                      <label className={labelClass} htmlFor={`fleet-step-restore-${step.id}`}>
+                        {t('vault.fleet.restoreCommandLabel')}
+                      </label>
+                      <input
+                        id={`fleet-step-restore-${step.id}`}
+                        className={`${inputClass} mt-1 font-mono text-[11px]`}
+                        value={step.restore?.restoreCommand ?? ''}
+                        placeholder="cp /etc/nginx/nginx.conf.bak /etc/nginx/nginx.conf"
+                        disabled={step.restore?.autoRestore === false}
+                        onChange={event => patchStep(step.id, current => ({
+                          ...current,
+                          restore: {
+                            backupCommand: current.restore?.backupCommand ?? '',
+                            restoreCommand: event.target.value,
+                            autoRestore: current.restore?.autoRestore ?? true,
+                          },
+                        }))}
+                        data-testid="fleet-step-restore"
+                      />
+                    </div>
+
+                    <label className="flex cursor-pointer items-center gap-2 text-[11px]">
+                      <input
+                        type="checkbox"
+                        className="shrink-0"
+                        checked={step.restore?.autoRestore ?? true}
+                        onChange={event => patchStep(step.id, current => ({
+                          ...current,
+                          restore: {
+                            backupCommand: current.restore?.backupCommand ?? '',
+                            restoreCommand: current.restore?.restoreCommand ?? '',
+                            autoRestore: event.target.checked,
+                          },
+                          // Without the automatic restore there is nothing to
+                          // roll back with, so the policy falls back to pausing.
+                          ...(event.target.checked || current.onFailure !== 'rollback'
+                            ? {}
+                            : { onFailure: 'pause' as RolloutFailurePolicy }),
+                        }))}
+                        data-testid="fleet-step-auto-restore"
+                      />
+                      <span>{t('vault.fleet.restoreAutoLabel')}</span>
+                    </label>
+
+                    <p className="text-[10px] leading-4 text-muted-foreground">
+                      {t('vault.fleet.restoreHint')}
+                    </p>
                   </div>
 
                   <div className="space-y-1 rounded-md border border-border/60 p-2">

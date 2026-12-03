@@ -18,6 +18,13 @@ export const STATUS_TONE: Record<FleetHostStatus, string> = {
   unreachable: 'text-amber-600',
   'auth-required': 'text-amber-600',
   error: 'text-red-600',
+  // The change failed but the restore command put the machine back: the
+  // machine is whole again, so it reads green — the badge says "restored" so
+  // the failure is still visible.
+  restored: 'text-green-600',
+  // The change failed and the restore failed too: the machine may be half
+  // changed and a human has to look at it.
+  'restore-failed': 'text-red-600',
 };
 
 /**
@@ -34,6 +41,8 @@ export const STATUS_DOT: Record<FleetHostStatus, string> = {
   unreachable: 'bg-amber-600',
   'auth-required': 'bg-amber-600',
   error: 'bg-red-600',
+  restored: 'bg-green-600',
+  'restore-failed': 'bg-red-600',
 };
 
 /** The newest outcome the history holds for one machine, if it has one. */

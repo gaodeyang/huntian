@@ -97,6 +97,31 @@ test('buildPlanApprovalRequest carries the frozen invocations to the card', () =
   assert.equal(request.steps?.[1].invocation, undefined);
 });
 
+test('the restore pair reaches the card, so the operator sees the undo before approving', () => {
+  const { plan } = setup([
+    makeStep('s1', {
+      restore: {
+        backupCommand: 'cp nginx.conf nginx.conf.bak',
+        restoreCommand: 'cp nginx.conf.bak nginx.conf',
+        autoRestore: true,
+      },
+    }),
+  ]);
+
+  const request = buildPlanApprovalRequest(plan, { interactionId: 'fixed-id' });
+  // The card shows the pair, but the backup and the undo are frozen
+  // invocations of their own — the card must not imply one command covers both.
+  assert.deepEqual(request.steps?.[0].restore, {
+    backupCommand: 'cp nginx.conf nginx.conf.bak',
+    restoreCommand: 'cp nginx.conf.bak nginx.conf',
+    autoRestore: true,
+  });
+  assert.deepEqual(request.steps?.[0].invocation, {
+    capabilityId: 'terminal.execute',
+    args: { command: 'echo s1' },
+  });
+});
+
 test('generated interaction ids differ per attempt so re-approval is not mirror-resolved', () => {
   const { plan } = setup([makeStep('s1')]);
   const seen = new Set<string>();

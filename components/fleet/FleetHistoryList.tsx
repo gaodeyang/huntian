@@ -43,7 +43,12 @@ export function FleetHistoryList({ runs, exporting, onExport }: FleetHistoryList
         const failed = run.hosts.filter(host => (
           host.status === 'failed' || host.status === 'error'
           || host.status === 'unreachable' || host.status === 'denied'
+          || host.status === 'restore-failed'
         )).length;
+        // A restored machine is its own bucket: the change failed on it, but
+        // the restore put it back, so counting it as failed would say the
+        // machine was left half changed.
+        const restored = run.hosts.filter(host => host.status === 'restored').length;
         return (
           <div
             key={run.runId}
@@ -77,6 +82,9 @@ export function FleetHistoryList({ runs, exporting, onExport }: FleetHistoryList
                 failed: String(failed),
                 total: String(run.hosts.length),
               })}
+              {restored > 0
+                ? ` · ${t('vault.fleet.restoredSummary', { count: String(restored) })}`
+                : ''}
               {run.groupPath ? ` · ${run.groupPath}` : ''}
             </div>
             <div className="flex flex-wrap gap-1">

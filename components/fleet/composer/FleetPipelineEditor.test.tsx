@@ -263,3 +263,54 @@ test('the drag carries the step, and the card is what a drop lands on', async ()
   });
   assert.deepEqual(setData, [['fleet-step-id', 's1']]);
 });
+
+// --- the restore pair -------------------------------------------------------------
+
+/** The rollback option of the failure policy — it needs a restore command. */
+function rollbackOption(renderer: ReactTestRenderer) {
+  return renderer.root.findAll(
+    node => node.type === 'option' && node.props.value === 'rollback',
+    { deep: true },
+  )[0];
+}
+
+test('a step can carry a backup and a restore command', async () => {
+  const { renderer, changes } = await mount();
+
+  await act(async () => {
+    one(renderer, 'fleet-step-backup').props.onChange({ target: { value: 'cp a a.bak' } });
+    one(renderer, 'fleet-step-restore').props.onChange({ target: { value: 'cp a.bak a' } });
+  });
+
+  const latest = changes[changes.length - 1][0];
+  assert.equal(latest.restore?.backupCommand, 'cp a a.bak');
+  assert.equal(latest.restore?.restoreCommand, 'cp a.bak a');
+});
+
+test('rolling back is only offered when there is something to roll back with', async () => {
+  const { renderer } = await mount();
+  assert.equal(rollbackOption(renderer).props.disabled, true);
+
+  const { renderer: withRestore } = await mount([step({
+    restore: { backupCommand: 'cp a a.bak', restoreCommand: 'cp a.bak a', autoRestore: true },
+  })]);
+  assert.equal(rollbackOption(withRestore).props.disabled, false);
+});
+
+test('switching the automatic restore off stops the rollback it was backing', async () => {
+  const { renderer, changes } = await mount([step({
+    onFailure: 'rollback',
+    restore: { backupCommand: 'cp a a.bak', restoreCommand: 'cp a.bak a', autoRestore: true },
+  })]);
+
+  await act(async () => {
+    one(renderer, 'fleet-step-auto-restore').props.onChange({ target: { checked: false } });
+  });
+
+  const latest = changes[changes.length - 1][0];
+  assert.equal(latest.restore?.autoRestore, false);
+  // A rollback with nothing to roll back with is a plan the composer refuses.
+  assert.equal(latest.onFailure, 'pause');
+  // The command stays visible, but it will not run on its own.
+  assert.equal(one(renderer, 'fleet-step-restore').props.disabled, true);
+});

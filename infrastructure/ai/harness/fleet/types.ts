@@ -32,4 +32,8 @@ export type FleetHostStatus =
   | 'skipped'
   | 'unreachable'
   | 'auth-required'
-  | 'error';
+  | 'error'
+  /** The change failed on this machine and the restore command put it back. */
+  | 'restored'
+  /** The change failed and the restore command failed too: a human is needed. */
+  | 'restore-failed';

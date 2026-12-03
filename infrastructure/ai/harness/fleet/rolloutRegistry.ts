@@ -40,7 +40,10 @@ import type { FleetScope } from '../../../../domain/fleetScope';
 export type RolloutPhase = FleetRunStatus;
 
 /** The phases a rollout is closed out on; the others are states it passes through. */
-export type RolloutEndPhase = Extract<RolloutPhase, 'completed' | 'failed' | 'aborted' | 'rolling_back'>;
+export type RolloutEndPhase = Extract<
+  RolloutPhase,
+  'completed' | 'failed' | 'aborted' | 'rolling_back' | 'rolled_back'
+>;
 
 /** Where in the rollout a host task sits — recorded with its audit trail. */
 export interface RolloutHostMeta {

@@ -64,7 +64,8 @@ export type RolloutAuditStatus =
   | 'aborted'
   | 'completed'
   | 'failed'
-  | 'rolling_back';
+  | 'rolling_back'
+  | 'rolled_back';
 
 /** The persisted ndjson line (main-side type: HuntianAgentAuditRecord). */
 export type AuditRecord = {
