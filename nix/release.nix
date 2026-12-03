@@ -1,14 +1,14 @@
 {
-  version = "1.1.90";
+  version = "1.5.0";
 
   sources = {
     x86_64-linux = {
       appImageArch = "x86_64";
-      hash = "sha256-oa/T3Zey0FHsH+SOt4C1H4CT6aZRJta+x4x/11EAOJE=";
+      hash = "sha256-cIN05NKzjVQlzMRhYk0r+SQjE2ZvUzUQmAC3txnpnmY=";
     };
     aarch64-linux = {
       appImageArch = "arm64";
-      hash = "sha256-r5hr3+gpIGrv9XJ7PQkHCdhOd2COkhELMHlnr3xIG7A=";
+      hash = "sha256-gY5Z+IjpP6tis/sC3J5BGdQ8yF8jx3tO5V4udhT33yc=";
     };
   };
 }
