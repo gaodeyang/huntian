@@ -378,7 +378,6 @@ export const enAiMessages: Messages = {
   'ai.fleet.abort': 'Abort',
   'ai.fleet.rollback': 'Halt and roll back',
   'ai.fleet.finishedHint': 'This rollout has finished; it stays in the fleet history.',
-  'ai.fleet.planWaitingPrompt': 'I composed a fleet rollout in the fleet panel. Raise the plan that is waiting for me with plan_resume, so I can approve it.',
   'ai.fleet.rollbackPrompt': 'The fleet rollout {runId} has been halted so its changes can be rolled back. Propose the inverse operations for exactly these hosts with plan_propose, so I can approve the rollback: {hosts}.',
 
   // AI OpenCode

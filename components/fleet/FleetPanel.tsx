@@ -16,13 +16,13 @@
  * aggregate view is a read-only union: it shows every machine, and anything
  * written from it still lands in one environment's slot.
  *
- * The panel never executes anything and never grows its own approval step. It
- * hands the composed draft to the Huntian chat through `fleetRolloutBridge`;
- * the chat writes it into the plan store exactly as `plan_propose` would and
- * asks the model to raise it with `plan_resume`. So a rollout composed here is
- * approved on the same `PlanApprovalCard`, granted by the same permission
- * engine and walked by the same scheduler as one the model composed in chat —
- * the only difference is who wrote the plan.
+ * The panel approves and executes its own releases. It composes the plan,
+ * raises the approval card itself — on the same `PlanApprovalCard` the chat
+ * uses — and the answer is applied by the same `applyPlanAnswer`, which is
+ * what issues the one-shot grants. The run then walks the same scheduler the
+ * chat walks. So a rollout composed here is granted by the same permission
+ * engine and audited in the same trail as one the model composed in chat; the
+ * only difference is who raised the card.
  *
  * The one thing it writes to the vault is cluster membership, and only through
  * the vault's own door: dragging a machine onto a group in the topology asks
@@ -35,7 +35,13 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from
 import { Radar } from 'lucide-react';
 
 import { useI18n } from '../../application/i18n/I18nProvider';
-import { submitFleetRolloutDraft } from '../../application/fleetRolloutBridge';
+import {
+  cancelFleetPanelRollout,
+  reapproveFleetPanelRollout,
+  startFleetPanelRollout,
+  useFleetPanelRollout,
+  type FleetPanelGateLabels,
+} from '../../application/state/fleetPlanController';
 import { selectRunsInScope, useFleetRuns } from '../../application/state/fleetRunsStore';
 import {
   clearTopologyPositions,
@@ -87,10 +93,13 @@ import { applyGroupDefaults, resolveGroupDefaults } from '../../domain/groupConf
 import { dispatchVaultHostGroupMove } from '../../domain/vaultHostDrag';
 import { buildFleetTargetsByIds } from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
+import type { RolloutGateRequest } from '../../infrastructure/ai/harness/orchestration/waveScheduler';
 import type { GroupConfig, Host, ProxyProfile } from '../../types';
 import { VaultPageHeader, vaultSectionTitleClass } from '../vault/VaultPageHeader';
+import { Button } from '../ui/button';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { LazyLoadBoundary } from '../ui/lazy-load-boundary';
+import FleetApprovalDialog from './FleetApprovalDialog';
 import FleetFilterChips from './FleetFilterChips';
 import FleetHistoryList from './FleetHistoryList';
 import { type FleetScopeOption } from './FleetScopePicker';
@@ -179,9 +188,11 @@ export function FleetPanel({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [drawerWidth, setDrawerWidth] = useState(DRAWER_WIDTH);
   const [draft, setDraft] = useState<FleetComposerDraft>(newComposerDraft);
-  const [submitting, setSubmitting] = useState(false);
-  const [handoffError, setHandoffError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<string | null>(null);
+
+  // The panel's own release: the phase it is in, the card the operator has to
+  // answer, and what is left to approve if it stopped early.
+  const rollout = useFleetPanelRollout();
 
   // The store keeps one picture at a time, so the panel tells it which scope
   // is on screen. Changing it is a read, not a write: the other scopes'
@@ -635,23 +646,55 @@ export function FleetPanel({
     });
   }, [updateDraft]);
 
-  const handleSubmit = async (): Promise<void> => {
-    setHandoffError(null);
-    setSubmitting(true);
-    try {
-      const result = await submitFleetRolloutDraft(rolloutDraft);
-      if ('reason' in result) {
-        const detail = result.errors?.length
-          ? result.errors.map(error => t(`vault.fleet.error.${error.code}`)).join(' ')
-          : '';
-        setHandoffError(detail || t(`vault.fleet.handoff.${result.reason}`));
-        return;
-      }
-      onNotify?.(t('vault.fleet.sentToAgent'), 'info');
-    } finally {
-      setSubmitting(false);
+  /**
+   * The words of the health gate a rollout asks between batches.
+   *
+   * The gate is the operator's, not the harness's: it is the one moment in a
+   * release where a person decides whether the next machines are touched.
+   */
+  const gateLabels = useCallback((request: RolloutGateRequest): FleetPanelGateLabels => ({
+    title: t('vault.fleet.rollout.gate.title', { title: request.title }),
+    why: t('vault.fleet.rollout.gate.why', {
+      batch: String(request.batch + 1),
+      hosts: request.hosts.length ? request.hosts.join(', ') : t('vault.fleet.rollout.gate.noHosts'),
+    }),
+    options: [
+      { value: 'continue', label: t('vault.fleet.rollout.gate.continue') },
+      {
+        value: 'halt',
+        label: t('vault.fleet.rollout.gate.halt'),
+        description: t('vault.fleet.rollout.gate.haltHint'),
+      },
+    ],
+  }), [t]);
+
+  /**
+   * Starts the release.
+   *
+   * The panel does not wait for it: the controller publishes the phase, the
+   * card and the outcome, and the panel renders what the controller says. The
+   * operator's approval arrives as its own card, not as a return value here.
+   */
+  const handleSubmit = useCallback(() => {
+    void startFleetPanelRollout(rolloutDraft, { targets, gateLabels });
+  }, [rolloutDraft, targets, gateLabels]);
+
+  /** What the release is doing, in the operator's language. */
+  const rolloutBusy = rollout.phase === 'awaiting-approval' || rollout.phase === 'running';
+
+  const submitLabel = rollout.phase === 'running'
+    ? t('vault.fleet.submitting')
+    : rollout.phase === 'awaiting-approval'
+      ? t('vault.fleet.awaitingApproval')
+      : t('vault.fleet.submit');
+
+  /** What went wrong, in the operator's language where the harness said a code. */
+  const rolloutError = useMemo(() => {
+    if (rollout.errorCodes.length > 0) {
+      return rollout.errorCodes.map(code => t(`vault.fleet.error.${code}`)).join(' ');
     }
-  };
+    return rollout.error ?? '';
+  }, [rollout.error, rollout.errorCodes, t]);
 
   const handleExport = async (chatSessionId: string): Promise<void> => {
     setExporting(chatSessionId);
@@ -669,7 +712,7 @@ export function FleetPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="relative flex h-full min-h-0 flex-col">
       <VaultPageHeader dataSection="fleet">
         <Radar size={16} className="shrink-0 text-blue-500" />
         <span className={vaultSectionTitleClass}>{t('vault.fleet.title')}</span>
@@ -685,6 +728,52 @@ export function FleetPanel({
       />
 
       <FleetFilterChips options={filterOptions} active={filter} onChange={setFilter} />
+
+      {rollout.phase !== 'idle' ? (
+        <div
+          className="flex items-center gap-2 border-b border-border/60 px-3 py-1.5 text-[11px]"
+          data-testid="fleet-rollout-status"
+        >
+          <span
+            className={rollout.phase === 'succeeded'
+              ? 'font-medium text-green-600'
+              : rollout.phase === 'failed' || rollout.phase === 'rejected'
+                ? 'font-medium text-red-600'
+                : 'font-medium text-foreground'}
+          >
+            {t(`vault.fleet.rollout.phase.${rollout.phase}`)}
+          </span>
+          {rolloutError ? (
+            <span className="min-w-0 flex-1 truncate text-red-600" data-testid="fleet-rollout-error">
+              {rolloutError}
+            </span>
+          ) : (
+            <span className="flex-1" />
+          )}
+          {rollout.resumable ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              onClick={() => { void reapproveFleetPanelRollout(); }}
+              data-testid="fleet-reapprove"
+            >
+              {t('vault.fleet.rollout.reapprove')}
+            </Button>
+          ) : null}
+          {rollout.phase === 'running' ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              onClick={cancelFleetPanelRollout}
+              data-testid="fleet-rollout-stop"
+            >
+              {t('vault.fleet.rollout.stop')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="flex min-h-0 flex-1">
         <div className="min-h-0 flex-1 overflow-hidden p-3" data-testid="fleet-topology">
@@ -717,9 +806,10 @@ export function FleetPanel({
             tags={tagOptions}
             members={members}
             preview={preview}
-            submitting={submitting}
-            handoffError={handoffError}
-            onSubmit={() => { void handleSubmit(); }}
+            submitting={rolloutBusy}
+            submitLabel={submitLabel}
+            error={rolloutError}
+            onSubmit={handleSubmit}
             onClose={() => setComposeOpen(false)}
             width={drawerWidth}
             onWidthChange={setDrawerWidth}
@@ -763,6 +853,11 @@ export function FleetPanel({
         }}
         onConfirm={handleConfirmClusterMove}
       />
+
+      {/* The panel's own card: the plan the operator approved, and the health
+          gate a release asks between batches. It lives here and nowhere else —
+          the chat renders the `huntian` source only. */}
+      <FleetApprovalDialog request={rollout.request} />
     </div>
   );
 }

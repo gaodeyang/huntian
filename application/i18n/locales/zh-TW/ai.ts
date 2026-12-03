@@ -369,7 +369,6 @@ export const zhTWAiMessages: Messages = {
   'ai.fleet.abort': '中止',
   'ai.fleet.rollback': '停機並回滾',
   'ai.fleet.finishedHint': '本次發布已結束，記錄保留在機隊歷史中。',
-  'ai.fleet.planWaitingPrompt': '我在機隊面板裡編排了一次叢集發布。請用 plan_resume 把等待我核准的那個計畫提交上來，讓我審批。',
   'ai.fleet.rollbackPrompt': '機隊發布 {runId} 已停機，需要回滾它的變更。請用 plan_propose 針對下列主機提出逆向操作計畫，讓我審批這次回滾：{hosts}。',
 
   // AI OpenCode

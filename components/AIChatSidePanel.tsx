@@ -77,14 +77,6 @@ import { getAgentRuntime } from '../infrastructure/ai/harness/globalAgentRuntime
 import { useAIPermissionGrantsState } from '../application/state/useAIPermissionGrantsState';
 import { usePlanResumeBanner } from '../application/state/usePlanResumeBanner';
 import {
-  registerFleetRolloutHandoff,
-  type FleetRolloutHandoffResult,
-} from '../application/fleetRolloutBridge';
-import {
-  buildFleetRolloutPlan,
-  type FleetRolloutDraft,
-} from '../application/state/fleetRolloutDraft';
-import {
   abortFleetRollout,
   haltFleetRolloutForRollback,
   pauseFleetRollout,
@@ -92,8 +84,6 @@ import {
   selectRolloutForSession,
   useFleetRuns,
 } from '../application/state/fleetRunsStore';
-import { resolveFleetTargetsByIds } from '../infrastructure/ai/harness/fleet/targetRegistry';
-import { globalOpsPlanStore, type PlanStatus } from '../infrastructure/ai/harness/policy/planStore';
 import { useConversationExport } from './ai/hooks/useConversationExport';
 import { useAgentContextUsage } from '../application/state/useAgentCompactionUi';
 import type { AIChatSidePanelProps } from './AIChatSidePanel.types';
@@ -265,18 +255,6 @@ function schedulePanelActivation(callback: () => void): () => void {
     if (timeoutId !== null) window.clearTimeout(timeoutId);
   };
 }
-
-/**
- * The plan statuses a session is done with. The plan store holds one plan per
- * session, so a rollout composed in the fleet panel is refused — not silently
- * written over — while a plan in any other state is still in flight.
- */
-const PLAN_CLOSED_STATUSES: readonly PlanStatus[] = [
-  'rejected',
-  'completed',
-  'aborted',
-  'rolled_back',
-];
 
 const AIChatSidePanelPreparing = React.memo(function AIChatSidePanelPreparing() {
   const { t } = useI18n();
@@ -2072,47 +2050,6 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   const handleResumePlan = useCallback(async () => {
     await sendCannedHuntianPrompt(t('ai.plan.resumePrompt'));
   }, [sendCannedHuntianPrompt, t]);
-
-  /**
-   * The fleet panel's handoff. The panel composes a draft but owns no session,
-   * so the plan is written here — into the same store `plan_propose` writes —
-   * and the model is then asked to raise it.
-   *
-   * The draft's target is a frozen list of machines, not a rule: the panel
-   * resolved the rule when the release was composed, and re-resolving it here
-   * would let a group that gained a machine widen a release the operator had
-   * already seen. The list is resolved through the app's own by-id resolver, so
-   * the panel and the vault cannot disagree about who is in it.
-   */
-  const handleFleetRolloutDraft = useCallback(async (
-    draft: FleetRolloutDraft,
-  ): Promise<FleetRolloutHandoffResult> => {
-    const session = activeSessionRef.current;
-    if (!session) return { ok: false, reason: 'unavailable' };
-    if (currentAgentId !== 'huntian') return { ok: false, reason: 'not-huntian' };
-    if (isStreaming || isAIChatSessionStreaming(session.id)) return { ok: false, reason: 'busy' };
-
-    const inFlight = globalOpsPlanStore.get(session.id);
-    if (inFlight && !PLAN_CLOSED_STATUSES.includes(inFlight.status)) {
-      return { ok: false, reason: 'plan-in-flight' };
-    }
-
-    const built = buildFleetRolloutPlan(draft, {
-      chatSessionId: session.id,
-      targets: resolveFleetTargetsByIds(draft.hostIds),
-    });
-    if ('errors' in built) return { ok: false, reason: 'invalid', errors: built.errors };
-
-    globalOpsPlanStore.set(built.plan);
-    const failure = await sendCannedHuntianPrompt(t('ai.fleet.planWaitingPrompt'));
-    if (failure) return { ok: false, reason: failure };
-    return { ok: true, chatSessionId: session.id, planId: built.plan.id };
-  }, [currentAgentId, isStreaming, sendCannedHuntianPrompt, t]);
-
-  useEffect(() => {
-    if (currentAgentId !== 'huntian') return undefined;
-    return registerFleetRolloutHandoff(handleFleetRolloutDraft);
-  }, [currentAgentId, handleFleetRolloutDraft]);
 
   // The rollout this chat owns, live or finished — the card reports the outcome
   // of a run that ended a moment ago just as much as one still walking.

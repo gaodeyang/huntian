@@ -87,6 +87,8 @@ function nextTraceEventId(prefix: string): string {
 function backendForSource(source: InteractionRequest['source']): AgentBackend {
   switch (source) {
     case 'huntian':
+    case 'fleet-panel':
+      // The panel runs Huntian capabilities, so its cards are policy-ops too.
       return 'policy-ops';
     case 'codex-app-server':
     case 'codebuddy':

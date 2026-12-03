@@ -74,8 +74,12 @@ export interface FleetComposerDrawerProps {
   tags: readonly string[];
   members: readonly FleetComposerMember[];
   preview: FleetComposerPreview;
+  /** True while a release is in flight: the button waits for it. */
   submitting: boolean;
-  handoffError: string | null;
+  /** What the submit button says — the phase the release is in. */
+  submitLabel: string;
+  /** What the release said when it refused to start, if it did. */
+  error: string | null;
   onSubmit: () => void;
   onClose: () => void;
   width: number;
@@ -98,7 +102,8 @@ export function FleetComposerDrawer({
   members,
   preview,
   submitting,
-  handoffError,
+  submitLabel,
+  error,
   onSubmit,
   onClose,
   width,
@@ -223,9 +228,9 @@ export function FleetComposerDrawer({
                 ))}
               </ul>
             )}
-            {handoffError ? (
-              <p className="text-[11px] text-red-600" data-testid="fleet-handoff-error">
-                {handoffError}
+            {error ? (
+              <p className="text-[11px] text-red-600" data-testid="fleet-rollout-error">
+                {error}
               </p>
             ) : null}
             <p className="text-[10px] leading-4 text-muted-foreground">
@@ -238,7 +243,7 @@ export function FleetComposerDrawer({
               onClick={onSubmit}
               data-testid="fleet-submit"
             >
-              {submitting ? t('vault.fleet.submitting') : t('vault.fleet.submit')}
+              {submitLabel}
             </Button>
           </div>
         ) : null}

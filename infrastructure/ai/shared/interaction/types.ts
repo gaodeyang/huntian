@@ -27,8 +27,16 @@ export interface InteractionQuestion {
 
 export type InteractionKind = 'confirm' | 'select' | 'multiselect' | 'form' | 'plan-approval';
 
+/**
+ * Who raised the interaction.
+ *
+ * `fleet-panel` is the fleet panel's own card: it is raised by the panel, not
+ * by a chat turn, and the chat's transcript renders the `huntian` source only —
+ * so a panel approval never appears in a chat it has nothing to do with.
+ */
 export type InteractionSource =
   | 'huntian'
+  | 'fleet-panel'
   | 'codex-app-server'
   | 'codebuddy'
   | 'mcp'

@@ -365,7 +365,6 @@ export const ruAiMessages: Messages = {
   'ai.fleet.abort': 'Прервать',
   'ai.fleet.rollback': 'Остановить и откатить',
   'ai.fleet.finishedHint': 'Это развёртывание завершено; запись осталась в истории флота.',
-  'ai.fleet.planWaitingPrompt': 'Я составил развёртывание флота в панели флота. Предъяви через plan_resume план, который ждёт моего подтверждения.',
   'ai.fleet.rollbackPrompt': 'Развёртывание флота {runId} остановлено, чтобы откатить его изменения. Предложи через plan_propose обратные операции ровно для этих хостов, чтобы я подтвердил откат: {hosts}.',
 
   // AI Grok Build (in-app managed agent — distinct from External MCP client install)

@@ -378,7 +378,6 @@ export const zhCNAiMessages: Messages = {
   'ai.fleet.abort': '中止',
   'ai.fleet.rollback': '停机并回滚',
   'ai.fleet.finishedHint': '本次发布已结束，记录保留在机队历史中。',
-  'ai.fleet.planWaitingPrompt': '我在机队面板里编排了一次集群发布。请用 plan_resume 把等待我批准的那个计划提交上来，让我审批。',
   'ai.fleet.rollbackPrompt': '机队发布 {runId} 已停机，需要回滚它的变更。请用 plan_propose 针对下列主机提出逆向操作计划，让我审批这次回滚：{hosts}。',
 
   // AI OpenCode

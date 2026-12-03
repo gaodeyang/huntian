@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { I18nProvider } from '../../application/i18n/I18nProvider';
-import { registerFleetRolloutHandoff } from '../../application/fleetRolloutBridge';
 import {
   _resetFleetRunsStoreForTests,
   subscribeFleetRuns,
@@ -14,13 +13,21 @@ import {
   _resetFleetTopologyStoreForTests,
   getFleetTopologyScope,
 } from '../../application/state/fleetTopologyStore';
-import type { FleetRolloutDraft } from '../../application/state/fleetRolloutDraft';
+import {
+  _resetFleetPanelControllerForTests,
+  answerFleetPanelInteraction,
+  getFleetPanelRolloutState,
+} from '../../application/state/fleetPlanController';
 import { FleetPanel } from './FleetPanel';
 import {
   FleetRolloutRegistry,
   setFleetRolloutRegistry,
 } from '../../infrastructure/ai/harness/fleet/rolloutRegistry';
 import { FleetRunStore, type FleetRunRecord } from '../../infrastructure/ai/harness/fleet/runStore';
+import {
+  clearAllInteractions,
+  getPendingInteractionRequests,
+} from '../../infrastructure/ai/shared/interaction/gate';
 import type { Host } from '../../types';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
@@ -83,6 +90,15 @@ function one(renderer: ReactTestRenderer, testId: string) {
 
 function byId(renderer: ReactTestRenderer, id: string) {
   return renderer.root.findAll(node => node.props.id === id, { deep: true })[0];
+}
+
+/** Waits for a condition the controller settles outside React's own ticks. */
+async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for the condition');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
 }
 
 function scopeOption(renderer: ReactTestRenderer, scope: string) {
@@ -284,11 +300,10 @@ test('"all at once" disables the fields a single batch would ignore, and says wh
   assert.ok(canaryBoxes.every(box => box.props.disabled === true));
 });
 
-test('submitting hands the draft to the Huntian chat and reports what came back', async () => {
-  const seen: FleetRolloutDraft[] = [];
-  const unregister = registerFleetRolloutHandoff(draft => {
-    seen.push(draft);
-    return { ok: false, reason: 'plan-in-flight' };
+test('submitting raises the panel\'s own approval card — the draft never reaches the chat', async (t) => {
+  t.after(() => {
+    clearAllInteractions();
+    _resetFleetPanelControllerForTests();
   });
 
   const renderer = await mountPanel();
@@ -297,16 +312,37 @@ test('submitting hands the draft to the Huntian chat and reports what came back'
   await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
   await act(async () => { one(renderer, 'fleet-submit').props.onClick(); });
 
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].goal, 'Upgrade nginx to 1.25');
-  assert.deepEqual(seen[0].selector, { kind: 'group', groupPath: 'prod/web' });
-  assert.equal(seen[0].steps.length, 1);
-  assert.equal(seen[0].steps[0].title, 'Upgrade nginx to 1.25');
-  assert.equal(seen[0].steps[0].command, 'apt-get install -y nginx=1.25.*');
-  assert.equal(seen[0].steps[0].strategy, 'batch');
-  assert.equal(seen[0].steps[0].batchSize, 2);
-  assert.match(text(renderer.toJSON()), /a chat holds one plan at a time/i);
-  unregister();
+  // The card is the panel's own, and it is on screen in the panel.
+  assert.equal(all(renderer, 'fleet-approval').length, 1);
+  const pending = getPendingInteractionRequests();
+  assert.equal(pending.length, 1);
+  const card = pending[0];
+  assert.equal(card.kind, 'plan-approval');
+  assert.equal(card.source, 'fleet-panel');
+  assert.equal(card.title, 'Upgrade nginx to 1.25');
+  assert.equal(card.steps?.length, 1);
+  const step = card.steps![0];
+  assert.equal(step.title, 'Upgrade nginx to 1.25');
+  assert.equal(step.invocation?.capabilityId, 'terminal.execute');
+  assert.equal(step.invocation?.args.command, 'apt-get install -y nginx=1.25.*');
+  // The card names the machines, so a group that gains one cannot widen the
+  // release behind the operator's back.
+  assert.deepEqual(step.hosts, ['h1', 'h2', 'h3']);
+
+  // The chat renders the 'huntian' source only, so this card stays in the panel.
+  assert.notEqual(card.source, 'huntian');
+
+  // Answering the card releases the release: the plan is approved and the run
+  // starts. The run stops at the bridge — a renderer test has no SSH — which
+  // is the last thing this test can reach.
+  await act(async () => {
+    answerFleetPanelInteraction(card.interactionId, { decisions: { [step.id]: 'approved' } });
+    await waitFor(() => getFleetPanelRolloutState().phase !== 'awaiting-approval');
+  });
+  assert.equal(getPendingInteractionRequests().length, 0);
+  const rollout = getFleetPanelRolloutState();
+  assert.equal(rollout.phase, 'failed');
+  assert.match(rollout.error ?? '', /bridge/i);
 });
 
 test('the history belongs to the environment it ran in', async () => {

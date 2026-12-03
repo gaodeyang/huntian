@@ -14,6 +14,7 @@ import type {
   InteractionAnswer,
   InteractionRequest,
   InteractionScope,
+  InteractionSource,
   InteractionStatus,
   PlanStepRolloutView,
   PlanStepView,
@@ -60,6 +61,14 @@ export interface PlanApprovalOptions {
   turnId?: string;
   scope?: InteractionScope;
   timeoutMs?: number;
+  /**
+   * Who raises the card.
+   *
+   * The chat raises it as `huntian`, so it renders in the chat's transcript.
+   * The fleet panel raises it as `fleet-panel`, so it renders in the panel —
+   * the same card, in the place the operator is looking.
+   */
+  source?: InteractionSource;
 }
 
 /** The card renders the rollout the step will walk, without the derived text. */
@@ -117,7 +126,7 @@ export function buildPlanApprovalRequest(
     // already-answered ids instantly (gate.ts findMirroredOutcome).
     interactionId: options.interactionId ?? `plan-approval_${plan.id}_${Date.now()}`,
     kind: 'plan-approval',
-    source: 'huntian',
+    source: options.source ?? 'huntian',
     backend: 'policy-ops',
     chatSessionId: plan.chatSessionId,
     ...(options.turnId ? { turnId: options.turnId } : {}),

@@ -378,7 +378,6 @@ export const esAiMessages: Messages = {
   'ai.fleet.abort': 'Interrumpir',
   'ai.fleet.rollback': 'Detener y revertir',
   'ai.fleet.finishedHint': 'Este despliegue ha terminado; permanece en el historial de la flota.',
-  'ai.fleet.planWaitingPrompt': 'He compuesto un despliegue de flota en el panel de flota. Presenta con plan_resume el plan que me espera, para que pueda aprobarlo.',
   'ai.fleet.rollbackPrompt': 'El despliegue de flota {runId} se ha detenido para revertir sus cambios. Propón con plan_propose las operaciones inversas para exactamente estos equipos, para que yo pueda aprobar la reversión: {hosts}.',
 
   // AI OpenCode
