@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   buildFleetRolloutPlan,
+  summarizeFleetStep,
   type FleetRolloutDraft,
 } from './fleetRolloutDraft';
 import { newFleetStepDraft, type FleetStepDraft } from '../../domain/fleetPipeline';
@@ -358,4 +359,70 @@ test('a step whose gate has no probe command is refused', () => {
   const [error] = result.errors;
   assert.equal(error.code, 'rollout-invalid');
   assert.match((error as { detail: string }).detail, /healthCheck\.command is required/);
+});
+
+test('the shape of a step is the facts the composer shows', () => {
+  const shape = summarizeFleetStep(
+    ['h1', 'h2', 'h3', 'h4', 'h5'],
+    { strategy: 'batch', batchSize: 2, onFailure: 'pause' },
+    host => `host-${host}`,
+  );
+
+  assert.equal(shape.hostCount, 5);
+  assert.equal(shape.strategy, 'batch');
+  // Five machines in batches of two make three batches.
+  assert.equal(shape.batchCount, 3);
+  assert.equal(shape.batchSize, 2);
+  assert.deepEqual(shape.canaryLabels, []);
+  assert.equal(shape.gateKind, 'none');
+  assert.equal(shape.onFailure, 'pause');
+});
+
+test('the shape names the canaries and the gate of a step', () => {
+  const shape = summarizeFleetStep(
+    ['h1', 'h2', 'h3'],
+    {
+      strategy: 'batch',
+      batchSize: 1,
+      canaryHosts: ['h1'],
+      healthCheck: { kind: 'command', command: 'curl -sf localhost/health' },
+      onFailure: 'rollback',
+    },
+    host => `host-${host}`,
+  );
+
+  // The canary is released on its own, so it is a batch of its own.
+  assert.deepEqual(shape.canaryLabels, ['host-h1']);
+  assert.equal(shape.batchCount, 3);
+  assert.equal(shape.gateKind, 'command');
+  assert.equal(shape.gateCommand, 'curl -sf localhost/health');
+  assert.equal(shape.onFailure, 'rollback');
+});
+
+test('a step that goes out all at once is one batch', () => {
+  const shape = summarizeFleetStep(
+    ['h1', 'h2', 'h3'],
+    { strategy: 'all', onFailure: 'continue' },
+    host => host,
+  );
+
+  assert.equal(shape.batchCount, 1);
+  assert.equal(shape.gateKind, 'none');
+});
+
+test('the shape of a frozen step is the shape the scheduler walks', () => {
+  const result = build();
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  const step = result.plan.steps[0];
+  const shape = summarizeFleetStep(
+    step.hosts,
+    step.rollout,
+    host => step.hostLabels?.[host] ?? host,
+  );
+
+  // The plan freezes the same layout the composer promised.
+  assert.equal(shape.batchCount, planRolloutBatches(step.hosts, step.rollout).length);
+  assert.deepEqual(shape.canaryLabels, ['web-01']);
 });

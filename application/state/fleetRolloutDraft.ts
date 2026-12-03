@@ -31,12 +31,15 @@ import {
 import type { FleetSelector } from '../../domain/fleetSelector';
 import type { FleetTarget } from '../../infrastructure/ai/harness/fleet/types';
 import {
+  clampBatchSize,
+  planRolloutBatches,
   validateRolloutShape,
   validateRolloutTargets,
 } from '../../infrastructure/ai/harness/orchestration/rollout';
 import type {
   HealthCheck,
   OpsPlan,
+  RolloutFailurePolicy,
   RolloutPolicy,
 } from '../../infrastructure/ai/harness/policy/planStore';
 
@@ -86,6 +89,57 @@ export interface FleetRolloutPlanContext {
   targets: readonly FleetTarget[];
   planId?: string;
   now?: () => number;
+}
+
+/**
+ * The shape of a frozen step, as facts rather than as a sentence.
+ *
+ * The panel renders these through i18n: a release is composed in the
+ * operator's language, while the harness's own one-liner is written for the
+ * agent's tools and the chat transcript.
+ */
+export interface FleetStepShape {
+  /** The machines the step runs on. */
+  hostCount: number;
+  /** The machines released first, by name. */
+  canaryLabels: string[];
+  strategy: 'all' | 'batch';
+  /** How many batches the step walks. */
+  batchCount: number;
+  /** The largest batch the step releases at once. */
+  batchSize: number;
+  /** What decides whether a machine is healthy between batches. */
+  gateKind: 'none' | 'exit-code' | 'command' | 'ask';
+  /** The probe of a 'command' gate. */
+  gateCommand: string;
+  onFailure: RolloutFailurePolicy;
+}
+
+/**
+ * The shape of a frozen step.
+ *
+ * The batches are counted with the harness's own planner, so the number the
+ * operator reads before approving is the number the scheduler walks.
+ */
+export function summarizeFleetStep(
+  hosts: readonly string[],
+  rollout: RolloutPolicy,
+  /** Host id → display name. The plan names machines; the reader wants names. */
+  label: (hostId: string) => string,
+): FleetStepShape {
+  const batches = planRolloutBatches(hosts, rollout);
+  const canary = batches.find(batch => batch.canary);
+  const check = rollout.healthCheck;
+  return {
+    hostCount: hosts.length,
+    canaryLabels: canary ? canary.hosts.map(host => label(host)) : [],
+    strategy: rollout.strategy,
+    batchCount: batches.length,
+    batchSize: clampBatchSize(rollout.batchSize),
+    gateKind: check ? check.kind : 'none',
+    gateCommand: check?.kind === 'command' ? check.command ?? '' : '',
+    onFailure: rollout.onFailure,
+  };
 }
 
 export type FleetRolloutPlanResult =

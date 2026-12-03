@@ -71,6 +71,18 @@ const inputClass =
   + 'placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring '
   + 'disabled:pointer-events-none disabled:opacity-50';
 
+/**
+ * The kind picker, in the card header.
+ *
+ * It does not use the shared input class: that one is full width, and a
+ * full-width select in the header row squeezes the title out of the row --
+ * the title is the name of the step, so it is the one thing that may not
+ * lose its place.
+ */
+const kindSelectClass =
+  'h-7 shrink-0 rounded-md border border-border/60 bg-background px-2 text-[11px] text-foreground '
+  + 'focus:outline-none focus:ring-1 focus:ring-ring';
+
 const labelClass = 'block text-[11px] font-medium text-muted-foreground';
 
 export function FleetPipelineEditor({
@@ -205,7 +217,7 @@ export function FleetPipelineEditor({
                 />
 
                 <select
-                  className={`${inputClass} h-7 w-[104px] shrink-0 py-0 text-[11px]`}
+                  className={`${kindSelectClass} w-[104px]`}
                   value={step.kind}
                   aria-label={t('vault.fleet.pipeline.kindLabel')}
                   onChange={event => patchStep(step.id, current => ({ ...current, kind: event.target.value as FleetStepKind }))}

@@ -196,7 +196,7 @@ test('an incomplete draft shows the harness verdict and cannot be sent', async (
   assert.equal(one(renderer, 'fleet-submit').props.disabled, true);
 });
 
-test('the preview is the one-line summary the approval card will show', async () => {
+test('the preview says the shape of the step in the words of the operator', async () => {
   const renderer = await mountPanel();
   await openComposer(renderer);
   await compose(renderer);
@@ -217,8 +217,11 @@ test('the preview is the one-line summary the approval card will show', async ()
   const summary = text(one(renderer, 'fleet-preview'));
   assert.match(summary, /3 host\(s\)/);
   assert.match(summary, /canary web-01/);
+  // The canary is a batch of its own, so three machines in twos make two.
+  assert.match(summary, /2 batch\(es\) of <=2/);
   assert.match(summary, /gate between batches: command/);
-  assert.match(summary, /on failure: pause/);
+  // The failure policy reads as the operator set it, not as the harness's word.
+  assert.match(summary, /on failure: Pause and wait for me/);
   assert.equal(one(renderer, 'fleet-submit').props.disabled, false);
 });
 

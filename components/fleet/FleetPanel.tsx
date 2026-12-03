@@ -46,6 +46,7 @@ import {
 } from '../../application/state/fleetTopologyStore';
 import {
   buildFleetRolloutPlan,
+  summarizeFleetStep,
   type FleetRolloutDraft,
   type FleetRolloutDraftError,
 } from '../../application/state/fleetRolloutDraft';
@@ -85,7 +86,6 @@ import {
 import { applyGroupDefaults, resolveGroupDefaults } from '../../domain/groupConfig';
 import { dispatchVaultHostGroupMove } from '../../domain/vaultHostDrag';
 import { buildFleetTargetsByIds } from '../../infrastructure/ai/harness/fleet/targetRegistry';
-import { describeRollout } from '../../infrastructure/ai/harness/orchestration/rollout';
 import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
 import type { GroupConfig, Host, ProxyProfile } from '../../types';
 import { VaultPageHeader, vaultSectionTitleClass } from '../vault/VaultPageHeader';
@@ -508,15 +508,36 @@ export function FleetPanel({
     // One line per step: the pipeline is what will be approved, so the preview
     // is the pipeline and not its first step.
     const lines = result.plan.steps.map((step, index) => {
-      const detail = describeRollout(
+      const shape = summarizeFleetStep(
         step.hosts,
         step.rollout,
         hostId => targets.find(target => target.hostId === hostId)?.label ?? hostId,
       );
-      return `${index + 1}. ${step.title}${detail ? ` — ${detail}` : ''}`;
+      const parts = [
+        t('vault.fleet.preview.hosts', { count: String(shape.hostCount) }),
+        ...(shape.canaryLabels.length
+          ? [t('vault.fleet.preview.canary', { labels: shape.canaryLabels.join(', ') })]
+          : []),
+        shape.strategy === 'batch'
+          ? t('vault.fleet.preview.batches', {
+              count: String(shape.batchCount),
+              size: String(shape.batchSize),
+            })
+          : t('vault.fleet.preview.all'),
+      ];
+      if (shape.gateKind !== 'none') {
+        const gate = shape.gateKind === 'command'
+          ? t('vault.fleet.preview.gate.command', { command: shape.gateCommand })
+          : t(`vault.fleet.gate.${shape.gateKind}`);
+        parts.push(t('vault.fleet.preview.gate', { gate }));
+      }
+      parts.push(t('vault.fleet.preview.onFailure', {
+        policy: t(`vault.fleet.onFailure.${shape.onFailure}`),
+      }));
+      return `${index + 1}. ${step.title} — ${parts.join(' · ')}`;
     });
     return { ok: true, errors: [], lines };
-  }, [draftErrorLines, rolloutDraft, targets]);
+  }, [draftErrorLines, rolloutDraft, t, targets]);
 
   const scopedRuns = useMemo(() => selectRunsInScope(runs, scope), [runs, scope]);
 
