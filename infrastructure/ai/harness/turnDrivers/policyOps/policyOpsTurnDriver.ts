@@ -86,7 +86,7 @@ import { createOperatorPermissionEngine } from '../../policy/operatorRules';
 import type { ActingContext } from '../../middleware/types';
 import { requestInteraction } from '../../../shared/interaction/gate';
 import { createFleetSessions } from '../../fleet/sessionRegistry';
-import type { FleetSessionProvider } from '../../fleet/sessionPool';
+import { createFleetSessionScope } from '../../orchestration/fleetScope';
 import type { RolloutGateRequest, StepSessionResolution } from '../../orchestration/waveScheduler';
 import type { MiddlewareBase } from '../../middleware/types';
 import { buildHuntianSystemPrompt } from './promptBuilder';
@@ -264,11 +264,31 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     context.selectedUserSkillSlugs,
   );
   const modelUserText = fitLargeUserInputForModel(trimmed, sessionId, ctx.toolOutputStore);
-  const getExecutorContext: () => ExecutorContext = context.getExecutorContext ?? (() => ({
-    sessions: context.terminalSessions as ExecutorContext['sessions'],
-    workspaceId: context.scopeType === 'workspace' ? context.scopeTargetId : undefined,
-    workspaceName: context.scopeType === 'workspace' ? context.scopeLabel : undefined,
-  }));
+  // The fleet's ephemeral sessions are scoped to this turn: a rollout that
+  // halts closes exactly the connections it dialed, never another chat's.
+  const fleetScope = createFleetSessionScope({
+    openSessions: () => context.terminalSessions as ExecutorContext['sessions'],
+    pool: () => createFleetSessions(),
+    signal,
+  });
+  // The turn's session scope: the user's own sessions plus the ones a rollout
+  // dialed for itself. The headless ones have to be in scope — a call whose
+  // session is outside the scope is refused before it runs, so a machine the
+  // rollout dialed would otherwise be unreachable.
+  const baseExecutorContext = context.getExecutorContext;
+  const getExecutorContext: () => ExecutorContext = baseExecutorContext
+    ? () => {
+      const base = baseExecutorContext();
+      return { ...base, sessions: [...base.sessions, ...fleetScope.dialedSessions()] };
+    }
+    : () => ({
+      sessions: [
+        ...(context.terminalSessions as ExecutorContext['sessions']),
+        ...fleetScope.dialedSessions(),
+      ],
+      workspaceId: context.scopeType === 'workspace' ? context.scopeTargetId : undefined,
+      workspaceName: context.scopeType === 'workspace' ? context.scopeLabel : undefined,
+    });
   // ask_user scope: a single-session scope names the machine the question is
   // about; multi-session scopes stay unscoped so the card does not mislead.
   const [singleSession] = context.terminalSessions;
@@ -341,13 +361,6 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     mcpPool?.snapshot() ?? EMPTY_EXTERNAL_TOOL_SNAPSHOT,
     pluginPool?.snapshot() ?? EMPTY_EXTERNAL_TOOL_SNAPSHOT,
   );
-  // The fleet's ephemeral sessions are scoped to this turn: a rollout that
-  // halts closes exactly the connections it dialed, never another chat's.
-  let fleetScope: FleetSessionProvider | undefined;
-  const fleetSessions = (): FleetSessionProvider | undefined => {
-    fleetScope ??= createFleetSessions();
-    return fleetScope;
-  };
   const toolsBundle = createPolicyOpsToolsBundle({
     bridge: huntianBridge,
     getExecutorContext,
@@ -382,28 +395,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       // credentials — no tab, and closed again when the rollout ends. A host
       // that is neither open nor in the vault is a HOST failure, never a plan
       // abort.
-      resolveSession: async (host): Promise<StepSessionResolution> => {
-        const sessions = getExecutorContext().sessions;
-        const match = sessions.find(session =>
-          session.sessionId === host
-          || session.hostId === host
-          || session.hostname === host
-          || session.label === host);
-        if (match) {
-          if (!match.connected) return { error: `session for ${host} is disconnected` };
-          return { sessionId: match.sessionId };
-        }
-        const pool = fleetSessions();
-        if (!pool) return { error: `no open terminal session for ${host}` };
-        const acquired = await pool.acquire(
-          { hostId: host, hostname: host, label: host },
-          { signal },
-        );
-        if (acquired.ok === false) return { error: acquired.message };
-        return { sessionId: acquired.session.sessionId };
-      },
+      resolveSession: async (host): Promise<StepSessionResolution> => fleetScope.resolve(host),
       releaseSessions: async () => {
-        await fleetScope?.releaseAll?.();
+        await fleetScope.releaseAll();
       },
       requestGateApproval: async (request: RolloutGateRequest): Promise<boolean> => {
         const answer = await requestInteraction({

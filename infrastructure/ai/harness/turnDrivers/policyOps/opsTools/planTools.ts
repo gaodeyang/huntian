@@ -40,27 +40,17 @@ import { requestPlanApproval, type PlanApprovalEvent } from '../../../policy/pla
 import type { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
 import type { AuditInput, AuditSink } from '../../../policy/auditLog';
 import { resolveFleetTargets } from '../../../fleet/targetRegistry';
-import type { FleetHostStatus } from '../../../fleet/types';
-import {
-  getFleetRolloutRegistry,
-  type FleetRolloutRegistry,
-  type RolloutControl,
-  type RolloutHostInit,
-  type RolloutEndPhase,
-} from '../../../fleet/rolloutRegistry';
+import type { FleetRolloutRegistry } from '../../../fleet/rolloutRegistry';
 import {
   MAX_ROLLOUT_BATCH_SIZE,
   validateRolloutShape,
   validateRolloutTargets,
 } from '../../../orchestration/rollout';
+import { executeFleetPlan } from '../../../orchestration/planExecution';
 import {
-  executePlan,
   planItems,
   type RolloutGateRequest,
   type StepSessionResolution,
-  type WaveHostOutcome,
-  type WaveSchedulerResult,
-  type WaveStepEvent,
 } from '../../../orchestration/waveScheduler';
 import type { ToolRunner } from '../toolExecutor';
 
@@ -296,138 +286,6 @@ function targetCount(plan: OpsPlan): number {
   return plan.steps.reduce((total, step) => total + Math.max(1, step.hosts.length), 0);
 }
 
-// --- live rollout registration ----------------------------------------------
-//
-// The scheduler runs inside this tool call, so nothing else in the turn can
-// reach it. Registering the rollout in the app-wide registry is what lets the
-// fleet capabilities and the rollout card watch it and pause / resume / abort
-// it from the outside — including from another chat session.
-
-interface LiveRollout {
-  runId: string;
-  control: RolloutControl;
-}
-
-/**
- * One run record per host task: a plan that runs the same machine in two steps
- * keeps two records, so the card can tell the steps apart. A plan that names no
- * host has no fleet story — nothing is registered and the scheduler runs
- * exactly as it did before fleets existed.
- */
-function beginRollout(
-  plan: OpsPlan,
-  chatSessionId: string,
-  registry: FleetRolloutRegistry,
-): LiveRollout | undefined {
-  const hosts: RolloutHostInit[] = [];
-  let groupPath: string | undefined;
-  for (const step of plan.steps) {
-    if (groupPath === undefined && step.group) groupPath = step.group;
-    for (const host of step.hosts) {
-      hosts.push({
-        hostId: host,
-        ...(step.hostLabels?.[host] ? { label: step.hostLabels[host] } : {}),
-        stepId: step.id,
-      });
-    }
-  }
-  if (hosts.length === 0) return undefined;
-  const control = registry.begin({
-    planId: plan.id,
-    title: plan.goal,
-    chatSessionId,
-    ...(groupPath ? { groupPath } : {}),
-    hosts,
-  });
-  return { runId: control.runId, control };
-}
-
-/**
- * How a machine's outcome lands in the run record.
- *
- * A machine that was put back is recorded as such: 'failed' would say it may
- * be half-changed, and it is not.
- */
-function hostStatusOf(outcome: WaveHostOutcome): FleetHostStatus {
-  switch (outcome) {
-    case 'done': return 'succeeded';
-    case 'failed': return 'failed';
-    case 'restored': return 'restored';
-    case 'restore-failed': return 'restore-failed';
-  }
-}
-
-/**
- * Mirrors the scheduler's per-host and gate events into the run record, which
- * is also where they reach the audit trail — the registry writes those records,
- * so a transition looks the same however it was caused.
- */
-function feedRollout(registry: FleetRolloutRegistry, runId: string, event: WaveStepEvent): void {
-  switch (event.type) {
-    case 'host-start':
-      if (event.host) {
-        registry.recordHostStart(
-          runId,
-          { hostId: event.host, stepId: event.stepId },
-          { batch: event.batch, canary: event.canary },
-        );
-      }
-      break;
-    case 'host-end':
-      if (event.host) {
-        registry.recordHostEnd(runId, { hostId: event.host, stepId: event.stepId }, {
-          status: hostStatusOf(event.status),
-          ...(event.reason ? { reason: event.reason } : {}),
-          ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
-        }, { batch: event.batch, canary: event.canary });
-      }
-      break;
-    case 'gate':
-      registry.recordGate(runId, {
-        stepId: event.stepId,
-        batch: event.batch,
-        kind: event.kind,
-        passed: event.passed,
-        ...(event.reason ? { reason: event.reason } : {}),
-      });
-      break;
-    // Step boundaries belong to the audit log, not to the run record.
-    default:
-      break;
-  }
-}
-
-function phaseFor(result: WaveSchedulerResult): RolloutEndPhase {
-  switch (result.status) {
-    case 'completed':
-      // It finished, but some machines did not — the history must say so.
-      return result.degraded.length > 0 ? 'failed' : 'completed';
-    case 'aborted':
-      return 'aborted';
-    case 'rollback-required':
-      return 'rolling_back';
-    case 'rolled-back':
-      // The restore command put the machines back; the release is closed out.
-      return 'rolled_back';
-    // 'paused' (a step failed and waits for a repair) and 'not-executable'.
-    default:
-      return 'failed';
-  }
-}
-
-/**
- * Closes the rollout out. Runs on the throw path too: a run left controllable
- * after the scheduler is gone would offer pause / resume on a dead rollout.
- */
-function endRollout(
-  registry: FleetRolloutRegistry,
-  rollout: LiveRollout | undefined,
-  result?: WaveSchedulerResult,
-): void {
-  if (!rollout) return;
-  registry.end(rollout.runId, result ? phaseFor(result) : 'failed');
-}
-
 function emitPlanSnapshot(
   deps: CreatePlanToolDeps,
   plan: OpsPlan,
@@ -515,64 +373,24 @@ async function approveAndExecute(
     if (!executor) {
       return `${outcome.summary}\n\nPlan approved but no tool runner is available in this turn; execution did not start.`;
     }
-    const registry = deps.rollouts ?? getFleetRolloutRegistry();
-    const rollout = beginRollout(final, deps.chatSessionId, registry);
     const turnSignal = toolOptions.abortSignal ?? new AbortController().signal;
-    const onStepEvent = (event: WaveStepEvent): void => {
-      if (rollout) feedRollout(registry, rollout.runId, event);
-      if (!audit) return;
-      switch (event.type) {
-        case 'step-start':
-          auditRecord({
-            kind: 'step-start',
-            planId: event.planId,
-            stepId: event.stepId,
-            ...(event.title ? { message: event.title } : {}),
-            ...(event.capabilityId ? { capabilityId: event.capabilityId } : {}),
-          });
-          break;
-        case 'step-end':
-          auditRecord({
-            kind: 'step-end',
-            planId: event.planId,
-            stepId: event.stepId,
-            ...(event.status ? { status: event.status } : {}),
-            ...(event.reason ? { message: event.reason } : {}),
-            ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
-          });
-          break;
-        // Per-host and gate transitions are audited by the rollout registry,
-        // which sees them however they were caused — see feedRollout.
-        default:
-          break;
-      }
-    };
-    let result: WaveSchedulerResult | undefined;
-    try {
-      result = await executePlan(final.id, {
-        runner: executor,
-        stepMessages: toolOptions.messages ?? [],
-        emit: deps.emit,
-        chatSessionId: deps.chatSessionId,
-        turnId: deps.turnId ?? '',
-        permissionMode: deps.permissionMode,
-        // The turn's abort and an abort raised from outside the turn (a fleet
-        // capability, the rollout card) are one signal as far as the scheduler
-        // is concerned.
-        signal: rollout ? AbortSignal.any([turnSignal, rollout.control.signal]) : turnSignal,
-        planStore: store,
-        ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
-        ...(deps.maxConcurrency !== undefined ? { maxConcurrency: deps.maxConcurrency } : {}),
-        ...(deps.requestGateApproval ? { requestGateApproval: deps.requestGateApproval } : {}),
-        ...(deps.releaseSessions ? { releaseSessions: deps.releaseSessions } : {}),
-        ...(rollout
-          ? { waitWhilePaused: (signal: AbortSignal) => rollout.control.waitWhilePaused(signal) }
-          : {}),
-        ...(rollout || audit ? { onStepEvent } : {}),
-      });
-    } finally {
-      endRollout(registry, rollout, result);
-    }
+    const { result } = await executeFleetPlan(final, {
+      runner: executor,
+      store,
+      chatSessionId: deps.chatSessionId,
+      turnId: deps.turnId ?? '',
+      permissionMode: deps.permissionMode,
+      signal: turnSignal,
+      stepMessages: toolOptions.messages ?? [],
+      emit: deps.emit,
+      ...(deps.rollouts ? { registry: deps.rollouts } : {}),
+      ...(audit ? { audit } : {}),
+      ...(deps.turnId ? { auditTurnId: deps.turnId } : {}),
+      ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
+      ...(deps.maxConcurrency !== undefined ? { maxConcurrency: deps.maxConcurrency } : {}),
+      ...(deps.requestGateApproval ? { requestGateApproval: deps.requestGateApproval } : {}),
+      ...(deps.releaseSessions ? { releaseSessions: deps.releaseSessions } : {}),
+    });
     emitPlanSnapshot(deps, store.getById(final.id) ?? final, result.status === 'completed' ? 'completed' : 'running');
     return `${outcome.summary}\n\n${result.summary}`;
   }

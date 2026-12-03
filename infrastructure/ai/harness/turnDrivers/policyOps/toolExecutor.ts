@@ -22,10 +22,11 @@ import {
 } from '../../../aiChatStreamingSupport';
 import { resolveCapabilityId } from '../../permissionGrants';
 import { previewToolResult } from '../../toolResultDedup';
+import type { AgentToolSpec } from '../../capabilityTools';
+import type { ExternalToolBinding } from '../../externalTools/types';
 import type { MiddlewareChain } from '../../middleware/chain';
 import type { ActingContext, ActingOutcome } from '../../middleware/types';
 import type { PlanGrantKey } from '../../policy/permissionEngine';
-import type { PolicyOpsToolsBundle } from './opsTools';
 
 export interface RunnerToolCall {
   toolCallId: string;
@@ -37,9 +38,29 @@ export interface RunnerToolCall {
   plan?: PlanGrantKey;
 }
 
+/**
+ * The slice of a tools bundle the runner needs.
+ *
+ * The chat's bundle is the whole policy-ops surface — the model-facing meta
+ * tools, the equipped-tool set, the live external pool. A plan that nobody
+ * asked a model about needs none of that: the fleet panel's bundle is the
+ * catalog alone, so the runner can replay a frozen invocation without a
+ * model, a memory or an approval gate in the way.
+ */
+export interface RunnerToolsBundle {
+  toolsContext: Record<string, AgentToolContext>;
+  specByToolName: Map<string, AgentToolSpec>;
+  /** The callable tool map for the current equipped set. */
+  buildTools(): Record<string, unknown>;
+  /** The tool exists (a catalog capability, or a harness meta tool). */
+  isKnownTool(toolName: string): boolean;
+  externalBindingFor?(toolName: string): ExternalToolBinding | undefined;
+  externalToolNameForCapability?(capabilityId: string): string | undefined;
+}
+
 export interface ToolRunnerDeps {
   chain: MiddlewareChain;
-  toolsBundle: PolicyOpsToolsBundle;
+  toolsBundle: RunnerToolsBundle;
   signal: AbortSignal;
   chatSessionId: string;
   turnId: string;

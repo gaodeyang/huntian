@@ -53,14 +53,11 @@ import {
 } from '../policy/planStore';
 import { DEFAULT_FLEET_MAX_CONCURRENCY } from '../fleet/sessionPool';
 import { mapWithConcurrency } from '../fleet/semaphore';
+import type { StepSessionResolution } from './fleetScope';
 import { planRolloutBatches, type RolloutBatch } from './rollout';
 import type { ToolRunner } from '../turnDrivers/policyOps/toolExecutor';
 
-export interface StepSessionResolution {
-  sessionId?: string;
-  /** Present when no session could be acquired — becomes the host failure reason. */
-  error?: string;
-}
+export type { StepSessionResolution } from './fleetScope';
 
 /** Step-boundary sink — the driver maps these onto audit records (spec.md §3.1). */
 export interface WaveStepBoundaryEvent {
