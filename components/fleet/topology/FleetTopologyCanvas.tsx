@@ -407,11 +407,16 @@ function TopologyFlow({
         data-testid="fleet-topology-canvas"
       >
         {!hasHosts ? (
-          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-muted-foreground">
+          <div className="absolute inset-0 flex items-center justify-center px-4 text-center text-xs text-muted-foreground">
             {t('vault.fleet.topology.empty')}
           </div>
         ) : (
+          // React Flow pins its own root to `height: 100%`. The canvas is a flex
+          // item whose main size is indefinite, so that percentage resolves to 0
+          // and the whole graph collapses behind `overflow: hidden`. Filling the
+          // canvas outright keeps the graph visible at any panel height.
           <ReactFlow
+            className="!absolute !inset-0 !h-auto"
             nodes={nodes}
             edges={edges}
             nodeTypes={NODE_TYPES}
