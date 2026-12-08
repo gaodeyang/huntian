@@ -134,7 +134,7 @@ test('every fleet write tool the catalog exposes is exempt from the plan gate', 
   const fleetWrites = sidebarToolSpecs.filter(
     spec => spec.capabilityId.startsWith('fleet.') && spec.policy.write,
   );
-  assert.equal(fleetWrites.length, 4);
+  assert.equal(fleetWrites.length, 5);
   for (const spec of fleetWrites) {
     assert.ok(PLAN_MODE_EXEMPT_TOOLS.has(spec.toolName), `${spec.toolName} would be gated mid-rollout`);
   }

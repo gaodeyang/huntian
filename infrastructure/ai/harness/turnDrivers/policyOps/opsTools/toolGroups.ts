@@ -219,6 +219,16 @@ export const BUILTIN_TOOL_GROUPS: readonly ToolGroup[] = Object.freeze([
     ],
     enabled: true,
   },
+  {
+    id: 'fleet.architecture',
+    label: 'Fleet architecture documents',
+    scope: 'meta',
+    capabilityIds: [
+      'fleet.architecture.list',
+      'fleet.architecture.set',
+    ],
+    enabled: true,
+  },
 ] as const);
 
 /** Ids of the built-in meta groups, in declaration order. */

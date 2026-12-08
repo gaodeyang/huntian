@@ -164,7 +164,7 @@ function cardChannel(
   };
 }
 
-const APPROVE_ALL = { decisions: { s1: 'approved' } };
+const APPROVE_ALL = { decisions: { s1: 'approved' as const } };
 
 // --- the tests -------------------------------------------------------------------
 
@@ -416,7 +416,7 @@ test('a deferred card leaves the release waiting and nothing runs', async () => 
 test('a rejected card closes the release without touching a machine', async () => {
   _resetFleetPanelControllerForTests();
   const executions: Array<{ sessionId: string; command: string }> = [];
-  const cards = cardChannel([{ decisions: { s1: 'rejected' } }]);
+  const cards = cardChannel([{ decisions: { s1: 'rejected' as const } }]);
 
   await startFleetPanelRollout(draft(), {
     targets: TARGETS,

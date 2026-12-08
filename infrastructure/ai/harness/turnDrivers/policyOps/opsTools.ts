@@ -200,6 +200,15 @@ export interface CreatePolicyOpsToolsInput {
    * contract does not know would kill the projection (`unavailable`).
    */
   delegated?: boolean;
+  /**
+   * A turn nobody is watching: the questions and the plan proposals are left
+   * out of the surface.
+   *
+   * Both of those need a human — a question needs a transcript to be answered
+   * in, and a proposal needs a plan store the operator is watching. A turn
+   * with neither has to report instead of asking.
+   */
+  noQuestions?: boolean;
 }
 
 export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): PolicyOpsToolsBundle {
@@ -270,14 +279,17 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
 
   // Delegated plugin-host turns project the contract surface only: the host
   // cannot render meta-tool activity, so none of them is created or exposed.
+  // An unattended turn keeps the bookkeeping tools but drops the two that
+  // need a human to answer them.
+  const noQuestions = input.noQuestions === true;
   const metaTools: Record<string, AgentToolsBundle['tools'][string]> = delegated ? {} : {
-    [ASK_USER_TOOL_NAME]: askUser,
+    ...(noQuestions ? {} : { [ASK_USER_TOOL_NAME]: askUser }),
     [RESET_EQUIPPED_TOOLS_NAME]: resetEquipped,
     [LIST_EQUIPPED_TOOLS_NAME]: listEquipped,
     [TODO_WRITE_TOOL_NAME]: todoWrite,
     [TODO_READ_TOOL_NAME]: todoRead,
-    ...(planPropose ? { [PLAN_PROPOSE_TOOL_NAME]: planPropose } : {}),
-    ...(planResume ? { [PLAN_RESUME_TOOL_NAME]: planResume } : {}),
+    ...(!noQuestions && planPropose ? { [PLAN_PROPOSE_TOOL_NAME]: planPropose } : {}),
+    ...(!noQuestions && planResume ? { [PLAN_RESUME_TOOL_NAME]: planResume } : {}),
     ...(memoryPropose ? { [MEMORY_PROPOSE_TOOL_NAME]: memoryPropose } : {}),
     ...(memoryUpdate ? { [MEMORY_UPDATE_TOOL_NAME]: memoryUpdate } : {}),
     ...(memoryRecall ? { [MEMORY_RECALL_TOOL_NAME]: memoryRecall } : {}),
@@ -346,12 +358,12 @@ export function createPolicyOpsToolsBundle(input: CreatePolicyOpsToolsInput): Po
       .map(externalToolDeclaration);
     return [
       ...buildToolDeclarations(activeSpecs),
-      askUserDeclaration(),
+      ...(noQuestions ? [] : [askUserDeclaration()]),
       resetEquippedToolsDeclaration(),
       listEquippedToolsDeclaration(),
       todoWriteDeclaration(),
       todoReadDeclaration(),
-      ...(planPropose ? [planProposeDeclaration(), planResumeDeclaration()] : []),
+      ...(!noQuestions && planPropose ? [planProposeDeclaration(), planResumeDeclaration()] : []),
       ...(memoryPropose
         ? [memoryProposeDeclaration(), memoryUpdateDeclaration(), memoryRecallDeclaration(), skillProposeDeclaration()]
         : []),

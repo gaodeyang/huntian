@@ -27,10 +27,20 @@ export interface BackendDescriptor {
   readonly isExternalAgent: boolean;
 }
 
+/**
+ * The builtin agent's id.
+ *
+ * It is the key the operator's per-agent settings are filed under — the
+ * provider and model maps both carry it — so any code that has to answer
+ * "which provider does the builtin agent run on" reads it from here rather
+ * than spelling the string out.
+ */
+export const BUILTIN_POLICY_OPS_AGENT_ID = 'huntian';
+
 const DESCRIPTORS: Record<AgentBackend, BackendDescriptor> = {
   'policy-ops': {
     backend: 'policy-ops',
-    agentId: 'huntian',
+    agentId: BUILTIN_POLICY_OPS_AGENT_ID,
     displayName: '浑天 huntian-AI',
     description: 'Policy-executing operations agent',
     label: 'policy-ops',

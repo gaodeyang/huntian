@@ -10,6 +10,8 @@ import { classifyDistroId } from '../../domain/host';
 import type { HostInfoBarTitleMode } from '../../domain/models';
 import { terminalReconnectRegistry } from '../../application/state/terminalReconnectRegistry';
 import { useNetworkDeviceModeSuggestion } from '../../application/state/useNetworkDeviceModeSuggestion';
+import { useArchitectureWindowForWindow } from '../../application/state/architectureWindowsStore';
+import ArchitectureWindowStatusBar from '../fleet/architecture/ArchitectureWindowStatusBar';
 import { isPluginHostProtocol } from '../../domain/pluginConnection';
 import { OSC7_SETUP_TARGETS } from './osc7Setup';
 import PasswordCredentialPicker from './PasswordCredentialPicker';
@@ -535,6 +537,11 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
   const [compactActionsOpen, setCompactActionsOpen] = useState(false);
   const compactActionsRef = useRef<HTMLDivElement | null>(null);
   const compactActionsButtonRef = useRef<HTMLButtonElement | null>(null);
+  // A machine of an architecture run is being configured in this window, so the
+  // window says so at its top. The bar sits outside the terminal body, which
+  // keeps every offset inside the body — the gutter, the search bar — exactly
+  // where it was.
+  const architectureTask = useArchitectureWindowForWindow(sessionId, host?.id);
   useEffect(() => {
     if (!compactActionsOpen) return;
 
@@ -733,7 +740,7 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
         }}
         className={cn(
           "relative h-full w-full flex min-h-0 overflow-hidden",
-          isComposeBarOpen && !inWorkspace && "flex-col"
+          (isComposeBarOpen && !inWorkspace) || architectureTask ? "flex-col" : ""
         )}
         style={{
           ...terminalPreviewVars,
@@ -770,7 +777,10 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
         )}
         <div
           ref={compactActionsRef}
-          className="absolute left-0 right-0 top-0 z-20 pointer-events-none"
+          className={cn(
+            "absolute left-0 right-0 z-20 pointer-events-none",
+            architectureTask ? "top-6" : "top-0",
+          )}
           onMouseDownCapture={handleTopOverlayMouseDownCapture}
         >
           {(() => {
@@ -1146,6 +1156,10 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
             </div>
           )}
         </div>
+
+        {architectureTask ? (
+          <ArchitectureWindowStatusBar task={architectureTask} />
+        ) : null}
 
         <div
           className={cn(

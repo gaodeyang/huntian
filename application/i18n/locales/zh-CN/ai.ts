@@ -321,6 +321,7 @@ export const zhCNAiMessages: Messages = {
   'ai.plan.groupLabel': '主机组',
   'ai.plan.rolloutLabel': '发布策略',
   'ai.plan.dependsOnLabel': '依赖于',
+  'ai.plan.agentLabel': '由浑天配置',
   'ai.plan.restoreLabel': '备份与还原',
   'ai.plan.restoreBackupLabel': '备份',
   'ai.plan.restoreCommandLabel': '还原命令',

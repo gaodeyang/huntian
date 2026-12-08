@@ -24,6 +24,22 @@ export interface PermissionMiddlewareOptions {
   backend?: AgentBackend;
   /** Audit hook: fires for every final decision (allow, deny, ask resolution). */
   onDecision?: (ctx: ActingContext, event: PermissionDecisionEvent) => void;
+  /**
+   * What the operator already approved, for a turn nobody is watching.
+   *
+   * A call inside the scope is allowed without a card, and a call outside it is
+   * refused rather than asked — there is nobody to ask. The scope is the whole
+   * authority: without it, every write asks, and a turn with no transcript to
+   * render the card in would wait for an answer that never comes.
+   */
+  scopeGrant?: {
+    planId: string;
+    stepId: string;
+    /** The machine the turn may touch. */
+    hostId: string;
+    /** The capabilities it may use on it. */
+    capabilityIds: readonly string[];
+  };
 }
 
 function denial(reason: string): ActingOutcome {
@@ -32,6 +48,21 @@ function denial(reason: string): ActingOutcome {
     isError: true,
     preview: reason,
   };
+}
+
+/**
+ * Whether a call is inside the approved scope.
+ *
+ * The machine is matched on the host the call resolved to, and the capability
+ * on the id the call was made under: a turn may use the capabilities it was
+ * given, on the machine it was given, and nothing else.
+ */
+function isInsideScope(
+  scopeGrant: NonNullable<PermissionMiddlewareOptions['scopeGrant']>,
+  ctx: ActingContext,
+): boolean {
+  if (ctx.call.target?.hostId !== scopeGrant.hostId) return false;
+  return scopeGrant.capabilityIds.includes(ctx.call.capabilityId);
 }
 
 /**
@@ -49,6 +80,7 @@ export function createPermissionMiddleware(options: PermissionMiddlewareOptions)
     engine,
     requestApproval = defaultRequestApproval,
     backend = 'policy-ops',
+    scopeGrant,
   } = options;
 
   return {
@@ -74,6 +106,27 @@ export function createPermissionMiddleware(options: PermissionMiddlewareOptions)
       }
 
       if (decision.behavior === 'ask') {
+        // An approved scope settles the question the operator already answered:
+        // the card said "this machine", so a call on that machine is allowed.
+        if (scopeGrant) {
+          // A self-check ask is bypass-immune: no scope may satisfy it. There
+          // is nobody to ask, so it is refused rather than asked.
+          if (decision.source === 'self-check') {
+            options.onDecision?.(ctx, { decision });
+            return denial(decision.reason);
+          }
+          if (isInsideScope(scopeGrant, ctx)) {
+            const settled = { ...decision, behavior: 'allow' as const, source: 'plan-grant' as const };
+            options.onDecision?.(ctx, { decision: settled });
+            return next();
+          }
+          options.onDecision?.(ctx, { decision });
+          return denial(
+            `This turn may only work on the machine the plan approved (${scopeGrant.hostId}), `
+            + `using ${scopeGrant.capabilityIds.join(', ')}.`,
+          );
+        }
+
         const approved = await requestApproval(
           ctx.call.toolCallId,
           ctx.call.toolName,

@@ -268,6 +268,34 @@ test('tool turn executes the tool, appends the result, and calls the model again
   assert.equal(secondPrompt[secondPrompt.length - 2].role, 'assistant');
 });
 
+test('a turn that stops asking for tools is not step-limited', async () => {
+  const { result } = await runLoop([textTurn('All done.')]);
+
+  assert.equal(result.reason, 'completed');
+  assert.equal(result.stepLimitReached, false);
+});
+
+test('a turn that runs out of steps says so', async () => {
+  // The model keeps asking for tools, so the turn never finished — it ran out
+  // of budget. A caller that reports the turn's outcome has to be able to
+  // tell that apart from a turn the model ended itself.
+  const bundle = makeBundle(
+    [makeSpec('terminal_execute')],
+    { terminal_execute: { execute: async () => 'ok' } },
+  );
+  const { result, stepCount } = await runLoop(
+    [
+      toolCallTurn([{ toolCallId: 'call-1', toolName: 'terminal_execute', input: '{"command":"ls"}' }]),
+      toolCallTurn([{ toolCallId: 'call-2', toolName: 'terminal_execute', input: '{"command":"ls"}' }]),
+    ],
+    { bundle, maxSteps: 2 },
+  );
+
+  assert.equal(result.reason, 'completed');
+  assert.equal(stepCount(), 2);
+  assert.equal(result.stepLimitReached, true);
+});
+
 test('every tool-call keeps a paired tool-result, including for parallel calls', async () => {
   const bundle = makeBundle(
     [makeSpec('echo')],

@@ -52,6 +52,34 @@ export interface HealthCheck {
 }
 
 /**
+ * The work a step hands to the agent, when the step is an agent step rather
+ * than a command.
+ *
+ * A command step freezes one invocation and the scheduler replays it on every
+ * machine of the step. An agent step has no command to replay: it freezes
+ * what the machine is expected to look like, and the agent works out how to
+ * get there. The expectation is still frozen — editing it voids the approval
+ * exactly as editing a command does — and the machine is still named, so an
+ * approval covers one machine and not the other.
+ *
+ * `requirements` holds the expectation as the operator reads it, one line per
+ * requirement. The machine-readable form lives in the step's invocation, which
+ * is what the approval hashes.
+ */
+export interface PlanStepAgent {
+  /** Which kind of agent work this step is. */
+  kind: 'architecture';
+  /** The business the machine serves. */
+  unitId: string;
+  /** The business, as the operator named it. */
+  unitName: string;
+  /** What the machine does for the business. */
+  role: string;
+  /** What the machine is expected to have, one line per requirement. */
+  requirements: string[];
+}
+
+/**
  * The automatic restore pair of a step (spec.md §3.3).
  *
  * The backup runs on the machine before the change; the restore runs on it
@@ -109,6 +137,8 @@ export interface PlanStep {
   rollout?: RolloutPolicy;
   /** The automatic restore pair; absent means "nothing is undone automatically". */
   restore?: PlanStepRestore;
+  /** Present when the agent does the work rather than a command. */
+  agent?: PlanStepAgent;
 }
 
 export interface OpsPlan {
@@ -152,12 +182,12 @@ export async function invocationHash(invocation: PlanStepInvocation): Promise<st
 
 /**
  * True when an edit changes something the approval froze: the call, the target
- * machines, the rollout shape, or the restore pair. All four are what the user
- * read on the card, so all four void the step's grants and send it back
- * through approval.
+ * machines, the rollout shape, the restore pair, or the expectation an agent
+ * step hands over. All five are what the user read on the card, so all five
+ * void the step's grants and send it back through approval.
  */
 export function changesFrozenExecution(
-  step: Pick<PlanStep, 'invocation' | 'hosts' | 'rollout' | 'restore'>,
+  step: Pick<PlanStep, 'invocation' | 'hosts' | 'rollout' | 'restore' | 'agent'>,
   patch: Partial<Omit<PlanStep, 'id' | 'status'>>,
 ): boolean {
   return (patch.invocation !== undefined
@@ -167,7 +197,9 @@ export function changesFrozenExecution(
     || (patch.rollout !== undefined
       && canonicalJson(patch.rollout) !== canonicalJson(step.rollout ?? null))
     || (patch.restore !== undefined
-      && canonicalJson(patch.restore) !== canonicalJson(step.restore ?? null));
+      && canonicalJson(patch.restore) !== canonicalJson(step.restore ?? null))
+    || (patch.agent !== undefined
+      && canonicalJson(patch.agent) !== canonicalJson(step.agent ?? null));
 }
 
 /** The probe a `command` health gate freezes alongside the step's own call. */

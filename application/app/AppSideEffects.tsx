@@ -45,6 +45,18 @@ import {
   setFleetTargetIdResolver,
   setFleetTargetResolver,
 } from '../../infrastructure/ai/harness/fleet/targetRegistry';
+import { setArchitectureDocumentWriter } from '../../infrastructure/ai/harness/fleet/architectureRegistry';
+import {
+  ARCHITECTURE_WINDOW_CONNECT_TIMEOUT_MS,
+  ARCHITECTURE_WINDOW_POLL_MS,
+  setArchitectureWindowOpener,
+  type ArchitectureWindowResult,
+} from '../state/architectureWindowOpener';
+import {
+  getArchitectures,
+  requestArchitectureOpen,
+  saveArchitectureDocument,
+} from '../state/architectureStore';
 import {
   setFleetHostSource,
   type FleetHostInfo,
@@ -1471,6 +1483,23 @@ export function AppSideEffects() {
     };
   }, []);
 
+  // The architecture declarations the conversation produces. The store lives
+  // in the application layer, so the harness writes through the writer
+  // registered here rather than reaching into the store itself. A declaration
+  // written by the conversation asks the panel to open it, so the operator
+  // reads the document that was agreed rather than the one they last typed.
+  useEffect(() => {
+    setArchitectureDocumentWriter({
+      list: () => getArchitectures(),
+      save: (declaration) => {
+        const saved = saveArchitectureDocument(declaration);
+        requestArchitectureOpen(saved.id);
+        return saved;
+      },
+    });
+    return () => setArchitectureDocumentWriter(undefined);
+  }, []);
+
   // The fleet's view of a machine. The app owns the vault and the
   // credentials, so the harness asks for the connection facts instead of
   // reaching into either. `useEffectEvent` keeps the registration stable
@@ -1636,6 +1665,48 @@ export function AppSideEffects() {
     }
     return sessionId;
   }, [handleConnectToHost, renameSessionInline]);
+
+  // The window an architecture run works in. The app owns the tabs and the
+  // connections, so the executor asks for one here instead of opening a tab
+  // itself. The connection is asynchronous — the tab appears straight away and
+  // the SSH handshake lands later — so the window is only handed over once
+  // the session says it is connected. A machine that never connects is that
+  // machine's problem: the opener reports the failure and the run moves on.
+  const openArchitectureWindow = useEffectEvent(async (
+    host: Host,
+    options?: { timeoutMs?: number },
+  ): Promise<ArchitectureWindowResult> => {
+    const label = host.label || host.hostname;
+    const sessionId = handleConnectToHost(host);
+    if (!sessionId) return { error: `Could not open a window for "${label}".` };
+    const deadline = Date.now() + (options?.timeoutMs ?? ARCHITECTURE_WINDOW_CONNECT_TIMEOUT_MS);
+    // A tab is a piece of React state, so it reaches the session list one
+    // render after it is created. The wait is before the first look rather
+    // than after it: a tab that has not been drawn yet is not a closed tab.
+    let seen = false;
+    while (Date.now() < deadline) {
+      await new Promise<void>(resolve => { setTimeout(resolve, ARCHITECTURE_WINDOW_POLL_MS); });
+      const session = sessionsRef.current.find(candidate => candidate.id === sessionId);
+      if (!session) {
+        // The tab was there and is gone: the operator closed it. A tab that
+        // has never been there is a window that never opened, and the
+        // deadline is what settles it.
+        if (seen) return { error: `The window for "${label}" closed before it connected.` };
+        continue;
+      }
+      seen = true;
+      if (session.status === 'connected') return { sessionId };
+      if (session.status === 'disconnected') {
+        return { error: `The window for "${label}" could not connect.` };
+      }
+    }
+    return { error: `The window for "${label}" did not connect in time.` };
+  });
+
+  useEffect(() => {
+    setArchitectureWindowOpener({ open: openArchitectureWindow });
+    return () => setArchitectureWindowOpener(undefined);
+  }, []);
 
   const openHostForVaultAgent = useCallback((host: Host, isExternalMcpCall: boolean, options?: { workspaceId?: string }) => {
     const target = resolveAgentHostWorkspace(options?.workspaceId, activeTabStore.getActiveTabId(), workspaces.map(workspace => workspace.id));

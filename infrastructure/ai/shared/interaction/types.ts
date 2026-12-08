@@ -101,6 +101,22 @@ export interface PlanStepRestoreView {
   restoreCommand: string;
 }
 
+/**
+ * The expectation an agent step hands over, as the operator reads it.
+ *
+ * A command step shows the command it will run. An agent step has no command:
+ * it shows what the machine is expected to look like, and the agent works out
+ * how to get there. The lines are the operator's own requirements, one per
+ * line, and they are what the approval covers.
+ */
+export interface PlanStepAgentView {
+  kind: 'architecture';
+  unitId: string;
+  unitName: string;
+  role: string;
+  requirements: string[];
+}
+
 export interface PlanStepView {
   id: string;
   title: string;
@@ -115,6 +131,8 @@ export interface PlanStepView {
   invocation?: PlanStepInvocationView;
   rollout?: PlanStepRolloutView;
   restore?: PlanStepRestoreView;
+  /** Present when the agent does the work rather than a command. */
+  agent?: PlanStepAgentView;
 }
 
 /** The machine the question is about — same scope key the memory store uses. */

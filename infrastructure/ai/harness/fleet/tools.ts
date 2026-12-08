@@ -13,6 +13,13 @@
  */
 
 import {
+  parseArchitectureDocument,
+  serializeArchitectureDocument,
+  type ArchitectureDocumentError,
+} from '../../../../domain/architectureDocument';
+import type { ArchitectureDeclaration } from '../../../../domain/models/architecture';
+import { getArchitectureDocumentWriter } from './architectureRegistry';
+import {
   getFleetRolloutRegistry,
   type FleetRolloutRegistry,
   type RolloutSnapshot,
@@ -23,6 +30,8 @@ import type { FleetHostStatus, FleetTarget } from './types';
 /** Why a fleet tool did nothing — the model gets this instead of a result. */
 export interface FleetToolError {
   error: string;
+  /** What is wrong with a document, when the document is what went wrong. */
+  errors?: ArchitectureDocumentError[];
 }
 
 /** Per-host view for the model: no stdout/stderr, which a plan-driven rollout carries with the step's own tool result. */
@@ -96,6 +105,30 @@ export interface FleetRolloutBrief {
   hostCount: number;
   succeeded: number;
   failed: number;
+}
+
+/** One architecture declaration, as the model sees it. */
+export interface FleetArchitectureView {
+  id: string;
+  name: string;
+  version: number;
+  unitCount: number;
+  assetCount: number;
+  /** The document itself, so a declaration can be revised rather than started over. */
+  yaml: string;
+}
+
+export interface FleetArchitectureListView {
+  declarations: FleetArchitectureView[];
+}
+
+export interface FleetArchitectureSetView {
+  ok: true;
+  id: string;
+  name: string;
+  version: number;
+  unitCount: number;
+  assetCount: number;
 }
 
 export interface FleetToolRequest {
@@ -202,10 +235,68 @@ export function executeFleetTargetsResolve(
   };
 }
 
+/** The architecture declarations the operator keeps, as the model sees them. */
+export function executeFleetArchitectureList(): FleetArchitectureListView | FleetToolError {
+  const writer = getArchitectureDocumentWriter();
+  if (!writer) {
+    return { error: 'Architecture documents are unavailable in this environment.' };
+  }
+  return { declarations: writer.list().map(architectureView) };
+}
+
+/**
+ * Keeps an architecture document the conversation settled.
+ *
+ * The document is parsed here, before anything is written: a document with a
+ * problem is not kept at all, and the errors come back with the path that
+ * holds each one, so the model can fix the document and send it again rather
+ * than leaving the operator with half of what was written.
+ */
+export function executeFleetArchitectureSet(
+  args: Record<string, unknown>,
+): FleetArchitectureSetView | FleetToolError {
+  const yaml = text(args, 'yaml');
+  if (!yaml) {
+    return { error: 'yaml is required: the architecture document, as YAML.' };
+  }
+  const writer = getArchitectureDocumentWriter();
+  if (!writer) {
+    return { error: 'Architecture documents are unavailable in this environment.' };
+  }
+  const declarationId = text(args, 'declarationId');
+  const parsed = parseArchitectureDocument(yaml, declarationId ? { id: declarationId } : {});
+  if (parsed.ok === false) {
+    return {
+      error: `The architecture document has ${parsed.errors.length} problem(s), so nothing was kept.`
+        + ' Fix the path each error names and send the document again.',
+      errors: parsed.errors,
+    };
+  }
+  const saved = writer.save(parsed.declaration);
+  return {
+    ok: true,
+    id: saved.id,
+    name: saved.name,
+    version: saved.version,
+    unitCount: saved.units.length,
+    assetCount: saved.units.reduce((total, unit) => total + unit.assets.length, 0),
+  };
+}
+
+function architectureView(declaration: ArchitectureDeclaration): FleetArchitectureView {
+  return {
+    id: declaration.id,
+    name: declaration.name,
+    version: declaration.version,
+    unitCount: declaration.units.length,
+    assetCount: declaration.units.reduce((total, unit) => total + unit.assets.length, 0),
+    yaml: serializeArchitectureDocument(declaration),
+  };
+}
+
 export function executeFleetRolloutStatus(
   request: FleetToolRequest,
-): FleetRolloutView | FleetRolloutHistoryView | FleetToolError {
-  const registry = request.registry ?? getFleetRolloutRegistry();
+): FleetRolloutView | FleetRolloutHistoryView | FleetToolError {  const registry = request.registry ?? getFleetRolloutRegistry();
   const runId = text(request.args, 'runId');
   const planId = text(request.args, 'planId');
   const limit = count(request.args, 'limit');
@@ -298,6 +389,10 @@ export function executeFleetCapability(request: FleetToolRequest): unknown {
   switch (request.capabilityId) {
     case 'fleet.targets.resolve':
       return executeFleetTargetsResolve(request.args);
+    case 'fleet.architecture.list':
+      return executeFleetArchitectureList();
+    case 'fleet.architecture.set':
+      return executeFleetArchitectureSet(request.args);
     case 'fleet.rollout.status':
       return executeFleetRolloutStatus(request);
     case 'fleet.rollout.pause':

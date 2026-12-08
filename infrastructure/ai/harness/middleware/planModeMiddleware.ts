@@ -23,6 +23,11 @@ import type { ActingContext, ActingOutcome, MiddlewareBase } from './types';
  * gating them would strand the user mid-rollout. They write to the rollout
  * registry, never to a machine — the machines only change through the
  * scheduler replaying approved plan steps.
+ *
+ * The architecture document is here for the same reason: it is the document the
+ * plan is built from, so a plan that is live must not stop the model from
+ * saying what the architecture is. It changes no machine either — the operator
+ * still approves the plan it becomes.
  */
 export const PLAN_MODE_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   'ask_user',
@@ -33,6 +38,7 @@ export const PLAN_MODE_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   'fleet_rollout_resume',
   'fleet_rollout_abort',
   'fleet_rollout_rollback',
+  'fleet_architecture_set',
 ]);
 
 /** Plan statuses during which direct writes are blocked. */

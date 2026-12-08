@@ -32,14 +32,37 @@ import { Button } from '../ui/button';
 export interface FleetApprovalDialogProps {
   /** The card the operator has to answer, when one is pending. */
   request: InteractionRequest | null;
+  /**
+   * Who receives the answer.
+   *
+   * The rollout answers to the panel's own controller. The architecture run
+   * has a controller of its own — it keeps its own plan store — so the answer
+   * has to go there instead. Both go through the same shared gate, so a stale
+   * click is a no-op either way.
+   */
+  onAnswer?: (interactionId: string, payload: InteractionCardSubmitPayload) => void;
+  onSkip?: (interactionId: string, status: 'skipped' | 'deferred') => void;
 }
 
-export function FleetApprovalDialog({ request }: FleetApprovalDialogProps) {
+export function FleetApprovalDialog({ request, onAnswer, onSkip }: FleetApprovalDialogProps) {
   const { t } = useI18n();
 
   const handleSubmit = useCallback((interactionId: string, payload: InteractionCardSubmitPayload) => {
+    if (onAnswer) {
+      onAnswer(interactionId, payload);
+      return;
+    }
     answerFleetPanelInteraction(interactionId, payload);
-  }, []);
+  }, [onAnswer]);
+
+  const handleSkip = useCallback((status: 'skipped' | 'deferred') => {
+    if (!request) return;
+    if (onSkip) {
+      onSkip(request.interactionId, status);
+      return;
+    }
+    skipFleetPanelInteraction(request.interactionId, status);
+  }, [request, onSkip]);
 
   if (!request) return null;
 
@@ -61,7 +84,7 @@ export function FleetApprovalDialog({ request }: FleetApprovalDialogProps) {
             variant="ghost"
             size="sm"
             className="h-6 w-6 p-0"
-            onClick={() => skipFleetPanelInteraction(request.interactionId, 'deferred')}
+            onClick={() => handleSkip('deferred')}
             aria-label={t('common.close')}
             data-testid="fleet-approval-close"
           >
@@ -71,8 +94,8 @@ export function FleetApprovalDialog({ request }: FleetApprovalDialogProps) {
         <InteractionCard
           request={request}
           onSubmit={payload => { handleSubmit(request.interactionId, payload); }}
-          onSkip={() => skipFleetPanelInteraction(request.interactionId, 'skipped')}
-          {...(canDefer ? { onDefer: () => skipFleetPanelInteraction(request.interactionId, 'deferred') } : {})}
+          onSkip={() => handleSkip('skipped')}
+          {...(canDefer ? { onDefer: () => handleSkip('deferred') } : {})}
         />
       </div>
     </div>

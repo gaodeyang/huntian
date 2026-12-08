@@ -93,6 +93,34 @@ export interface PolicyOpsTurnContext {
   selectedUserSkillSlugs?: string[];
   forceCompaction?: boolean;
   /**
+   * What the operator already approved, for a turn nobody is watching.
+   *
+   * A call inside this scope is allowed without a card: the operator's card
+   * said "this machine, these expectations", and the agent's individual
+   * commands on that machine are covered by it. A call outside the scope is
+   * refused rather than asked, because there is nobody to ask.
+   *
+   * The scope belongs to the turn: it is created with the turn and dies with
+   * it, so an approval can never travel to another run.
+   */
+  scopeGrant?: {
+    planId: string;
+    stepId: string;
+    /** The machine the turn may touch. */
+    hostId: string;
+    /** The capabilities it may use on it. */
+    capabilityIds: readonly string[];
+  };
+  /**
+   * A turn nobody is watching: no questions, no plan proposals.
+   *
+   * The architecture executor runs a turn inside a machine's own window while
+   * the operator watches the terminal, not a chat. There is no transcript to
+   * hold a question or a proposal, so both are left out of the surface and the
+   * turn reports instead of asking.
+   */
+  unattended?: boolean;
+  /**
    * Present only for plugin-host delegated turns (`plugin-agent:*` sessions).
    * Main-process model leases bind the request identity to this tag, so the
    * driver must stamp it onto every delegated model request.
@@ -133,6 +161,15 @@ export type TurnInput = PolicyOpsTurnInput | ExternalTurnInput;
 export interface TurnResult {
   turnId: string;
   reason: 'completed' | 'aborted' | 'error';
+  /**
+   * The turn ran out of tool-use steps with work still to do.
+   *
+   * The turn did not fail and it did not finish: it stopped because its
+   * budget ran out. A caller that has to report the turn's outcome — an
+   * unattended run that has to say whether a machine was configured — cannot
+   * read that off `reason`, which says 'completed' either way.
+   */
+  stepLimitReached?: boolean;
 }
 
 export type TurnSteerFailureReason =
@@ -165,6 +202,17 @@ export interface TurnSteerInput {
   }>;
 }
 
+/**
+ * What the turn came to, in more detail than the reason alone.
+ *
+ * The driver fills it in while it runs and the runtime reads it afterwards,
+ * so the two can talk without the driver having to change what it returns.
+ */
+export interface TurnOutcome {
+  /** The turn ran out of tool-use steps with work still to do. */
+  stepLimitReached?: boolean;
+}
+
 export interface TurnDriverContext {
   turnId: string;
   chatSessionId: string;
@@ -176,6 +224,8 @@ export interface TurnDriverContext {
   toolResultDedup: ToolResultDedup;
   sessionStateStore: SessionStateStore;
   onEvent?: AgentEventListener;
+  /** What the turn came to; the driver writes to it. */
+  outcome?: TurnOutcome;
 }
 
 export interface TurnDriver {

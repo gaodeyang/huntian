@@ -114,6 +114,17 @@ export function toPlanStepViews(plan: OpsPlan): PlanStepView[] {
       : {}),
     ...(step.rollout ? { rollout: toRolloutView(step)! } : {}),
     ...(step.restore ? { restore: { ...step.restore } } : {}),
+    ...(step.agent
+      ? {
+        agent: {
+          kind: step.agent.kind,
+          unitId: step.agent.unitId,
+          unitName: step.agent.unitName,
+          role: step.agent.role,
+          requirements: [...step.agent.requirements],
+        },
+      }
+      : {}),
   }));
 }
 

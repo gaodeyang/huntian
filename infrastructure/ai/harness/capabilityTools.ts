@@ -365,6 +365,8 @@ async function executeLocalAgentCapability(ctx: LocalExecutionContext): Promise<
     // Fleet rollouts are deliberately not deduplicated: their whole purpose is
     // to be polled, and a cached "same as last time" would hide progress.
     case 'fleet.targets.resolve':
+    case 'fleet.architecture.list':
+    case 'fleet.architecture.set':
     case 'fleet.rollout.status':
     case 'fleet.rollout.pause':
     case 'fleet.rollout.resume':

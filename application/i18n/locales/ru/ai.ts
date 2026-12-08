@@ -308,6 +308,7 @@ export const ruAiMessages: Messages = {
   'ai.plan.groupLabel': 'Группа',
   'ai.plan.rolloutLabel': 'Развертывание',
   'ai.plan.dependsOnLabel': 'После',
+  'ai.plan.agentLabel': 'Настраивает Хуньтянь',
   'ai.plan.restoreLabel': 'Резервная копия и восстановление',
   'ai.plan.restoreBackupLabel': 'Резервная копия',
   'ai.plan.restoreCommandLabel': 'Команда восстановления',

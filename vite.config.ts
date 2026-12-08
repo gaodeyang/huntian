@@ -147,6 +147,10 @@ export default defineConfig(() => {
           '@streamdown/code',
           'zod',
           '@xyflow/react',
+          // The architecture document is parsed in the renderer, so the YAML
+          // parser is a renderer dependency. Pre-bundling it keeps the first
+          // read from asking the optimizer to re-bundle mid-page.
+          'yaml',
         ],
       },
       resolve: {

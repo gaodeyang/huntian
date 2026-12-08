@@ -321,6 +321,7 @@ export const enAiMessages: Messages = {
   'ai.plan.groupLabel': 'Group',
   'ai.plan.rolloutLabel': 'Rollout',
   'ai.plan.dependsOnLabel': 'After',
+  'ai.plan.agentLabel': 'Configured by Huntian',
   'ai.plan.restoreLabel': 'Backup and restore',
   'ai.plan.restoreBackupLabel': 'Backup',
   'ai.plan.restoreCommandLabel': 'Restore command',

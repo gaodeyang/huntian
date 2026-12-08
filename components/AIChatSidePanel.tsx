@@ -51,6 +51,7 @@ import {
   tryBeginSendForKey,
 } from './ai/draftSendGate';
 import { draftsByScopeEqualIgnoringComposerText, selectDraftForAgentSwitch } from '../application/state/aiDraftState';
+import { resolveAgentProviderSelection } from '../application/state/agentModelSelection';
 import { sanitizeContextWindow } from '../infrastructure/ai/contextCompaction';
 import {
   buildPromptWithTerminalSelectionAttachments,
@@ -938,26 +939,20 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     [providers, activeProviderId],
   );
 
-  const builtinAgentProvider = useMemo(() => {
-    const overrideId = agentProviderMap[currentAgentId];
-    if (overrideId) {
-      const p = providers.find((cfg) => cfg.id === overrideId);
-      if (p) return p;
-    }
-    return activeProvider;
-  }, [agentProviderMap, providers, activeProvider, currentAgentId]);
+  const builtinSelection = useMemo(
+    () => resolveAgentProviderSelection({
+      providers,
+      activeProviderId,
+      activeModelId,
+      agentProviderMap,
+      agentModelMap,
+      agentId: currentAgentId,
+    }),
+    [providers, activeProviderId, activeModelId, agentProviderMap, agentModelMap, currentAgentId],
+  );
 
-  const builtinAgentModelId = useMemo(() => {
-    const trim = (s: string | undefined | null): string => (s ?? '').trim();
-    const overrideId = agentProviderMap[currentAgentId];
-    const overrideProvider = overrideId
-      ? providers.find((cfg) => cfg.id === overrideId)
-      : undefined;
-    if (overrideProvider) {
-      return trim(agentModelMap[currentAgentId]) || trim(overrideProvider.defaultModel);
-    }
-    return trim(builtinAgentProvider?.defaultModel) || trim(activeModelId);
-  }, [agentModelMap, agentProviderMap, providers, builtinAgentProvider, activeModelId, currentAgentId]);
+  const builtinAgentProvider = builtinSelection.provider;
+  const builtinAgentModelId = builtinSelection.modelId;
 
   const effectiveActiveProvider = isBuiltinAgentId(currentAgentId) ? builtinAgentProvider : activeProvider;
   const effectiveActiveModelId = isBuiltinAgentId(currentAgentId) ? builtinAgentModelId : activeModelId;

@@ -105,6 +105,15 @@ export interface PolicyOpsLoopResult {
     outputTokensPerSecond?: number;
   };
   hadToolProgress: boolean;
+  /**
+   * The loop ran out of steps with the model still asking for tools.
+   *
+   * The model ends a turn by stopping to ask for tools; anything else that
+   * ends the loop is the budget running out. A turn that ran out of budget
+   * has not finished its work, and a caller that has to report the turn's
+   * outcome needs to be able to tell the two apart.
+   */
+  stepLimitReached: boolean;
 }
 
 type AssistantPart =
@@ -215,6 +224,9 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
   let firstOutputAt: number | undefined;
   let hadToolProgress = false;
   let reason: PolicyOpsLoopResult['reason'] = 'completed';
+  // The model ends a turn by stopping to ask for tools. Only that ending is
+  // the work being done; every other way out of the loop is the budget.
+  let modelFinished = false;
 
   const totals = { promptTokens: 0, cachedPromptTokens: 0, completionTokens: 0, reasoningTokens: 0 };
   let sawUsage = false;
@@ -725,6 +737,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       }
 
       if (pendingCalls.length === 0 && providerToolResults.length === 0) {
+        modelFinished = true;
         break;
       }
 
@@ -836,7 +849,14 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     outputTokensPerSecond: performance.outputTokensPerSecond,
   } as AgentEvent);
 
-  return { reason, messages, usage: totalUsage, performance, hadToolProgress };
+  return {
+    reason,
+    messages,
+    usage: totalUsage,
+    performance,
+    hadToolProgress,
+    stepLimitReached: reason === 'completed' && !modelFinished,
+  };
 }
 
 export type { ChatMessage };

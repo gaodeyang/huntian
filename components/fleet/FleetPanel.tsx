@@ -44,6 +44,11 @@ import {
 } from '../../application/state/fleetPlanController';
 import { selectRunsInScope, useFleetRuns } from '../../application/state/fleetRunsStore';
 import {
+  answerArchitectureInteraction,
+  skipArchitectureInteraction,
+  useArchitectureRun,
+} from '../../application/state/architectureRunController';
+import {
   clearTopologyPositions,
   getFleetTopologyScope,
   releaseTopologyPositions,
@@ -103,7 +108,8 @@ import FleetFilterChips from './FleetFilterChips';
 import FleetHistoryList from './FleetHistoryList';
 import { type FleetScopeOption } from './FleetScopePicker';
 import FleetStatusStrip from './FleetStatusStrip';
-import FleetToolbar from './FleetToolbar';
+import FleetToolbar, { type FleetViewMode } from './FleetToolbar';
+import FleetArchitectureArea from './architecture/FleetArchitectureArea';
 import {
   FleetComposerDrawer,
   type FleetComposerDraft,
@@ -188,10 +194,17 @@ export function FleetPanel({
   const [drawerWidth, setDrawerWidth] = useState(DRAWER_WIDTH);
   const [draft, setDraft] = useState<FleetComposerDraft>(newComposerDraft);
   const [exporting, setExporting] = useState<string | null>(null);
+  // The picture of the cluster, or the architecture that says what each of its
+  // machines is for. They are two views of the same fleet, not two panels.
+  const [mode, setMode] = useState<FleetViewMode>('topology');
 
   // The panel's own release: the phase it is in, the card the operator has to
   // answer, and what is left to approve if it stopped early.
   const rollout = useFleetPanelRollout();
+
+  // The architecture run: the plan it composed, the card the operator has to
+  // answer, and what was decided about each machine.
+  const architecture = useArchitectureRun();
 
   // The store keeps one picture at a time, so the panel tells it which scope
   // is on screen. Changing it is a read, not a write: the other scopes'
@@ -490,7 +503,7 @@ export function FleetPanel({
   // the harness's own verdict — the same validation `plan_propose` runs.
   const preview = useMemo<FleetComposerPreview>(() => {
     const result = buildFleetRolloutPlan(rolloutDraft, { chatSessionId: 'preview', targets });
-    if (!result.ok) {
+    if (result.ok === false) {
       return {
         ok: false,
         errors: result.errors.flatMap(draftErrorLines),
@@ -718,6 +731,8 @@ export function FleetPanel({
         onResetLayout={handleResetLayout}
         onCompose={() => setComposeOpen(open => !open)}
         composeOpen={composeOpen}
+        mode={mode}
+        onModeChange={setMode}
       />
 
       <FleetFilterChips options={filterOptions} active={filter} onChange={setFilter} />
@@ -769,29 +784,35 @@ export function FleetPanel({
       ) : null}
 
       <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 flex-1 overflow-hidden p-3" data-testid="fleet-topology">
-          <Suspense
-            fallback={
-              <div className="flex h-full min-h-[320px] items-center justify-center rounded-md border border-border/60 text-xs text-muted-foreground">
-                {t('vault.fleet.topology.loading')}
-              </div>
-            }
-          >
-            <LazyLoadBoundary name={t('vault.fleet.topology.title')}>
-              <FleetTopologyCanvas
-                topology={topology}
-                statusFor={statusFor}
-                onUseSelectionAsTarget={applySelectionAsTarget}
-                onUseSelectionAsCanaries={applySelectionAsCanaries}
-                onUseSelectionAsExcluded={applySelectionAsExcluded}
-                {...(canMoveHosts ? { onPlanGroupMove: setPendingMove } : {})}
-                {...(canEditClusters ? { onPlanClusterMove: setPendingClusterMove } : {})}
-              />
-            </LazyLoadBoundary>
-          </Suspense>
-        </div>
+        {mode === 'architecture' ? (
+          <div className="min-h-0 flex-1 overflow-hidden" data-testid="fleet-architecture-panel">
+            <FleetArchitectureArea hosts={hosts} {...(onNotify ? { onNotify } : {})} />
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-hidden p-3" data-testid="fleet-topology">
+            <Suspense
+              fallback={
+                <div className="flex h-full min-h-[320px] items-center justify-center rounded-md border border-border/60 text-xs text-muted-foreground">
+                  {t('vault.fleet.topology.loading')}
+                </div>
+              }
+            >
+              <LazyLoadBoundary name={t('vault.fleet.topology.title')}>
+                <FleetTopologyCanvas
+                  topology={topology}
+                  statusFor={statusFor}
+                  onUseSelectionAsTarget={applySelectionAsTarget}
+                  onUseSelectionAsCanaries={applySelectionAsCanaries}
+                  onUseSelectionAsExcluded={applySelectionAsExcluded}
+                  {...(canMoveHosts ? { onPlanGroupMove: setPendingMove } : {})}
+                  {...(canEditClusters ? { onPlanClusterMove: setPendingClusterMove } : {})}
+                />
+              </LazyLoadBoundary>
+            </Suspense>
+          </div>
+        )}
 
-        {composeOpen ? (
+        {composeOpen && mode === 'topology' ? (
           <FleetComposerDrawer
             draft={draft}
             onChange={updateDraft}
@@ -852,6 +873,15 @@ export function FleetPanel({
           gate a release asks between batches. It lives here and nowhere else —
           the chat renders the `huntian` source only. */}
       <FleetApprovalDialog request={rollout.request} />
+
+      {/* The architecture run raises its own card, against its own plan
+          store. It is a second door to the same approval, so it is a second
+          surface here — and only one of the two is ever pending. */}
+      <FleetApprovalDialog
+        request={architecture.request}
+        onAnswer={answerArchitectureInteraction}
+        onSkip={skipArchitectureInteraction}
+      />
     </div>
   );
 }

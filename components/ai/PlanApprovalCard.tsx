@@ -334,6 +334,23 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
               {displayedDetail ? (
                 <div className="text-[11px] text-muted-foreground leading-4">{displayedDetail}</div>
               ) : null}
+              {/* An agent step has no command to show, so it shows what the
+                  machine is expected to look like instead — the expectation the
+                  approval covers. */}
+              {step.agent ? (
+                <div className="space-y-0.5">
+                  <div className="text-[11px] text-muted-foreground leading-4">
+                    {t('ai.plan.agentLabel')}: {step.agent.unitName} · {step.agent.role}
+                  </div>
+                  <ul className="space-y-0.5" data-testid="plan-agent-requirements">
+                    {step.agent.requirements.map((requirement, index) => (
+                      <li key={`${requirement}:${index}`} className="font-mono text-[10px] leading-4 text-foreground">
+                        {requirement}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               {step.rollout?.summary ? (
                 <div className="text-[11px] text-muted-foreground leading-4">
                   {t('ai.plan.rolloutLabel')}: {step.rollout.summary}

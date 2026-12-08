@@ -416,6 +416,11 @@ const TOOL_INPUT_FIELDS = Object.freeze({
   "fleet.targets.resolve": {
     group: { type: "string", description: "Host group path, slash-separated (e.g. \"prod/web\"). Matches the group and every nested subgroup." },
   },
+  "fleet.architecture.list": {},
+  "fleet.architecture.set": {
+    yaml: { type: "string", description: "The architecture document, as YAML." },
+    declarationId: { type: "string", optional: true, description: "The id of the declaration to replace with a new version. Omit to keep a new declaration." },
+  },
   "fleet.rollout.status": {
     runId: { type: "string", optional: true, description: "Rollout id from a prior fleet tool result. Omit for the rollout this chat is running." },
     planId: { type: "string", optional: true, description: "Plan id, when the rollout id is unknown." },
@@ -483,6 +488,10 @@ const MODEL_DESCRIPTION_HINTS = Object.freeze({
     "Sets per-host onConnect script queue order. Global and matching dynamic-group scripts run first automatically.",
   "fleet.targets.resolve":
     "Use before proposing a rollout so the user sees how many machines a group holds. To run something on them, put the group on a plan_propose step instead of looping over this list yourself.",
+  "fleet.architecture.set":
+    "Keeps an architecture document: what each machine is for and what it is expected to have. Its shape is `name: <title>` and `units:`; each unit has `id`, `name`, `environment` (a top-level group path such as prod), optional `notes`, and `assets`; each asset has `assetKey` (the machine's id, label or hostname), `role`, and `requirements`; each requirement is one of `kind: software` (name, optional version), `kind: service` (name, state: running|stopped), `kind: port` (port, optional protocol: tcp|udp), or `kind: config` (path, source: {kind: inline, content} | {kind: local-file, path} | {kind: vault-note, noteId}). Unknown keys and missing fields come back as the path that holds them, and a document with a problem is not kept at all — fix the path and send it again. Writing the document configures nothing: the operator reads it in the fleet panel, sees it read back against their vault, and approves the plan it becomes.",
+  "fleet.architecture.list":
+    "Reads the architecture documents the operator keeps, each with its YAML. Use it before writing one, so a revision replaces the existing declaration instead of adding a second one beside it.",
   "fleet.rollout.rollback":
     "Propose the inverse operations with plan_propose for exactly the hosts this returned — changedHosts and inconclusiveHosts — so the rollback covers every machine the rollout touched and nothing else.",
 });

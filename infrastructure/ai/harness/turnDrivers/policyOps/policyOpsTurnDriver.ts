@@ -376,6 +376,8 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     turnId: ctx.turnId,
     externalTools: () => externalTools(),
     memory: { getTurnHosts: resolveMemoryHosts },
+    // An unattended turn has nobody to answer a question or to hold a plan.
+    noQuestions: context.unattended === true,
     ...(singleSession
       ? {
         interactionScope: {
@@ -499,6 +501,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     ...(delegated ? [] : [createPermissionMiddleware({
       engine: permissionEngine,
       permissionMode: effectivePermissionMode,
+      // A turn with an approved scope asks nobody: the operator's card already
+      // said which machine the turn may work on.
+      ...(context.scopeGrant ? { scopeGrant: context.scopeGrant } : {}),
       ...(auditLog
         ? {
           onDecision: (ctx, event) => {
@@ -674,7 +679,10 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     // spawn tool falls back to the compiled-in defaults.
     // Delegated turns never spawn subagents: the host projection has no
     // surface for them and the bundle's registration seam is inert there.
-    if (!delegated) {
+    // An unattended turn never spawns them either: a subagent runs its own
+    // turn without the approved scope, so every write it made would be
+    // refused.
+    if (!delegated && !context.unattended) {
       const subagentBridge = huntianBridge as typeof huntianBridge & SubagentBridge;
       const subagentSettings = await readSubagentSettings(subagentBridge);
       toolsBundle.registerHarnessTool(createAgentSpawnTool({
@@ -901,18 +909,18 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
 
     const advancedParams = context.activeProvider?.advancedParams;
     const runLoop = (streamMessages: ModelMessage[], streamAssistantMsgId: string) => runPolicyOpsLoop({
-      model,
-      systemInstructions: promptCache.instructions,
-      toolsBundle,
-      messages: streamMessages,
-      signal,
-      maxSteps: maxIterations,
-      modelId: activeModelId,
-      providerId: context.activeProvider?.providerId,
-      chatSessionId: sessionId,
-      turnId: ctx.turnId,
-      assistantMsgId: streamAssistantMsgId,
-      permissionMode: runtimeContext.permissionMode,
+        model,
+        systemInstructions: promptCache.instructions,
+        toolsBundle,
+        messages: streamMessages,
+        signal,
+        maxSteps: maxIterations,
+        modelId: activeModelId,
+        providerId: context.activeProvider?.providerId,
+        chatSessionId: sessionId,
+        turnId: ctx.turnId,
+        assistantMsgId: streamAssistantMsgId,
+        permissionMode: runtimeContext.permissionMode,
       runtimeContext,
       callOptions: {
         ...(advancedParams?.maxTokens != null ? { maxOutputTokens: advancedParams.maxTokens } : {}),
@@ -982,6 +990,13 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       },
     });
 
+    // The loop's outcome is what tells a finished turn from one that ran out
+    // of budget, so it is handed to the runtime as the turn proceeds.
+    const reportLoopOutcome = (result: { stepLimitReached: boolean }) => {
+      if (!ctx.outcome) return;
+      ctx.outcome.stepLimitReached = result.stepLimitReached;
+    };
+
     const resetAssistantForRetry = () => {
       ui.updateMessageById(sessionId, assistantMsgId, msg => ({
         ...msg,
@@ -1010,7 +1025,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     };
 
     try {
-      await runLoop(messagesForStream, assistantMsgId);
+      reportLoopOutcome(await runLoop(messagesForStream, assistantMsgId));
     } catch (streamErr) {
       if (signal.aborted) {
         throw streamErr;
@@ -1043,7 +1058,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
           compressForRequestTooLargeRetry: true,
         })).messages);
         emitContextSnapshot(retryMessages);
-        await runLoop(retryMessages, retryAssistantMsgId);
+        reportLoopOutcome(await runLoop(retryMessages, retryAssistantMsgId));
       } else if (
         preserveAnthropicThinkingReplay
         && isInvalidAnthropicThinkingSignatureError(streamErr)
@@ -1079,7 +1094,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
         ctx.toolResultDedup.enableWriteReplay(preservedWriteFingerprints);
         const retryMessages = stripped.messages;
         emitContextSnapshot(retryMessages);
-        await runLoop(retryMessages, retryAssistantMsgId);
+        reportLoopOutcome(await runLoop(retryMessages, retryAssistantMsgId));
       } else {
         throw streamErr;
       }

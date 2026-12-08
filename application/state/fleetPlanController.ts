@@ -25,7 +25,7 @@
 import { useSyncExternalStore } from 'react';
 
 import type { HuntianBridge } from '../../infrastructure/ai/agentBridge';
-import { generateId } from '../../infrastructure/ai/aiChatStreamingSupport';
+import { generateId, getHuntianBridge } from '../../infrastructure/ai/aiChatStreamingSupport';
 import { createFleetSessions } from '../../infrastructure/ai/harness/fleet/sessionRegistry';
 import {
   getFleetRolloutRegistry,
@@ -64,7 +64,6 @@ import type {
   PlanStepView,
   StepDecision,
 } from '../../infrastructure/ai/shared/interaction/types';
-import { huntianBridge } from '../../infrastructure/services/huntianBridge';
 import { buildFleetRolloutPlan, type FleetRolloutDraft } from './fleetRolloutDraft';
 
 /**
@@ -371,7 +370,7 @@ async function runApprovedPlan(
   deps: FleetPanelRolloutDeps,
 ): Promise<void> {
   const audit = deps.audit ?? getGlobalAuditLog();
-  const bridge = deps.bridge ?? huntianBridge.get();
+  const bridge = deps.bridge ?? getHuntianBridge();
   if (!bridge) {
     publish({
       phase: 'failed',
@@ -513,7 +512,7 @@ export async function startFleetPanelRollout(
     planId,
     targets: deps.targets,
   });
-  if (!built.ok) {
+  if (built.ok === false) {
     publish({
       phase: 'failed',
       planId: null,

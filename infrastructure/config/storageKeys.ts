@@ -371,3 +371,8 @@ export const STORAGE_KEY_FLEET_RUNS = 'huntian_fleet_runs_v1';
 // canvas viewport. Presentation only -- it is never vault data and the rollout
 // authorization path never reads it.
 export const STORAGE_KEY_FLEET_TOPOLOGY = 'huntian_fleet_topology_v1';
+
+// Architecture declarations: what each machine is for and what it is expected
+// to have. A design document, not vault data -- it holds no credentials and
+// changes nothing about a machine.
+export const STORAGE_KEY_ARCHITECTURES = 'huntian_architectures_v1';

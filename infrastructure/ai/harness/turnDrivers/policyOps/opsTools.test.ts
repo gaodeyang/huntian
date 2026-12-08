@@ -9,6 +9,8 @@ import type { HuntianBridge } from '../../../agentBridge';
 import type { ExecutorContext } from '../../../agentBridge';
 import { applyResetEquippedTools, createEquippedToolsController } from './opsTools/toolGroups';
 import { LIST_EQUIPPED_TOOLS_NAME, RESET_EQUIPPED_TOOLS_NAME } from './opsTools/metaTools';
+import { ASK_USER_TOOL_NAME } from './opsTools/askUserTool';
+import { PLAN_PROPOSE_TOOL_NAME, PLAN_RESUME_TOOL_NAME } from './opsTools/planTools';
 import { TODO_READ_TOOL_NAME, TODO_WRITE_TOOL_NAME } from './opsTools/todoTools';
 import {
   MEMORY_PROPOSE_TOOL_NAME,
@@ -261,4 +263,40 @@ test('memory deps equip all four memory tools and they survive a group reset', (
   for (const toolName of MEMORY_TOOL_NAMES) {
     assert.ok(afterReset.includes(toolName), toolName);
   }
+});
+
+test('a turn nobody is watching may not ask a question or propose a plan', () => {
+  // A question needs a transcript to be answered in and a proposal needs a
+  // plan store the operator is watching; an unattended turn has neither, so
+  // the three tools are left out of the surface entirely.
+  const equipped = createEquippedToolsController('chat-unattended');
+  const bundle = createPolicyOpsToolsBundle({
+    bridge: {} as HuntianBridge,
+    getExecutorContext: (() => ({ sessions: [] })) as unknown as () => ExecutorContext,
+    permissionMode: 'confirm',
+    chatSessionId: 'chat-unattended',
+    equipped,
+    noQuestions: true,
+  });
+
+  const names = bundle.buildDeclarations().map(declaration => declaration.name);
+  for (const toolName of [ASK_USER_TOOL_NAME, PLAN_PROPOSE_TOOL_NAME, PLAN_RESUME_TOOL_NAME]) {
+    assert.equal(names.includes(toolName), false, toolName);
+    assert.equal(bundle.buildTools()[toolName], undefined, toolName);
+    assert.equal(bundle.isKnownTool(toolName), false, toolName);
+  }
+});
+
+test('a watched turn keeps the tools that need a human', () => {
+  const equipped = createEquippedToolsController('chat-watched');
+  const bundle = createPolicyOpsToolsBundle({
+    bridge: {} as HuntianBridge,
+    getExecutorContext: (() => ({ sessions: [] })) as unknown as () => ExecutorContext,
+    permissionMode: 'confirm',
+    chatSessionId: 'chat-watched',
+    equipped,
+  });
+
+  const names = bundle.buildDeclarations().map(declaration => declaration.name);
+  assert.ok(names.includes(ASK_USER_TOOL_NAME), ASK_USER_TOOL_NAME);
 });

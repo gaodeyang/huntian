@@ -33,6 +33,7 @@ function snapshot(overrides: Partial<RolloutSnapshot> = {}): RolloutSnapshot {
     title: 'Upgrade nginx to 1.25',
     chatSessionId: 'chat-1',
     groupPath: 'prod/web',
+    scopePaths: ['prod'],
     phase: 'running',
     startedAt: 1000,
     updatedAt: 1000,

@@ -312,6 +312,7 @@ export const zhTWAiMessages: Messages = {
   'ai.plan.groupLabel': '主機群組',
   'ai.plan.rolloutLabel': '發布策略',
   'ai.plan.dependsOnLabel': '依賴於',
+  'ai.plan.agentLabel': '由渾天配置',
   'ai.plan.restoreLabel': '備份與還原',
   'ai.plan.restoreBackupLabel': '備份',
   'ai.plan.restoreCommandLabel': '還原指令',

@@ -206,28 +206,29 @@ export class FleetRunStore {
     hosts: readonly FleetHostInit[];
   }): FleetRunRecord {
     const createdAt = this.now();
+    const hosts = init.hosts.map(host => ({
+      hostId: host.hostId,
+      label: host.label,
+      ...(host.hostname ? { hostname: host.hostname } : {}),
+      ...(host.groupPath ? { groupPath: host.groupPath } : {}),
+      ...(host.stepId ? { stepId: host.stepId } : {}),
+      status: 'pending' as const,
+      exitCode: null,
+      durationMs: 0,
+    }));
     const record: FleetRunRecord = {
       runId: init.runId ?? createFleetRunId(createdAt),
       title: init.title,
       status: 'running',
       createdAt,
       updatedAt: createdAt,
-      hosts: init.hosts.map(host => ({
-        hostId: host.hostId,
-        label: host.label,
-        ...(host.hostname ? { hostname: host.hostname } : {}),
-        ...(host.groupPath ? { groupPath: host.groupPath } : {}),
-        ...(host.stepId ? { stepId: host.stepId } : {}),
-        status: 'pending',
-        exitCode: null,
-        durationMs: 0,
-      })),
+      hosts,
       gates: [],
+      scopePaths: scopePathsOf(init.groupPath, hosts),
     };
     if (init.planId) record.planId = init.planId;
     if (init.chatSessionId) record.chatSessionId = init.chatSessionId;
     if (init.groupPath) record.groupPath = init.groupPath;
-    record.scopePaths = scopePathsOf(init.groupPath, record.hosts);
 
     this.runs = [record, ...this.runs.filter(run => run.runId !== record.runId)]
       .slice(0, this.maxRuns);

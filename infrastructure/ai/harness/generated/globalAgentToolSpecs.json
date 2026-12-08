@@ -2432,6 +2432,53 @@
     "agentKind": "global"
   },
   {
+    "capabilityId": "fleet.architecture.list",
+    "toolName": "fleet_architecture_list",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Read the architecture declarations the operator keeps: each one's units, machines and expectations, with the YAML document itself so a declaration can be revised rather than started over. Read-only: it never touches a machine. Reads the architecture documents the operator keeps, each with its YAML. Use it before writing one, so a revision replaces the existing declaration instead of adding a second one beside it.",
+    "inputShape": {},
+    "policy": {
+      "write": false,
+      "sensitiveRead": true,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": true,
+      "bypassesChatCancel": true
+    },
+    "agentKind": "global"
+  },
+  {
+    "capabilityId": "fleet.architecture.set",
+    "toolName": "fleet_architecture_set",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Keep an architecture document: the YAML that says what each machine is for and what it is expected to have. The document appears in the fleet panel, read back against the vault, for the operator to review and approve. A document with a problem is not kept, and nothing is configured until the operator approves the plan it becomes. Keeps an architecture document: what each machine is for and what it is expected to have. Its shape is `name: <title>` and `units:`; each unit has `id`, `name`, `environment` (a top-level group path such as prod), optional `notes`, and `assets`; each asset has `assetKey` (the machine's id, label or hostname), `role`, and `requirements`; each requirement is one of `kind: software` (name, optional version), `kind: service` (name, state: running|stopped), `kind: port` (port, optional protocol: tcp|udp), or `kind: config` (path, source: {kind: inline, content} | {kind: local-file, path} | {kind: vault-note, noteId}). Unknown keys and missing fields come back as the path that holds them, and a document with a problem is not kept at all — fix the path and send it again. Writing the document configures nothing: the operator reads it in the fleet panel, sees it read back against their vault, and approves the plan it becomes.",
+    "inputShape": {
+      "yaml": {
+        "type": "string",
+        "optional": false,
+        "description": "The architecture document, as YAML."
+      },
+      "declarationId": {
+        "type": "string",
+        "optional": true,
+        "description": "The id of the declaration to replace with a new version. Omit to keep a new declaration."
+      }
+    },
+    "policy": {
+      "write": true,
+      "sensitiveRead": false,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": false,
+      "bypassesChatCancel": false
+    },
+    "agentKind": "global"
+  },
+  {
     "capabilityId": "fleet.rollout.status",
     "toolName": "fleet_rollout_status",
     "rpcMethod": null,

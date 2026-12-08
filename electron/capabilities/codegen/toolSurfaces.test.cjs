@@ -219,7 +219,7 @@ test("fleet rollouts reach both agents locally, and never MCP or the CLI", () =>
   const fleetIds = ALL_CAPABILITIES
     .filter((capability) => capability.domain === "fleet")
     .map((capability) => capability.id);
-  assert.equal(fleetIds.length, 6);
+  assert.equal(fleetIds.length, 8);
 
   for (const kind of [AGENT_KINDS.SIDEBAR, AGENT_KINDS.GLOBAL]) {
     const specs = listAgentToolSpecs(kind);
@@ -245,7 +245,11 @@ test("fleet rollouts reach both agents locally, and never MCP or the CLI", () =>
 
 test("fleet reads bypass approval while the control verbs do not", () => {
   const byId = new Map(ALL_CAPABILITIES.map((capability) => [capability.id, capability]));
-  for (const capabilityId of ["fleet.targets.resolve", "fleet.rollout.status"]) {
+  for (const capabilityId of [
+    "fleet.targets.resolve",
+    "fleet.rollout.status",
+    "fleet.architecture.list",
+  ]) {
     assert.equal(byId.get(capabilityId).policy.write, false);
     assert.equal(byId.get(capabilityId).policy.bypassesApproval, true);
   }
@@ -254,11 +258,14 @@ test("fleet reads bypass approval while the control verbs do not", () => {
     "fleet.rollout.resume",
     "fleet.rollout.abort",
     "fleet.rollout.rollback",
+    // The document is a write of app state: it changes no machine, but it is
+    // still a write, so observer mode must refuse it.
+    "fleet.architecture.set",
   ]) {
     const { policy } = byId.get(capabilityId);
     assert.equal(policy.write, true);
     assert.equal(policy.bypassesApproval, false);
-    assert.equal(policy.bypassesObserverBlock, false, "observer mode must block rollout control");
+    assert.equal(policy.bypassesObserverBlock, false, "observer mode must block fleet writes");
   }
 });
 

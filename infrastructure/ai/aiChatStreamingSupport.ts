@@ -241,6 +241,7 @@ export function toAssistantModelContent(parts: AssistantContentPart[]): string |
 
 /** Typed accessor for the huntian bridge on the window object. */
 export function getHuntianBridge(): PanelBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (window as any).huntian as PanelBridge | undefined;
 }

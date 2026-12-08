@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import type { ArchitectureDocumentError } from '../../../../domain/architectureDocument';
+import type { ArchitectureDeclaration } from '../../../../domain/models/architecture';
+import {
+  _resetArchitectureDocumentWriterForTests,
+  setArchitectureDocumentWriter,
+} from './architectureRegistry';
 import { FleetRunStore, type FleetRunRecord } from './runStore';
 import { FleetRolloutRegistry } from './rolloutRegistry';
 import {
@@ -13,6 +19,8 @@ import {
   executeFleetRolloutRollback,
   executeFleetRolloutStatus,
   executeFleetTargetsResolve,
+  type FleetArchitectureListView,
+  type FleetArchitectureSetView,
   type FleetControlView,
   type FleetRollbackView,
   type FleetRolloutHistoryView,
@@ -272,4 +280,125 @@ test('the dispatcher resolves fleet targets through the registered resolver', ()
     capabilityId: 'fleet.targets.resolve', args: { group: 'prod/web' },
   })) as FleetTargetsView;
   assert.equal(result.hostCount, 2);
+});
+
+const ARCHITECTURE = `name: Web tier
+units:
+  - id: web
+    name: Web
+    environment: prod
+    assets:
+      - assetKey: web-01
+        role: Frontend
+        requirements:
+          - kind: software
+            name: nginx
+            version: "1.25"
+`;
+
+/** A writer that keeps the declarations the way the app's store does. */
+function withWriter(run: (kept: Map<string, ArchitectureDeclaration>) => unknown): unknown {
+  const kept = new Map<string, ArchitectureDeclaration>();
+  setArchitectureDocumentWriter({
+    list: () => [...kept.values()],
+    save: (declaration) => {
+      const previous = kept.get(declaration.id);
+      const saved = {
+        ...declaration,
+        version: previous ? previous.version + 1 : 1,
+        updatedAt: 1000,
+      };
+      kept.set(saved.id, saved);
+      return saved;
+    },
+  });
+  try {
+    return run(kept);
+  } finally {
+    _resetArchitectureDocumentWriterForTests();
+  }
+}
+
+test('a document the conversation produced is kept', () => {
+  const result = withWriter(() => executeFleetCapability({
+    capabilityId: 'fleet.architecture.set', args: { yaml: ARCHITECTURE },
+  })) as FleetArchitectureSetView;
+
+  assert.equal(result.ok, true);
+  assert.equal(result.name, 'Web tier');
+  assert.equal(result.unitCount, 1);
+  assert.equal(result.assetCount, 1);
+  assert.equal(result.version, 1);
+});
+
+test('a document with a problem is not kept, and the path that holds it is named', () => {
+  withWriter((kept) => {
+    const result = executeFleetCapability({
+      capabilityId: 'fleet.architecture.set',
+      args: { yaml: ARCHITECTURE.replace('requirements:', 'requirments:') },
+    }) as { error: string; errors?: ArchitectureDocumentError[] };
+
+    assert.match(result.error, /problem/);
+    // The misspelled key is named, and so is the field it was meant for.
+    assert.ok(result.errors?.some(error => error.path === 'units[0].assets[0].requirments'));
+    assert.ok(result.errors?.some(error => error.path === 'units[0].assets[0].requirements'));
+    // Nothing was kept: a document with an error is not a declaration.
+    assert.equal(kept.size, 0);
+  });
+});
+
+test('a document can replace the one it was read as', () => {
+  const result = withWriter((kept) => {
+    executeFleetCapability({
+      capabilityId: 'fleet.architecture.set', args: { yaml: ARCHITECTURE },
+    });
+    const first = [...kept.values()][0];
+    const second = executeFleetCapability({
+      capabilityId: 'fleet.architecture.set',
+      args: { yaml: ARCHITECTURE.replace('Web tier', 'Data tier'), declarationId: first.id },
+    }) as FleetArchitectureSetView;
+    return { second, kept };
+  }) as { second: FleetArchitectureSetView; kept: Map<string, ArchitectureDeclaration> };
+
+  // The same declaration, one version further on — not a second declaration.
+  assert.equal(result.second.id, result.second.id);
+  assert.equal(result.second.version, 2);
+  assert.equal(result.kept.size, 1);
+  assert.equal(result.second.name, 'Data tier');
+});
+
+test('the declarations the operator keeps are readable, with their documents', () => {
+  const result = withWriter(() => {
+    executeFleetCapability({
+      capabilityId: 'fleet.architecture.set', args: { yaml: ARCHITECTURE },
+    });
+    return executeFleetCapability({
+      capabilityId: 'fleet.architecture.list', args: {},
+    });
+  }) as FleetArchitectureListView;
+
+  assert.equal(result.declarations.length, 1);
+  assert.equal(result.declarations[0].name, 'Web tier');
+  // The document itself, so a revision starts from what was written.
+  assert.match(result.declarations[0].yaml, /name: Web tier/);
+  assert.match(result.declarations[0].yaml, /assetKey: web-01/);
+});
+
+test('architecture documents are unavailable when no writer is registered', () => {
+  const list = executeFleetCapability({
+    capabilityId: 'fleet.architecture.list', args: {},
+  });
+  assert.match(failureOf(list), /unavailable/);
+
+  const set = executeFleetCapability({
+    capabilityId: 'fleet.architecture.set', args: { yaml: ARCHITECTURE },
+  });
+  assert.match(failureOf(set), /unavailable/);
+});
+
+test('a document without yaml is refused', () => {
+  const result = withWriter(() => executeFleetCapability({
+    capabilityId: 'fleet.architecture.set', args: {},
+  }));
+  assert.match(failureOf(result), /yaml is required/);
 });

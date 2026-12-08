@@ -7,6 +7,7 @@ import { SessionStateStore } from './sessionState';
 import type {
   TurnDriver,
   TurnInput,
+  TurnOutcome,
   TurnResult,
   TurnSteerInput,
   TurnSteerResult,
@@ -237,6 +238,7 @@ export class AgentRuntime {
     } as AgentEvent);
 
     let reason: TurnResult['reason'] = 'completed';
+    const outcome: TurnOutcome = {};
 
     try {
       await driver.run(input, {
@@ -249,6 +251,7 @@ export class AgentRuntime {
         toolOutputStore,
         toolResultDedup,
         sessionStateStore,
+        outcome,
       });
       if (input.signal.aborted) {
         reason = 'aborted';
@@ -271,7 +274,7 @@ export class AgentRuntime {
       this.activeTurns.delete(chatSessionId);
     }
 
-    return { turnId, reason };
+    return { turnId, reason, ...(outcome.stepLimitReached ? { stepLimitReached: true } : {}) };
   }
 
   async stopTurn(chatSessionId: string, reason: 'user' | 'slash' = 'user'): Promise<void> {
