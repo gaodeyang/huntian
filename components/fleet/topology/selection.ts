@@ -65,8 +65,8 @@ export function topologySelectionOf(nodes: readonly SelectedTopologyNode[]): Top
     // Subnets and proxies are decoration: nothing in the composer can be aimed
     // at them, so they neither count as a target nor dilute one.
     if (node.kind === 'host') {
-      // A machine in two clusters is drawn twice, so the same machine can be
-      // picked twice; the composer wants it once.
+      // A machine is drawn once however many clusters it belongs to, but a box
+      // selection can still name it twice; the composer wants it once.
       if (node.hostId && !seenHosts.has(node.hostId)) {
         seenHosts.add(node.hostId);
         hostIds.push(node.hostId);

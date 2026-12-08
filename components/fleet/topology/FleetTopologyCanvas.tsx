@@ -3,7 +3,6 @@ import {
   Background,
   BackgroundVariant,
   Controls,
-  MiniMap,
   Panel,
   ReactFlow,
   ReactFlowProvider,
@@ -17,7 +16,16 @@ import {
   type OnNodeDrag,
   type OnSelectionChangeFunc,
 } from '@xyflow/react';
-import { AlertTriangle, Boxes, Crosshair, FlaskConical } from 'lucide-react';
+import {
+  AlertTriangle,
+  Boxes,
+  Crosshair,
+  FlaskConical,
+  Layers,
+  MinusCircle,
+  Server,
+  Tags,
+} from 'lucide-react';
 
 import '@xyflow/react/dist/style.css';
 
@@ -32,8 +40,7 @@ import {
 import type { FleetTopology } from '../../../domain/fleetTopology';
 import {
   applySavedPositions,
-  autoLayoutTopology,
-  type LaidOutTopologyNode,
+  packTopology,
 } from '../../../domain/fleetTopologyLayout';
 import type { FleetHostStatus } from '../../../infrastructure/ai/harness/fleet/types';
 import { Button } from '../../ui/button';
@@ -44,10 +51,11 @@ import {
   type PendingClusterMove,
   type PendingGroupMove,
 } from './dropTarget';
-import ClusterNode from './ClusterNode';
+import { focusCounts, focusTopology, type TopologyFocus } from './focus';
 import GroupNode from './GroupNode';
 import HostNode from './HostNode';
 import InfraNode from './InfraNode';
+import RegionNode from './RegionNode';
 import {
   EMPTY_TOPOLOGY_SELECTION,
   topologySelectionOf,
@@ -56,9 +64,9 @@ import {
   type TopologyTarget,
 } from './selection';
 import {
-  isClusterFlowNode,
   isGroupFlowNode,
   isHostFlowNode,
+  isRegionFlowNode,
   toFlowGraph,
   type TopologyFlowNode,
 } from './toFlowGraph';
@@ -70,7 +78,7 @@ import {
 const NODE_TYPES: NodeTypes = {
   host: HostNode,
   group: GroupNode,
-  cluster: ClusterNode,
+  region: RegionNode,
   subnet: InfraNode,
   proxy: InfraNode,
 };
@@ -80,6 +88,16 @@ const LEGEND = [
   { kind: 'via-proxy', className: 'bg-violet-500' },
   { kind: 'same-subnet', className: 'bg-slate-500' },
 ] as const;
+
+const FOCUSES: readonly TopologyFocus[] = ['all', 'groups', 'clusters', 'tags', 'issues'];
+
+const FOCUS_ICON = {
+  all: Server,
+  groups: Layers,
+  clusters: Boxes,
+  tags: Tags,
+  issues: AlertTriangle,
+} as const;
 
 export interface FleetTopologyCanvasProps {
   topology: FleetTopology;
@@ -106,6 +124,10 @@ export interface FleetTopologyCanvasProps {
    */
   onUseSelectionAsTarget: (target: TopologyTarget) => void;
   onUseSelectionAsCanaries: (hostIds: string[]) => void;
+  /**
+   * The operator asked to keep the selected machines out of the release.
+   */
+  onUseSelectionAsExcluded?: (hostIds: string[]) => void;
 }
 
 function TopologyFlow({
@@ -115,10 +137,12 @@ function TopologyFlow({
   onPlanClusterMove,
   onUseSelectionAsTarget,
   onUseSelectionAsCanaries,
+  onUseSelectionAsExcluded,
 }: FleetTopologyCanvasProps) {
   const { t } = useI18n();
   const { fitView, getInternalNode, getNodes } = useReactFlow<TopologyFlowNode>();
-  const { positions, collapsedGroups, collapsedClusters } = useFleetTopology();
+  const { positions, collapsedGroups } = useFleetTopology();
+  const [focus, setFocus] = useState<TopologyFocus>('all');
 
   // Read once, at mount. React Flow re-applies `defaultViewport` whenever the
   // prop identity changes, so binding it to the store would yank the canvas
@@ -127,8 +151,6 @@ function TopologyFlow({
     () => getFleetTopologySnapshot().viewport ?? { x: 0, y: 0, zoom: 0.8 },
   );
 
-  const [base, setBase] = useState<LaidOutTopologyNode[] | null>(null);
-  const [layoutFailed, setLayoutFailed] = useState(false);
   const [nodes, setNodes, onNodesChange] = useNodesState<TopologyFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
@@ -144,50 +166,40 @@ function TopologyFlow({
   // to mean a membership change can be undone instead of left half-done.
   const dragOriginRef = useRef<Map<string, { x: number; y: number }> | null>(null);
 
-  // The automatic pass is the expensive one (ELK), so it runs only when the
-  // topology itself changes. Manual coordinates are overlaid synchronously
-  // below, which is what keeps a drag from re-running the layout engine.
-  useEffect(() => {
-    if (!topology.nodes.length) {
-      setBase([]);
-      setLayoutFailed(false);
-      return;
-    }
-    let cancelled = false;
-    setBase(null);
-    setLayoutFailed(false);
-    autoLayoutTopology({ nodes: topology.nodes, edges: topology.edges })
-      .then((laidOut) => {
-        if (!cancelled) setBase(laidOut);
-      })
-      .catch(() => {
-        if (!cancelled) setLayoutFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [topology]);
-
   useEffect(() => {
     pruneTopologyPositions(topology.nodes.map((node) => node.id));
   }, [topology]);
 
+  // The narrowed picture, packed for what is left. The packing is a plain
+  // synchronous grid, so there is no layout phase to wait for: the canvas is
+  // drawn on the frame the vault changed.
+  const focused = useMemo(
+    () => focusTopology(focus, {
+      nodes: topology.nodes,
+      regions: topology.regions,
+      issues: topology.issues,
+    }),
+    [focus, topology],
+  );
+
+  const base = useMemo(
+    () => packTopology({ nodes: focused.nodes, regions: focused.regions }),
+    [focused],
+  );
+
   const laidOut = useMemo(
-    () => (base ? applySavedPositions(base, positions) : null),
+    () => applySavedPositions(base, positions),
     [base, positions],
   );
 
-  const graph = useMemo(() => {
-    if (!laidOut) return null;
-    return toFlowGraph({
-      nodes: laidOut,
-      edges: topology.edges,
-      issues: topology.issues,
-      collapsedGroups,
-      collapsedClusters,
-      ...(statusFor ? { statusFor } : {}),
-    });
-  }, [laidOut, topology.edges, topology.issues, collapsedGroups, collapsedClusters, statusFor]);
+  const graph = useMemo(() => toFlowGraph({
+    nodes: laidOut.nodes,
+    regions: laidOut.regions,
+    edges: topology.edges,
+    issues: topology.issues,
+    collapsedGroups,
+    ...(statusFor ? { statusFor } : {}),
+  }), [laidOut, topology.edges, topology.issues, collapsedGroups, statusFor]);
 
   useEffect(() => {
     if (!graph) return;
@@ -228,36 +240,19 @@ function TopologyFlow({
     };
   }, [getInternalNode]);
 
-  /**
-   * The clusters every machine belongs to.
-   *
-   * A machine in two clusters is drawn once in each box, so the box a copy
-   * sits in is only one of its memberships -- the drag planner needs all of
-   * them to tell "already a member" from "about to become one".
-   */
-  const clusterIdsByHost = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const node of topology.nodes) {
-      if (node.kind !== 'host' || !node.clusterId || !node.hostId) continue;
-      const list = map.get(node.hostId);
-      if (list) list.push(node.clusterId);
-      else map.set(node.hostId, [node.clusterId]);
-    }
-    return map;
-  }, [topology]);
-
   const draggedOf = useCallback((node: TopologyFlowNode): DraggedTopologyNode => {
     const box = boxOf(node);
     const centre = { centerX: box.x + box.width / 2, centerY: box.y + box.height / 2 };
     if (isHostFlowNode(node)) {
-      const clusterIds = clusterIdsByHost.get(node.data.hostId);
       return {
         id: node.id,
         kind: 'host',
         label: node.data.label,
         hostId: node.data.hostId,
         ...(node.data.groupPath ? { groupPath: node.data.groupPath } : {}),
-        ...(clusterIds?.length ? { clusterIds } : {}),
+        ...(node.data.clusters.length
+          ? { clusterIds: node.data.clusters.map(cluster => cluster.clusterId) }
+          : {}),
         ...centre,
       };
     }
@@ -270,7 +265,7 @@ function TopologyFlow({
         ...centre,
       };
     }
-    if (isClusterFlowNode(node)) {
+    if (isRegionFlowNode(node)) {
       return {
         id: node.id,
         kind: 'cluster',
@@ -283,7 +278,7 @@ function TopologyFlow({
     // A subnet or a proxy can be dragged but can never re-home anything, so
     // the planner only needs to be able to recognise it and skip it.
     return { id: node.id, kind: node.data.kind, label: node.data.label, ...centre };
-  }, [boxOf, clusterIdsByHost]);
+  }, [boxOf]);
 
   /**
    * Every container on the canvas, not just the dragged ones: the target of a
@@ -301,7 +296,7 @@ function TopologyFlow({
         });
         continue;
       }
-      if (isClusterFlowNode(node)) {
+      if (isRegionFlowNode(node)) {
         rects.push({
           id: node.id,
           kind: 'cluster',
@@ -375,7 +370,15 @@ function TopologyFlow({
     setTopologyViewport(viewport);
   }, []);
 
-  const issueCount = topology.issues.length;
+  const counts = useMemo(
+    () => focusCounts({
+      nodes: topology.nodes,
+      regions: topology.regions,
+      issues: topology.issues,
+    }),
+    [topology],
+  );
+
   const hasHosts = topology.nodes.some((node) => node.kind === 'host');
   const selectedCount = selection.hostIds.length + selection.groupCount + selection.clusterCount;
   // Non-null exactly when one container is selected, which is the only case the
@@ -383,89 +386,29 @@ function TopologyFlow({
   const target = topologyTargetOf(selection);
 
   return (
-    <div className="space-y-1.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-[11px] text-muted-foreground">
           {t('vault.fleet.topology.hint')}
         </p>
-        {issueCount > 0 ? (
+        {counts.issues > 0 ? (
           <span
             className="flex shrink-0 items-center gap-1 text-[11px] text-amber-600"
             data-testid="fleet-topology-issues"
           >
             <AlertTriangle size={12} />
-            {t('vault.fleet.topology.issues', { count: issueCount })}
+            {t('vault.fleet.topology.issues', { count: String(counts.issues) })}
           </span>
         ) : null}
       </div>
 
-      {/* The selection is spent through buttons rather than bound live to the
-          composer: an automatic write would clobber a hand-ticked canary list on
-          every stray click in the background. */}
-      {selectedCount > 0 ? (
-        <div
-          className="flex flex-wrap items-center gap-2"
-          data-testid="fleet-topology-selection"
-        >
-          <span className="text-[11px] text-muted-foreground">
-            {t('vault.fleet.topology.selected', { count: selectedCount })}
-          </span>
-          {selection.groupCount + selection.clusterCount > 0 ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="fleet-topology-use-target"
-              disabled={!target}
-              title={target ? undefined : t('vault.fleet.topology.ambiguousGroups')}
-              onClick={() => { if (target) onUseSelectionAsTarget(target); }}
-            >
-              <Crosshair size={12} className="mr-1" />
-              {t('vault.fleet.topology.useAsTarget')}
-            </Button>
-          ) : null}
-          {selection.hostIds.length > 0 ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="fleet-topology-use-machines"
-                onClick={() => { onUseSelectionAsTarget({ kind: 'hosts', hostIds: selection.hostIds }); }}
-              >
-                <Boxes size={12} className="mr-1" />
-                {t('vault.fleet.topology.useAsMachines')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="fleet-topology-use-canary"
-                onClick={() => { onUseSelectionAsCanaries(selection.hostIds); }}
-              >
-                <FlaskConical size={12} className="mr-1" />
-                {t('vault.fleet.topology.useAsCanary')}
-              </Button>
-            </>
-          ) : null}
-        </div>
-      ) : null}
-
       <div
-        className="h-[420px] w-full overflow-hidden rounded-md border border-border/70 bg-background"
+        className="relative min-h-[420px] flex-1 overflow-hidden rounded-md border border-border/70 bg-background"
         data-testid="fleet-topology-canvas"
       >
         {!hasHosts ? (
           <div className="flex h-full items-center justify-center px-4 text-center text-xs text-muted-foreground">
             {t('vault.fleet.topology.empty')}
-          </div>
-        ) : layoutFailed ? (
-          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-red-600">
-            {t('vault.fleet.topology.failed')}
-          </div>
-        ) : !graph ? (
-          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-muted-foreground">
-            {t('vault.fleet.topology.loading')}
           </div>
         ) : (
           <ReactFlow
@@ -488,19 +431,142 @@ function TopologyFlow({
             edgesFocusable={false}
             deleteKeyCode={null}
             onlyRenderVisibleElements
+            elevateNodesOnSelect={false}
             proOptions={{ hideAttribution: false }}
           >
             <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="currentColor" className="text-border/60" />
             <Controls showInteractive={false} />
-            <MiniMap pannable zoomable className="!bg-muted/40" />
-            <Panel position="bottom-left" className="!m-2 flex flex-col gap-1 rounded-md border border-border/60 bg-background/85 px-2 py-1.5 backdrop-blur-sm">
-              {LEGEND.map((entry) => (
-                <span key={entry.kind} className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-                  <span className={`h-0.5 w-4 rounded-full ${entry.className}`} />
-                  {t(`vault.fleet.topology.legend.${entry.kind}`)}
-                </span>
-              ))}
+
+            {/* The rail: the one question the picture is answering. */}
+            <Panel position="top-left" className="!m-3">
+              <div
+                data-testid="fleet-topology-rail"
+                className="flex w-[132px] flex-col gap-0.5 rounded-md border border-border/60 bg-card/93 p-1.5 backdrop-blur-sm"
+              >
+                {FOCUSES.map(entry => {
+                  const Icon = FOCUS_ICON[entry];
+                  const count = counts[entry];
+                  return (
+                    <button
+                      key={entry}
+                      type="button"
+                      data-testid={`fleet-topology-focus-${entry}`}
+                      aria-pressed={focus === entry}
+                      onClick={() => setFocus(entry)}
+                      className={`flex items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] ${
+                        focus === entry
+                          ? 'bg-primary/12 font-semibold text-foreground'
+                          : 'text-muted-foreground hover:bg-muted'
+                      }`}
+                    >
+                      <Icon size={11} className="shrink-0" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {t(`vault.fleet.topology.focus.${entry}`)}
+                      </span>
+                      <span className="shrink-0 text-[10px] opacity-70">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </Panel>
+
+            {/* The legend: what the lines mean and what the colours mean. */}
+            <Panel position="top-right" className="!m-3">
+              <div
+                data-testid="fleet-topology-legend"
+                className="flex flex-col gap-1 rounded-md border border-border/60 bg-card/93 px-2.5 py-2 backdrop-blur-sm"
+              >
+                <span className="text-[9.5px] uppercase tracking-[.06em] text-muted-foreground">
+                  {t('vault.fleet.topology.legend.edges')}
+                </span>
+                {LEGEND.map(entry => (
+                  <span key={entry.kind} className="flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                    <span className={`h-0.5 w-[18px] rounded-full ${entry.className}`} />
+                    {t(`vault.fleet.topology.legend.${entry.kind}`)}
+                  </span>
+                ))}
+                {topology.regions.length ? (
+                  <>
+                    <span className="mt-1 text-[9.5px] uppercase tracking-[.06em] text-muted-foreground">
+                      {t('vault.fleet.topology.legend.clusters')}
+                    </span>
+                    {topology.regions.map(region => (
+                      <span key={region.clusterId} className="flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-[3px] border-2"
+                          style={{ borderColor: region.color }}
+                        />
+                        <span className="min-w-0 truncate">{region.label}</span>
+                      </span>
+                    ))}
+                  </>
+                ) : null}
+              </div>
+            </Panel>
+
+            {/* The selection bar: what the picked machines are for. */}
+            {selectedCount > 0 ? (
+              <Panel position="top-center" className="!m-3">
+                <div
+                  data-testid="fleet-topology-selection"
+                  className="flex items-center gap-2 rounded-md border border-border/60 bg-card/93 px-3 py-1.5 text-[11.5px] backdrop-blur-sm"
+                >
+                  <span className="font-semibold">
+                    {t('vault.fleet.topology.selected', { count: String(selectedCount) })}
+                  </span>
+                  {selection.groupCount + selection.clusterCount > 0 ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="fleet-topology-use-target"
+                      disabled={!target}
+                      title={target ? undefined : t('vault.fleet.topology.ambiguousGroups')}
+                      onClick={() => { if (target) onUseSelectionAsTarget(target); }}
+                    >
+                      <Crosshair size={12} className="mr-1" />
+                      {t('vault.fleet.topology.useAsTarget')}
+                    </Button>
+                  ) : null}
+                  {selection.hostIds.length > 0 ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="fleet-topology-use-machines"
+                        onClick={() => { onUseSelectionAsTarget({ kind: 'hosts', hostIds: selection.hostIds }); }}
+                      >
+                        <Boxes size={12} className="mr-1" />
+                        {t('vault.fleet.topology.useAsMachines')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="fleet-topology-use-canary"
+                        onClick={() => { onUseSelectionAsCanaries(selection.hostIds); }}
+                      >
+                        <FlaskConical size={12} className="mr-1" />
+                        {t('vault.fleet.topology.useAsCanary')}
+                      </Button>
+                      {onUseSelectionAsExcluded ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid="fleet-topology-use-excluded"
+                          onClick={() => { onUseSelectionAsExcluded(selection.hostIds); }}
+                        >
+                          <MinusCircle size={12} className="mr-1" />
+                          {t('vault.fleet.topology.useAsExcluded')}
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+              </Panel>
+            ) : null}
           </ReactFlow>
         )}
       </div>
@@ -523,7 +589,7 @@ function TopologyFlow({
  */
 export function FleetTopologyCanvas(props: FleetTopologyCanvasProps) {
   return (
-    <ReactFlowProvider>
+    <ReactFlowProvider zIndexMode="manual">
       <TopologyFlow {...props} />
     </ReactFlowProvider>
   );

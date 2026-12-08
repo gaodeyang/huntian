@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { TopologyEdge, TopologyIssue } from '../../../domain/fleetTopology';
-import type { LaidOutTopologyNode } from '../../../domain/fleetTopologyLayout';
-import { toFlowGraph, type ClusterFlowNode, type GroupFlowNode, type HostFlowNode } from './toFlowGraph';
+import type {
+  LaidOutTopologyNode,
+  LaidOutTopologyRegion,
+} from '../../../domain/fleetTopologyLayout';
+import { toFlowGraph, type GroupFlowNode, type HostFlowNode, type RegionFlowNode } from './toFlowGraph';
 
 const laid = (
   id: string,
@@ -16,6 +19,23 @@ const laid = (
   height: 60,
   position: { x: 0, y: 0 },
   pinned: false,
+  ...overrides,
+});
+
+const region = (
+  id: string,
+  overrides: Partial<LaidOutTopologyRegion> = {},
+): LaidOutTopologyRegion => ({
+  id,
+  kind: 'cluster',
+  label: id,
+  clusterId: id.replace(/^cluster:/, ''),
+  groupPath: 'prod',
+  hostIds: [],
+  color: '#3b82f6',
+  position: { x: 0, y: 0 },
+  width: 240,
+  height: 96,
   ...overrides,
 });
 
@@ -41,7 +61,7 @@ const group = (graph: ReturnType<typeof toFlowGraph>, id: string) =>
   graph.nodes.find((node): node is GroupFlowNode => node.id === id);
 
 const cluster = (graph: ReturnType<typeof toFlowGraph>, id: string) =>
-  graph.nodes.find((node): node is ClusterFlowNode => node.id === id);
+  graph.nodes.find((node): node is RegionFlowNode => node.id === id);
 
 test('a laid-out node keeps its type, parent and size', () => {
   const { nodes } = toFlowGraph({
@@ -49,6 +69,7 @@ test('a laid-out node keeps its type, parent and size', () => {
       laid('group:prod', { kind: 'group', groupPath: 'prod', width: 260, height: 180 }),
       laid('host:a', { hostId: 'a', parentId: 'group:prod', groupPath: 'prod', position: { x: 20, y: 40 } }),
     ],
+    regions: [],
     edges: [],
   });
 
@@ -70,6 +91,7 @@ test('containment is drawn as nesting, never as an edge', () => {
       laid('host:a', { hostId: 'a', parentId: 'group:prod', groupPath: 'prod' }),
       laid('host:b', { hostId: 'b', parentId: 'group:prod', groupPath: 'prod' }),
     ],
+    regions: [],
     edges: [
       edge('c1', 'contains', 'group:prod', 'host:a'),
       edge('c2', 'contains', 'group:prod', 'host:b'),
@@ -84,6 +106,7 @@ test('each edge kind carries its own presentation', () => {
   const nodes = [laid('host:a', { hostId: 'a' }), laid('host:b', { hostId: 'b' }), laid('proxy:1', { kind: 'proxy' })];
   const graph = toFlowGraph({
     nodes,
+    regions: [],
     edges: [
       edge('j', 'jumps-through', 'host:a', 'host:b'),
       edge('p', 'via-proxy', 'host:a', 'proxy:1'),
@@ -109,6 +132,7 @@ test('a group counts the hosts in every group beneath it', () => {
       laid('host:b', { hostId: 'b', groupPath: 'prod/db', parentId: 'group:prod' }),
       laid('host:c', { hostId: 'c', groupPath: 'staging' }),
     ],
+    regions: [],
     edges: [],
   });
 
@@ -125,7 +149,7 @@ test('collapsing a group hides the whole subtree but keeps the group itself', ()
     laid('host:c', { hostId: 'c', groupPath: 'staging' }),
   ];
 
-  const graph = toFlowGraph({ nodes, edges: [], collapsedGroups: ['prod'] });
+  const graph = toFlowGraph({ nodes, regions: [], edges: [], collapsedGroups: ['prod'] });
 
   assert.deepEqual(
     graph.nodes.map((node) => node.id).sort(),
@@ -146,6 +170,7 @@ test('infrastructure stays visible when everything around it is collapsed', () =
       laid('subnet:1', { kind: 'subnet' }),
       laid('proxy:1', { kind: 'proxy' }),
     ],
+    regions: [],
     edges: [],
     collapsedGroups: ['prod'],
   });
@@ -162,6 +187,7 @@ test('an edge to a hidden node is dropped rather than left dangling', () => {
       laid('host:a', { hostId: 'a', groupPath: 'prod', parentId: 'group:prod' }),
       laid('host:b', { hostId: 'b', groupPath: 'staging' }),
     ],
+    regions: [],
     edges: [edge('j', 'jumps-through', 'host:b', 'host:a')],
     collapsedGroups: ['prod'],
   });
@@ -172,6 +198,7 @@ test('an edge to a hidden node is dropped rather than left dangling', () => {
 test('a broken jump chain flags the machine, matched by host id not node id', () => {
   const graph = toFlowGraph({
     nodes: [laid('host:a', { hostId: 'a' }), laid('host:b', { hostId: 'b' })],
+    regions: [],
     edges: [],
     issues: [issue('a', 'ghost')],
   });
@@ -183,6 +210,7 @@ test('a broken jump chain flags the machine, matched by host id not node id', ()
 test('the rollout status reaches the node through the injected lookup', () => {
   const graph = toFlowGraph({
     nodes: [laid('host:a', { hostId: 'a' }), laid('host:b', { hostId: 'b' })],
+    regions: [],
     edges: [],
     statusFor: (hostId) => (hostId === 'a' ? 'failed' : undefined),
   });
@@ -194,6 +222,7 @@ test('the rollout status reaches the node through the injected lookup', () => {
 test('infrastructure nodes are not selectable', () => {
   const graph = toFlowGraph({
     nodes: [laid('subnet:1', { kind: 'subnet' }), laid('host:a', { hostId: 'a' })],
+    regions: [],
     edges: [],
   });
 
@@ -202,82 +231,104 @@ test('infrastructure nodes are not selectable', () => {
 });
 
 test('an empty layout maps to an empty graph rather than throwing', () => {
-  assert.deepEqual(toFlowGraph({ nodes: [], edges: [] }), { nodes: [], edges: [] });
+  assert.deepEqual(toFlowGraph({ nodes: [], regions: [], edges: [] }), { nodes: [], edges: [] });
 });
 
-test('a cluster is a box inside its group, counting the machines it holds', () => {
+test('a cluster is a region drawn inside the group that owns it', () => {
   const graph = toFlowGraph({
     nodes: [
       laid('group:prod', { kind: 'group', groupPath: 'prod', width: 260, height: 180 }),
-      laid('cluster:c1', { kind: 'cluster', groupPath: 'prod', clusterId: 'c1', label: 'frontend', parentId: 'group:prod' }),
-      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', clusterName: 'frontend', groupPath: 'prod', parentId: 'cluster:c1' }),
-      laid('host:b@c1', { hostId: 'b', clusterId: 'c1', clusterName: 'frontend', groupPath: 'prod', parentId: 'cluster:c1' }),
+      laid('host:a', { hostId: 'a', groupPath: 'prod', parentId: 'group:prod' }),
     ],
+    regions: [region('cluster:c1', { label: 'frontend', hostIds: ['a'] })],
     edges: [],
   });
 
   const box = cluster(graph, 'cluster:c1');
-  assert.equal(box?.type, 'cluster');
+  assert.equal(box?.type, 'region');
   assert.equal(box?.parentId, 'group:prod');
   assert.equal(box?.data.clusterId, 'c1');
   assert.equal(box?.data.label, 'frontend');
   assert.equal(box?.data.groupPath, 'prod');
-  assert.equal(box?.data.memberCount, 2);
-  assert.equal(box?.data.collapsed, false);
+  assert.equal(box?.data.memberCount, 1);
 });
 
-test('a copy of a machine says which cluster it is the copy of', () => {
+test('the region is painted over the group box and under the machines', () => {
+  // A box that covers a card hides the card, so the order has to be stated.
   const graph = toFlowGraph({
     nodes: [
-      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', clusterName: 'frontend' }),
-      laid('host:a@c2', { hostId: 'a', clusterId: 'c2', clusterName: 'eu' }),
+      laid('group:prod', { kind: 'group', groupPath: 'prod' }),
+      laid('host:a', { hostId: 'a', groupPath: 'prod', parentId: 'group:prod' }),
+    ],
+    regions: [region('cluster:c1', { hostIds: ['a'] })],
+    edges: [],
+  });
+
+  const groupZ = group(graph, 'group:prod')?.zIndex ?? 0;
+  const regionZ = cluster(graph, 'cluster:c1')?.zIndex ?? 0;
+  const machineZ = host(graph, 'host:a')?.zIndex ?? 0;
+  assert.ok(groupZ < regionZ, `the group is at ${groupZ} and the region at ${regionZ}`);
+  assert.ok(regionZ < machineZ, `the region is at ${regionZ} and the machine at ${machineZ}`);
+});
+
+test('a machine carries the clusters it belongs to, each with its colour', () => {
+  const graph = toFlowGraph({
+    nodes: [
+      laid('group:prod', { kind: 'group', groupPath: 'prod' }),
+      laid('host:a', { hostId: 'a', groupPath: 'prod', parentId: 'group:prod', clusterIds: ['c1', 'c2'] }),
+    ],
+    regions: [
+      region('cluster:c1', { label: 'frontend', color: '#111111', hostIds: ['a'] }),
+      region('cluster:c2', { label: 'eu', color: '#222222', hostIds: ['a'] }),
     ],
     edges: [],
   });
 
-  assert.equal(host(graph, 'host:a@c1')?.data.clusterName, 'frontend');
-  assert.equal(host(graph, 'host:a@c2')?.data.clusterName, 'eu');
-  // Both copies are the same machine, so the status is looked up by host id.
-  assert.equal(host(graph, 'host:a@c2')?.data.hostId, 'a');
+  assert.deepEqual(host(graph, 'host:a')?.data.clusters, [
+    { clusterId: 'c1', label: 'frontend', color: '#111111' },
+    { clusterId: 'c2', label: 'eu', color: '#222222' },
+  ]);
 });
 
-test('collapsing a cluster hides its members but keeps the box', () => {
+test('a machine whose cluster is not on screen carries no membership', () => {
   const graph = toFlowGraph({
-    nodes: [
-      laid('cluster:c1', { kind: 'cluster', clusterId: 'c1', label: 'frontend', width: 200, height: 140 }),
-      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', parentId: 'cluster:c1' }),
-      laid('host:b', { hostId: 'b' }),
-    ],
+    nodes: [laid('host:a', { hostId: 'a', clusterIds: ['c1'] })],
+    regions: [],
     edges: [],
-    collapsedClusters: ['c1'],
   });
 
-  assert.deepEqual(graph.nodes.map((node) => node.id).sort(), ['cluster:c1', 'host:b']);
-  const box = cluster(graph, 'cluster:c1');
-  assert.equal(box?.data.collapsed, true);
-  assert.equal(box?.width, 180);
-  assert.equal(box?.height, 44);
+  assert.deepEqual(host(graph, 'host:a')?.data.clusters, []);
 });
 
-test('cluster membership is drawn as nesting, never as an edge', () => {
+test('a cluster whose group is not on screen is not drawn', () => {
   const graph = toFlowGraph({
-    nodes: [
-      laid('cluster:c1', { kind: 'cluster', clusterId: 'c1' }),
-      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', parentId: 'cluster:c1' }),
-      laid('host:b', { hostId: 'b' }),
-    ],
-    edges: [
-      edge('m', 'cluster-member', 'cluster:c1', 'host:a@c1'),
-      edge('j', 'jumps-through', 'host:b', 'host:a@c1'),
-    ],
+    nodes: [laid('host:a', { hostId: 'a', groupPath: 'prod' })],
+    regions: [region('cluster:c1', { groupPath: 'staging', hostIds: ['a'] })],
+    edges: [],
   });
 
-  assert.deepEqual(graph.edges.map((entry) => entry.id), ['j']);
+  assert.deepEqual(graph.nodes.map((node) => node.id), ['host:a']);
+});
+
+test('a cluster of a collapsed group is not drawn', () => {
+  // The group holds no machines on screen, so its outline would frame nothing.
+  const graph = toFlowGraph({
+    nodes: [
+      laid('group:prod', { kind: 'group', groupPath: 'prod' }),
+      laid('host:a', { hostId: 'a', groupPath: 'prod', parentId: 'group:prod' }),
+    ],
+    regions: [region('cluster:c1', { hostIds: ['a'] })],
+    edges: [],
+    collapsedGroups: ['prod'],
+  });
+
+  assert.deepEqual(graph.nodes.map((node) => node.id), ['group:prod']);
 });
 
 test('the labels on a machine reach the node', () => {
   const graph = toFlowGraph({
     nodes: [laid('host:a', { hostId: 'a', tags: ['edge', 'prod'] })],
+    regions: [],
     edges: [],
   });
 

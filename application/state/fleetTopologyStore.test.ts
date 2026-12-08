@@ -11,7 +11,6 @@ import {
   releaseTopologyPositions,
   releaseTopologyPositionsInScope,
   setFleetTopologyScope,
-  setTopologyClusterCollapsed,
   setTopologyGroupCollapsed,
   setTopologyNodePosition,
   setTopologyNodePositions,
@@ -59,7 +58,6 @@ test('an untouched store reports the same empty snapshot every time', () => {
   assert.deepEqual(first, {
     positions: {},
     collapsedGroups: [],
-    collapsedClusters: [],
     viewport: null,
   });
   assert.equal(storage.has(KEY), false);
@@ -222,20 +220,6 @@ test('collapsing and expanding a group round-trips', () => {
   assert.deepEqual(getFleetTopologySnapshot().collapsedGroups, ['prod/web']);
 });
 
-test('collapsing and expanding a cluster round-trips', () => {
-  // A cluster is a box inside a group, so it folds its own way.
-  setTopologyClusterCollapsed('c1', true);
-  setTopologyClusterCollapsed('c2', true);
-  assert.deepEqual(getFleetTopologySnapshot().collapsedClusters, ['c1', 'c2']);
-
-  const before = getFleetTopologySnapshot();
-  setTopologyClusterCollapsed('c1', true);
-  assert.strictEqual(getFleetTopologySnapshot(), before);
-
-  setTopologyClusterCollapsed('c1', false);
-  assert.deepEqual(getFleetTopologySnapshot().collapsedClusters, ['c2']);
-});
-
 test('a viewport that cannot be rendered is rejected', () => {
   setTopologyViewport({ x: 0, y: 0, zoom: 0 });
   assert.equal(getFleetTopologySnapshot().viewport, null);
@@ -258,7 +242,6 @@ test('coordinates survive a reload from storage', () => {
   assert.deepEqual(getFleetTopologySnapshot(), {
     positions: { 'host:a': { x: 1, y: 2 }, 'host:b': { x: 3, y: 4 } },
     collapsedGroups: ['prod'],
-    collapsedClusters: [],
     viewport: { x: 5, y: 6, zoom: 2 },
   });
 });

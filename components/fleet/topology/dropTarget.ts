@@ -29,6 +29,8 @@ export type DraggedTopologyNode = {
   label: string;
   hostId?: string;
   groupPath?: string;
+  /** The cluster this node is, when the node is a cluster. */
+  clusterId?: string;
   /** The clusters the machine belongs to, whichever copy was grabbed. */
   clusterIds?: string[];
   /** Absolute centre, in canvas coordinates. */

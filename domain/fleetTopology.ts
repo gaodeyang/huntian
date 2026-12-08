@@ -2,41 +2,66 @@ import type { GroupConfig, GroupNode, Host, ProxyConfig, ProxyProfile } from './
 import { buildHostGroupTree, collectGroupTreePaths } from './hostGroupTree';
 import { clusterMemberships, clusterRegions, type FleetClusterRegion } from './fleetClusterRegion';
 import { hostTags } from './fleetFilters';
+import { paletteColor } from './fleetPalette';
 import { sortedTags } from './fleetTagColor';
 import { inferIpv4Subnet } from './ipSubnet';
 import { collectVaultJumpGraphIssues } from './vaultJumpGraph';
 
-export type TopologyNodeKind = 'group' | 'cluster' | 'host' | 'subnet' | 'proxy';
+export type TopologyNodeKind = 'group' | 'host' | 'subnet' | 'proxy';
 
 export type TopologyNode = {
   id: string;
   kind: TopologyNodeKind;
   label: string;
   /**
-   * Container this node sits in. Groups and clusters nest. Subnets and proxies
-   * stay at the root on purpose: a /24 or an egress proxy that crosses group
-   * boundaries is exactly what an operator needs to see, and nesting it would
-   * hide that.
+   * Container this node sits in. Groups nest; a machine sits in the group the
+   * vault says it is in.
    */
   parentId?: string;
   hostId?: string;
   groupPath?: string;
   address?: string;
   subnet?: string;
-  /** The cluster this node belongs to, when the node is a cluster's copy. */
-  clusterId?: string;
-  /** The cluster's name, so a copy says which copy it is. */
-  clusterName?: string;
   /**
-   * The tags the machine carries, its own and its groups', sorted.
+   * The clusters this machine belongs to, in the vault's order.
    *
-   * The picture answers "which of these machines are behind, and how are they
-   * labelled" without leaving the view, so the labels have to be on the node.
+   * A cluster is drawn as a region over the machines it holds rather than as a
+   * box around them, so a machine in two clusters is drawn once and both
+   * regions cross it.
+   */
+  clusterIds?: string[];
+  /**
+   * The tags the node carries.
+   *
+   * A machine carries its own labels and its groups', sorted. A group carries
+   * its own, which the group header shows so a container says what it is for
+   * without the operator having to open it.
    */
   tags?: string[];
 };
 
-export type TopologyEdgeKind = 'contains' | 'cluster-member' | 'jumps-through' | 'via-proxy' | 'same-subnet';
+/**
+ * A cluster, as the picture draws it.
+ *
+ * A cluster is not a container: it is a translucent region laid over the
+ * machines it holds, so two clusters can overlap and a machine can belong to
+ * both without being drawn twice. A picture that shows a machine three times
+ * reads as three machines.
+ */
+export type TopologyRegion = {
+  id: string;
+  kind: 'cluster';
+  label: string;
+  clusterId: string;
+  /** The group that owns the cluster. */
+  groupPath: string;
+  /** The machines the region covers. */
+  hostIds: string[];
+  /** The region's colour: the same on every drawing, for the same cluster. */
+  color: string;
+};
+
+export type TopologyEdgeKind = 'contains' | 'jumps-through' | 'via-proxy' | 'same-subnet';
 
 export type TopologyEdge = {
   id: string;
@@ -59,6 +84,8 @@ export type FleetTopology = {
   nodes: TopologyNode[];
   edges: TopologyEdge[];
   issues: TopologyIssue[];
+  /** The clusters, as regions laid over the machines they hold. */
+  regions: TopologyRegion[];
 };
 
 export type BuildFleetTopologyInput = {
@@ -89,24 +116,6 @@ export const topologyGroupId = (groupPath: string): string => `group:${groupPath
 export const topologyHostId = (hostId: string): string => `host:${hostId}`;
 export const topologyClusterId = (clusterId: string): string => `cluster:${clusterId}`;
 
-/**
- * The node id of one machine's copy inside one cluster.
- *
- * A machine in two clusters is drawn twice, so its two nodes need two ids --
- * and the id has to name the cluster, or a hand placement made for one copy
- * would move the other.
- */
-export const topologyClusterHostId = (hostId: string, clusterId: string): string =>
-  `host:${hostId}@${clusterId}`;
-
-/** The node ids one machine is drawn under, one per cluster it belongs to. */
-export function topologyHostNodeIds(
-  hostId: string,
-  clusterIds: readonly string[] = [],
-): string[] {
-  return clusterIds.map(clusterId => topologyClusterHostId(hostId, clusterId));
-}
-
 function proxyEndpoint(config: ProxyConfig | undefined): { key: string; label: string } | null {
   if (!config) return null;
   if (config.type === 'command') {
@@ -128,7 +137,6 @@ function proxyEndpoint(config: ProxyConfig | undefined): { key: string; label: s
  *
  * Edges:
  * - `contains`       group container -> host, from `host.group`
- * - `cluster-member` cluster container -> the host's copy inside it
  * - `jumps-through`  host -> each hop of `host.hostChain.hostIds`, one edge per hop
  * - `via-proxy`      host -> shared proxy egress, from the effective proxy config
  * - `same-subnet`    host -> the /24 inferred from its IPv4 hostname
@@ -136,12 +144,10 @@ function proxyEndpoint(config: ProxyConfig | undefined): { key: string; label: s
  * Group nesting is carried by `parentId`, not by a `contains` edge, so the
  * layout can treat groups as compound parents without a second source of truth.
  *
- * A cluster is a container drawn inside its group, and the picture is drawn per
- * membership: a machine in two clusters is drawn twice, once in each box. It is
- * *not* also drawn loose in its group, because a picture that shows a machine
- * three times reads as three machines. The network edges -- jump chains, proxy
- * egresses, subnets -- are drawn between the first copy of each machine, so the
- * picture of the network is not repeated once per cluster.
+ * A cluster is a region over the machines it holds, not a box around them: a
+ * machine in two clusters is one card with two memberships, and the two regions
+ * cross it. The network edges -- jump chains, proxy egresses, subnets -- hang
+ * off that one card, so the picture of the network is not repeated per cluster.
  */
 export function buildFleetTopology({
   hosts,
@@ -152,23 +158,26 @@ export function buildFleetTopology({
   resolveEffectiveHost = identity,
 }: BuildFleetTopologyInput): FleetTopology {
   const groupNodes: TopologyNode[] = [];
-  const clusterNodes: TopologyNode[] = [];
   const hostNodes: TopologyNode[] = [];
   const subnetNodes: TopologyNode[] = [];
   const proxyNodes: TopologyNode[] = [];
+  const regionNodes: TopologyRegion[] = [];
   const edges: TopologyEdge[] = [];
 
   const { groupTree } = buildHostGroupTree(hosts, customGroups, groupConfigs);
   const knownGroupPaths = new Set(collectGroupTreePaths(groupTree));
+  const groupConfigByPath = new Map(groupConfigs.map(config => [config.path, config]));
 
   const walkGroups = (groupNodesAtLevel: GroupNode[], parentPath?: string) => {
     for (const group of groupNodesAtLevel) {
+      const groupTags = groupConfigByPath.get(group.path)?.tags ?? [];
       groupNodes.push({
         id: topologyGroupId(group.path),
         kind: 'group',
         label: group.name,
         groupPath: group.path,
         ...(parentPath ? { parentId: topologyGroupId(parentPath) } : {}),
+        ...(groupTags.length ? { tags: [...groupTags].sort((a, b) => a.localeCompare(b)) } : {}),
       });
       walkGroups(Object.values(group.children), group.path);
     }
@@ -181,9 +190,9 @@ export function buildFleetTopology({
   const proxyNodesByKey = new Map<string, TopologyNode>();
   const subnetMembers = new Map<string, string[]>();
 
-  // A cluster is only drawn when its group is on screen: a box with nowhere to
-  // sit would be a floating label, and the cluster of a group the operator has
-  // filtered away is not what they asked to see.
+  // A cluster is only drawn when its group is on screen: a region with nowhere
+  // to sit would be a floating label, and the cluster of a group the operator
+  // has filtered away is not what they asked to see.
   const regions = (clusters ?? clusterRegions(groupConfigs, resolvedHosts))
     .filter(region => knownGroupPaths.has(region.groupPath));
   const visibleHostIds = new Set(resolvedHosts.map((host) => host.id));
@@ -193,19 +202,16 @@ export function buildFleetTopology({
   const memberships = clusterMemberships(drawnRegions);
 
   for (const region of drawnRegions) {
-    clusterNodes.push({
+    regionNodes.push({
       id: topologyClusterId(region.clusterId),
       kind: 'cluster',
       label: region.name,
-      groupPath: region.groupPath,
       clusterId: region.clusterId,
-      parentId: topologyGroupId(region.groupPath),
+      groupPath: region.groupPath,
+      hostIds: region.hostIds.filter(hostId => visibleHostIds.has(hostId)),
+      color: paletteColor(region.name),
     });
   }
-
-  // The node a machine's edges hang off: its loose copy when it has one, and
-  // otherwise the first copy inside a cluster.
-  const canonicalNodeId = new Map<string, string>();
 
   for (const host of resolvedHosts) {
     const declaredGroup = host.group?.trim();
@@ -216,58 +222,31 @@ export function buildFleetTopology({
     const tagField = tags.length ? { tags } : {};
 
     const hostRegions = memberships.get(host.id) ?? [];
+    const clusterIds = hostRegions.map((region) => region.clusterId);
 
-    if (!hostRegions.length) {
-      // In no cluster: one node, in its group.
-      const hostNodeId = topologyHostId(host.id);
-      canonicalNodeId.set(host.id, hostNodeId);
-      hostNodes.push({
-        id: hostNodeId,
-        kind: 'host',
-        label,
-        hostId: host.id,
-        ...(groupPath ? { parentId: topologyGroupId(groupPath), groupPath } : {}),
-        ...address,
-        ...tagField,
+    // One card per machine, whatever the machine belongs to. Its cluster
+    // memberships ride along on the card, and the regions are drawn over it.
+    const hostNodeId = topologyHostId(host.id);
+    hostNodes.push({
+      id: hostNodeId,
+      kind: 'host',
+      label,
+      hostId: host.id,
+      ...(groupPath ? { parentId: topologyGroupId(groupPath), groupPath } : {}),
+      ...(clusterIds.length ? { clusterIds } : {}),
+      ...address,
+      ...tagField,
+    });
+
+    if (groupPath) {
+      const groupNodeId = topologyGroupId(groupPath);
+      edges.push({
+        id: `contains:${groupNodeId}->${hostNodeId}`,
+        kind: 'contains',
+        source: groupNodeId,
+        target: hostNodeId,
       });
-      if (groupPath) {
-        const groupNodeId = topologyGroupId(groupPath);
-        edges.push({
-          id: `contains:${groupNodeId}->${hostNodeId}`,
-          kind: 'contains',
-          source: groupNodeId,
-          target: hostNodeId,
-        });
-      }
-    } else {
-      // In one or more clusters: one copy per cluster, inside the cluster box.
-      // The machine is not also drawn loose in its group -- a picture that shows
-      // a machine three times reads as three machines.
-      for (const region of hostRegions) {
-        const hostNodeId = topologyClusterHostId(host.id, region.clusterId);
-        if (!canonicalNodeId.has(host.id)) canonicalNodeId.set(host.id, hostNodeId);
-        hostNodes.push({
-          id: hostNodeId,
-          kind: 'host',
-          label,
-          hostId: host.id,
-          clusterId: region.clusterId,
-          clusterName: region.name,
-          parentId: topologyClusterId(region.clusterId),
-          ...(groupPath ? { groupPath } : {}),
-          ...address,
-          ...tagField,
-        });
-        edges.push({
-          id: `cluster-member:${topologyClusterId(region.clusterId)}->${hostNodeId}`,
-          kind: 'cluster-member',
-          source: topologyClusterId(region.clusterId),
-          target: hostNodeId,
-        });
-      }
     }
-
-    const hostNodeId = canonicalNodeId.get(host.id) ?? topologyHostId(host.id);
 
     const subnet = inferIpv4Subnet(host.hostname);
     if (subnet) {
@@ -300,8 +279,9 @@ export function buildFleetTopology({
   }
 
   for (const host of resolvedHosts) {
-    // `hostIds` is ordered closest-to-client first, so the target reaches its
-    // nearest bastion last: reverse the chain to walk outward from the target.
+    // `hostIds` is the dial order -- the client goes through the first hop
+    // first and reaches the target through the last -- so walking outward from
+    // the target means walking the hops backwards.
     const hops = [host.id, ...(host.hostChain?.hostIds ?? []).slice().reverse()];
     for (let index = 0; index + 1 < hops.length; index += 1) {
       const source = hops[index];
@@ -309,10 +289,10 @@ export function buildFleetTopology({
       if (source === target) continue;
       if (!resolvedById.has(source) || !resolvedById.has(target)) continue;
       edges.push({
-        id: `jumps-through:${canonicalNodeId.get(source)}->${canonicalNodeId.get(target)}`,
+        id: `jumps-through:${topologyHostId(source)}->${topologyHostId(target)}`,
         kind: 'jumps-through',
-        source: canonicalNodeId.get(source) ?? topologyHostId(source),
-        target: canonicalNodeId.get(target) ?? topologyHostId(target),
+        source: topologyHostId(source),
+        target: topologyHostId(target),
       });
     }
   }
@@ -342,8 +322,9 @@ export function buildFleetTopology({
     }));
 
   return {
-    nodes: [...groupNodes, ...clusterNodes, ...hostNodes, ...subnetNodes, ...proxyNodes],
+    nodes: [...groupNodes, ...hostNodes, ...subnetNodes, ...proxyNodes],
     edges,
     issues,
+    regions: regionNodes,
   };
 }

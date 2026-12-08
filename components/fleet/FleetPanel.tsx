@@ -87,7 +87,6 @@ import {
 import {
   buildFleetTopology,
   topologyHostId,
-  topologyHostNodeIds,
 } from '../../domain/fleetTopology';
 import { applyGroupDefaults, resolveGroupDefaults } from '../../domain/groupConfig';
 import { dispatchVaultHostGroupMove } from '../../domain/vaultHostDrag';
@@ -337,21 +336,6 @@ export function FleetPanel({
       }))
     : '';
 
-  // The cluster a machine belongs to, so every copy of it can be let go when it
-  // moves: a machine in two clusters is drawn twice, and a placement made for
-  // one copy says nothing about the other.
-  const clusterIdsByHost = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const region of scopeClusters) {
-      for (const hostId of region.hostIds) {
-        const list = map.get(hostId);
-        if (list) list.push(region.clusterId);
-        else map.set(hostId, [region.clusterId]);
-      }
-    }
-    return map;
-  }, [scopeClusters]);
-
   const handleConfirmClusterMove = useCallback(() => {
     const move = pendingClusterMove;
     setPendingClusterMove(null);
@@ -377,12 +361,8 @@ export function FleetPanel({
     );
     onUpdateGroupConfigs(groupConfigs.map(entry => (entry.path === config.path ? next : entry)));
     // The machines now sit in a different box, so their old placement is stale.
-    const nodeIds = move.hostIds.flatMap(hostId => [
-      topologyHostId(hostId),
-      ...topologyHostNodeIds(hostId, clusterIdsByHost.get(hostId) ?? []),
-    ]);
-    releaseTopologyPositions(nodeIds);
-  }, [pendingClusterMove, onUpdateGroupConfigs, scopeClusters, groupConfigs, hosts, onNotify, t, clusterIdsByHost]);
+    releaseTopologyPositions(move.hostIds.map(topologyHostId));
+  }, [pendingClusterMove, onUpdateGroupConfigs, scopeClusters, groupConfigs, hosts, onNotify, t]);
 
   const clusterMessage = pendingClusterMove
     ? (pendingClusterMove.hostIds.length === 1
@@ -647,6 +627,19 @@ export function FleetPanel({
   }, [updateDraft]);
 
   /**
+   * Keep the picked machines out of the release.
+   *
+   * An exclusion is subtracted from whatever the target resolves to, so it is
+   * the way to say "every machine in this group but not that one".
+   */
+  const applySelectionAsExcluded = useCallback((hostIds: string[]) => {
+    setDraft(current => ({
+      ...current,
+      excludedHostIds: [...new Set([...current.excludedHostIds, ...hostIds])],
+    }));
+  }, []);
+
+  /**
    * The words of the health gate a rollout asks between batches.
    *
    * The gate is the operator's, not the harness's: it is the one moment in a
@@ -790,6 +783,7 @@ export function FleetPanel({
                 statusFor={statusFor}
                 onUseSelectionAsTarget={applySelectionAsTarget}
                 onUseSelectionAsCanaries={applySelectionAsCanaries}
+                onUseSelectionAsExcluded={applySelectionAsExcluded}
                 {...(canMoveHosts ? { onPlanGroupMove: setPendingMove } : {})}
                 {...(canEditClusters ? { onPlanClusterMove: setPendingClusterMove } : {})}
               />

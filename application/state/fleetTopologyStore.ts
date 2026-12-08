@@ -29,15 +29,12 @@ export type FleetTopologySnapshot = {
   /** Manual coordinates keyed by topology node id. Absent means auto-layout. */
   positions: Readonly<Record<string, TopologyPosition>>;
   collapsedGroups: readonly string[];
-  /** The clusters whose members are hidden. */
-  collapsedClusters: readonly string[];
   viewport: TopologyViewport | null;
 };
 
 const EMPTY_SNAPSHOT: FleetTopologySnapshot = {
   positions: {},
   collapsedGroups: [],
-  collapsedClusters: [],
   viewport: null,
 };
 
@@ -78,7 +75,6 @@ function sanitizeSnapshot(raw: unknown): FleetTopologySnapshot | null {
   const source = raw as {
     positions?: unknown;
     collapsedGroups?: unknown;
-    collapsedClusters?: unknown;
     viewport?: unknown;
   };
 
@@ -96,18 +92,12 @@ function sanitizeSnapshot(raw: unknown): FleetTopologySnapshot | null {
     )
     : [];
 
-  const collapsedClusters = Array.isArray(source.collapsedClusters)
-    ? source.collapsedClusters.filter(
-      (id): id is string => typeof id === 'string' && id.length > 0,
-    )
-    : [];
-
   const viewport = sanitizeViewport(source.viewport);
 
-  if (!Object.keys(positions).length && !collapsedGroups.length && !collapsedClusters.length && !viewport) {
+  if (!Object.keys(positions).length && !collapsedGroups.length && !viewport) {
     return null;
   }
-  return { positions, collapsedGroups, collapsedClusters, viewport };
+  return { positions, collapsedGroups, viewport };
 }
 
 function load(): FleetTopologySnapshot {
@@ -297,18 +287,6 @@ export function setTopologyGroupCollapsed(groupPath: string, collapsed: boolean)
     collapsedGroups: collapsed
       ? [...current.collapsedGroups, groupPath]
       : current.collapsedGroups.filter((path) => path !== groupPath),
-  });
-}
-
-/** Collapse a cluster box: its members stop being drawn until it is opened. */
-export function setTopologyClusterCollapsed(clusterId: string, collapsed: boolean): void {
-  const current = load();
-  if (current.collapsedClusters.includes(clusterId) === collapsed) return;
-  publish({
-    ...current,
-    collapsedClusters: collapsed
-      ? [...current.collapsedClusters, clusterId]
-      : current.collapsedClusters.filter((id) => id !== clusterId),
   });
 }
 

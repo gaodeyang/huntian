@@ -14,18 +14,21 @@ import {
   getFleetTopologySnapshot,
   setTopologyGroupCollapsed,
 } from '../../../application/state/fleetTopologyStore';
-import type { LaidOutTopologyNode } from '../../../domain/fleetTopologyLayout';
-import ClusterNode from './ClusterNode';
+import type {
+  LaidOutTopologyNode,
+  LaidOutTopologyRegion,
+} from '../../../domain/fleetTopologyLayout';
 import GroupNode from './GroupNode';
 import HostNode from './HostNode';
 import InfraNode from './InfraNode';
+import RegionNode from './RegionNode';
 import {
   toFlowGraph,
-  type ClusterFlowNode,
   type FlowGraphInput,
   type GroupFlowNode,
   type HostFlowNode,
   type ProxyFlowNode,
+  type RegionFlowNode,
   type SubnetFlowNode,
   type TopologyFlowNode,
 } from './toFlowGraph';
@@ -53,8 +56,8 @@ const hostProps = (node: TopologyFlowNode): NodeProps<HostFlowNode> =>
   asRendered(node) as NodeProps<HostFlowNode>;
 const groupProps = (node: TopologyFlowNode): NodeProps<GroupFlowNode> =>
   asRendered(node) as NodeProps<GroupFlowNode>;
-const clusterProps = (node: TopologyFlowNode): NodeProps<ClusterFlowNode> =>
-  asRendered(node) as NodeProps<ClusterFlowNode>;
+const regionProps = (node: TopologyFlowNode): NodeProps<RegionFlowNode> =>
+  asRendered(node) as NodeProps<RegionFlowNode>;
 const infraProps = (node: TopologyFlowNode): NodeProps<SubnetFlowNode | ProxyFlowNode> =>
   asRendered(node) as NodeProps<SubnetFlowNode | ProxyFlowNode>;
 
@@ -66,6 +69,23 @@ const laid = (id: string, overrides: Partial<LaidOutTopologyNode> = {}): LaidOut
   height: 60,
   position: { x: 0, y: 0 },
   pinned: false,
+  ...overrides,
+});
+
+const region = (
+  id: string,
+  overrides: Partial<LaidOutTopologyRegion> = {},
+): LaidOutTopologyRegion => ({
+  id,
+  kind: 'cluster',
+  label: id,
+  clusterId: id.replace(/^cluster:/, ''),
+  groupPath: 'prod',
+  hostIds: [],
+  color: '#3b82f6',
+  position: { x: 0, y: 0 },
+  width: 240,
+  height: 96,
   ...overrides,
 });
 
@@ -113,6 +133,7 @@ afterEach(() => {
 test('a host node shows its machine, its address and no status until one exists', () => {
   const nodes = buildGraph({
     nodes: [laid('host:a', { hostId: 'a', label: 'web-1', address: '10.0.0.5' })],
+    regions: [],
     edges: [],
   });
 
@@ -127,11 +148,12 @@ test('a host node shows its machine, its address and no status until one exists'
 test('a failed rollout turns the dot and the word red together', () => {
   const node = laid('host:a', { hostId: 'a', label: 'web-1' });
 
-  const idle = render(<HostNode {...hostProps(pick(buildGraph({ nodes: [node], edges: [] }), 'host:a'))} />);
+  const idle = render(<HostNode {...hostProps(pick(buildGraph({ nodes: [node], regions: [], edges: [] }), 'host:a'))} />);
   const failed = render(
     <HostNode
       {...hostProps(pick(buildGraph({
         nodes: [node],
+        regions: [],
         edges: [],
         statusFor: () => 'failed',
       }), 'host:a'))}
@@ -147,11 +169,12 @@ test('a failed rollout turns the dot and the word red together', () => {
 test('a broken jump chain is called out on the machine it belongs to', () => {
   const node = laid('host:a', { hostId: 'a', label: 'web-1' });
 
-  const sound = render(<HostNode {...hostProps(pick(buildGraph({ nodes: [node], edges: [] }), 'host:a'))} />);
+  const sound = render(<HostNode {...hostProps(pick(buildGraph({ nodes: [node], regions: [], edges: [] }), 'host:a'))} />);
   const broken = render(
     <HostNode
       {...hostProps(pick(buildGraph({
         nodes: [node],
+        regions: [],
         edges: [],
         issues: [{
           key: 'a:ghost',
@@ -171,6 +194,7 @@ test('a broken jump chain is called out on the machine it belongs to', () => {
 test('a hand-placed node says so, and falls back to its group when it has no address', () => {
   const nodes = buildGraph({
     nodes: [laid('host:a', { hostId: 'a', label: 'web-1', groupPath: 'prod/web', pinned: true })],
+    regions: [],
     edges: [],
   });
 
@@ -187,6 +211,7 @@ test('a group node shows its label and how many machines sit under it', () => {
       laid('host:a', { hostId: 'a', groupPath: 'prod' }),
       laid('host:b', { hostId: 'b', groupPath: 'prod' }),
     ],
+    regions: [],
     edges: [],
   });
 
@@ -198,9 +223,23 @@ test('a group node shows its label and how many machines sit under it', () => {
   assert.match(html, /aria-expanded="true"/);
 });
 
+test('a group header shows the labels the group carries', () => {
+  const nodes = buildGraph({
+    nodes: [laid('group:prod', { kind: 'group', label: 'prod', groupPath: 'prod', tags: ['env=prod', 'tier=edge'] })],
+    regions: [],
+    edges: [],
+  });
+
+  const html = render(<GroupNode {...groupProps(pick(nodes, 'group:prod'))} />);
+
+  assert.match(html, /env=prod/);
+  assert.match(html, /tier=edge/);
+});
+
 test('collapsing a group writes to the topology store and nowhere else', async () => {
   const nodes = buildGraph({
     nodes: [laid('group:prod', { kind: 'group', label: 'prod', groupPath: 'prod' })],
+    regions: [],
     edges: [],
   });
 
@@ -234,6 +273,7 @@ test('a group that is already collapsed renders collapsed', () => {
 
   const nodes = buildGraph({
     nodes: [laid('group:prod', { kind: 'group', label: 'prod', groupPath: 'prod' })],
+    regions: [],
     edges: [],
     collapsedGroups: getFleetTopologySnapshot().collapsedGroups,
   });
@@ -249,6 +289,7 @@ test('subnets and proxies render as their own kinds, not as React Flow defaults'
       laid('subnet:10.0.0.0/24', { kind: 'subnet', label: '10.0.0.0/24' }),
       laid('proxy:socks5://1.2.3.4:1080', { kind: 'proxy', label: 'socks5://1.2.3.4:1080' }),
     ],
+    regions: [],
     edges: [],
   });
 
@@ -261,40 +302,55 @@ test('subnets and proxies render as their own kinds, not as React Flow defaults'
   assert.match(proxy, /socks5:\/\/1\.2\.3\.4:1080/);
 });
 
-test('a machine shows the cluster it is the copy of', () => {
+test('a machine shows a colour bar for the clusters it belongs to', () => {
   const nodes = buildGraph({
-    nodes: [laid('host:a@c1', {
-      hostId: 'a',
-      label: 'web-1',
-      clusterId: 'c1',
-      clusterName: 'frontend',
-    })],
-    edges: [],
-  });
-
-  const html = render(<HostNode {...hostProps(pick(nodes, 'host:a@c1'))} />);
-
-  assert.match(html, /data-cluster-id="c1"/);
-  assert.match(html, /frontend/);
-});
-
-test('the labels on a machine are dots, and only four of them', () => {
-  // A machine can carry a dozen labels, and the picture is about the shape of
-  // the fleet, not about reading every label.
-  const nodes = buildGraph({
-    nodes: [laid('host:a', { hostId: 'a', label: 'web-1', tags: ['a', 'b', 'c', 'd', 'e', 'f'] })],
+    nodes: [laid('host:a', { hostId: 'a', label: 'web-1', clusterIds: ['c1', 'c2'] })],
+    regions: [
+      region('cluster:c1', { label: 'frontend', color: '#111111', hostIds: ['a'] }),
+      region('cluster:c2', { label: 'eu', color: '#222222', hostIds: ['a'] }),
+    ],
     edges: [],
   });
 
   const html = render(<HostNode {...hostProps(pick(nodes, 'host:a'))} />);
 
-  assert.equal((html.match(/data-testid="fleet-topology-tag"/g) ?? []).length, 4);
-  assert.match(html, /\+2/);
+  assert.match(html, /data-testid="fleet-topology-cluster-bar"/);
+  // One segment per membership, in the cluster's own colour.
+  assert.equal((html.match(/background-color:#111111/g) ?? []).length, 1);
+  assert.equal((html.match(/background-color:#222222/g) ?? []).length, 1);
 });
 
-test('a machine with no labels shows no dots', () => {
+test('a machine in no cluster shows no colour bar', () => {
   const nodes = buildGraph({
     nodes: [laid('host:a', { hostId: 'a', label: 'web-1' })],
+    regions: [],
+    edges: [],
+  });
+
+  const html = render(<HostNode {...hostProps(pick(nodes, 'host:a'))} />);
+
+  assert.doesNotMatch(html, /fleet-topology-cluster-bar/);
+});
+
+test('the labels on a machine are pills, and only three of them', () => {
+  // A machine can carry a dozen labels, and the picture is about the shape of
+  // the fleet, not about reading every label.
+  const nodes = buildGraph({
+    nodes: [laid('host:a', { hostId: 'a', label: 'web-1', tags: ['a', 'b', 'c', 'd', 'e', 'f'] })],
+    regions: [],
+    edges: [],
+  });
+
+  const html = render(<HostNode {...hostProps(pick(nodes, 'host:a'))} />);
+
+  assert.equal((html.match(/data-testid="fleet-topology-tag"/g) ?? []).length, 3);
+  assert.match(html, /\+3/);
+});
+
+test('a machine with no labels shows no pills', () => {
+  const nodes = buildGraph({
+    nodes: [laid('host:a', { hostId: 'a', label: 'web-1' })],
+    regions: [],
     edges: [],
   });
 
@@ -303,50 +359,20 @@ test('a machine with no labels shows no dots', () => {
   assert.doesNotMatch(html, /fleet-topology-tag/);
 });
 
-test('a cluster node shows its name and how many machines sit in it', () => {
+test('a cluster region shows its name and the colour it is drawn in', () => {
   const nodes = buildGraph({
     nodes: [
-      laid('cluster:c1', { kind: 'cluster', label: 'frontend', groupPath: 'prod', clusterId: 'c1' }),
-      laid('host:a@c1', { hostId: 'a', clusterId: 'c1', parentId: 'cluster:c1' }),
+      laid('group:prod', { kind: 'group', label: 'prod', groupPath: 'prod' }),
+      laid('host:a', { hostId: 'a', groupPath: 'prod', parentId: 'group:prod' }),
     ],
+    regions: [region('cluster:c1', { label: 'frontend', color: '#3b82f6', hostIds: ['a'] })],
     edges: [],
   });
 
-  const html = render(<ClusterNode {...clusterProps(pick(nodes, 'cluster:c1'))} />);
+  const html = render(<RegionNode {...regionProps(pick(nodes, 'cluster:c1'))} />);
 
-  assert.match(html, /data-node-kind="cluster"/);
+  assert.match(html, /data-node-kind="region"/);
   assert.match(html, /data-cluster-id="c1"/);
   assert.match(html, />frontend</);
-  assert.match(html, /1 machine\(s\)/);
-});
-
-test('collapsing a cluster writes to the topology store and nowhere else', async () => {
-  const nodes = buildGraph({
-    nodes: [laid('cluster:c1', { kind: 'cluster', label: 'frontend', groupPath: 'prod', clusterId: 'c1' })],
-    edges: [],
-  });
-
-  let renderer!: ReactTestRenderer;
-  await act(async () => {
-    renderer = create(
-      <I18nProvider locale="en">
-        <ReactFlowProvider>
-          <ClusterNode {...clusterProps(pick(nodes, 'cluster:c1'))} />
-        </ReactFlowProvider>
-      </I18nProvider>,
-    );
-  });
-
-  assert.deepEqual(getFleetTopologySnapshot().collapsedClusters, []);
-
-  const toggle = renderer.root.findByProps({ 'data-testid': 'fleet-topology-collapse' });
-  await act(async () => {
-    toggle.props.onClick();
-  });
-
-  assert.deepEqual(getFleetTopologySnapshot().collapsedClusters, ['c1']);
-  // Folding a box is view state. It moves no coordinate and no machine.
-  assert.deepEqual(getFleetTopologySnapshot().positions, {});
-
-  renderer.unmount();
+  assert.match(html, /border-color:#3b82f6/);
 });

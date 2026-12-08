@@ -9,23 +9,23 @@ import type { HostFlowNode } from './toFlowGraph';
 
 const handleClass = '!h-1.5 !w-1.5 !border-0 !bg-border';
 
-/** How many tag dots fit on a node before the rest becomes a count. */
-const MAX_TAG_DOTS = 4;
+/** How many tag pills fit on a card before the rest becomes a count. */
+const MAX_TAG_PILLS = 3;
 
 /**
  * One machine on the topology. The status dot follows the same run store the
  * member list and the history follow, so a rollout in flight is visible here
  * without the canvas asking anything of the scheduler.
  *
- * The tags are dots rather than words: a machine can carry a dozen of them, and
- * the picture is about the shape of the fleet, not about reading every label.
- * The colour is the tag's own, so the same label is the same dot on every
- * machine, and hovering names them.
+ * The card is the mockup's: a colour bar down the left edge for the clusters
+ * the machine belongs to, a dot for the last rollout outcome, the name, the
+ * address, and the labels it carries. A machine in two clusters gets two
+ * segments, so the bar says which memberships it has without a word.
  */
 export function HostNode({ data, selected, dragging }: NodeProps<HostFlowNode>) {
   const { t } = useI18n();
-  const tags = data.tags ?? [];
-  const shown = tags.slice(0, MAX_TAG_DOTS);
+  const tags = data.tags;
+  const shown = tags.slice(0, MAX_TAG_PILLS);
   const hidden = tags.length - shown.length;
 
   return (
@@ -33,19 +33,31 @@ export function HostNode({ data, selected, dragging }: NodeProps<HostFlowNode>) 
       data-testid="fleet-topology-node"
       data-node-kind="host"
       data-host-id={data.hostId}
-      {...(data.clusterId ? { 'data-cluster-id': data.clusterId } : {})}
-      className={`h-full w-full rounded-md border bg-background px-2 py-1.5 shadow-sm transition-colors ${
+      className={`relative h-full w-full overflow-hidden rounded-[7px] border bg-card pl-[10px] pr-2 py-1.5 shadow-sm transition-colors ${
         selected ? 'border-blue-500 ring-1 ring-blue-500/40' : 'border-border/70'
       } ${dragging ? 'opacity-80' : ''}`}
     >
+      {data.clusters.length ? (
+        <span
+          className="absolute inset-y-0 left-0 flex w-[3px] flex-col overflow-hidden"
+          data-testid="fleet-topology-cluster-bar"
+        >
+          {data.clusters.map(cluster => (
+            <span key={cluster.clusterId} className="block flex-1" style={{ backgroundColor: cluster.color }} />
+          ))}
+        </span>
+      ) : null}
+
       <Handle type="target" position={Position.Top} className={handleClass} />
+
       <div className="flex items-center gap-1.5">
         <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+          className={`h-[7px] w-[7px] shrink-0 rounded-full ${
             data.status ? STATUS_DOT[data.status] : 'bg-muted-foreground/30'
           }`}
+          title={data.status ? t(`vault.fleet.status.${data.status}`) : undefined}
         />
-        <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">
+        <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-foreground">
           {data.label}
         </span>
         {data.broken ? (
@@ -56,43 +68,41 @@ export function HostNode({ data, selected, dragging }: NodeProps<HostFlowNode>) 
           />
         ) : null}
         {data.pinned ? (
-          <span className="shrink-0 text-[9px] text-muted-foreground" title={t('vault.fleet.topology.pinnedHint')}>
+          <span
+            className="shrink-0 text-[9px] text-muted-foreground"
+            title={t('vault.fleet.topology.pinnedHint')}
+          >
             *
           </span>
         ) : null}
       </div>
-      <div className="mt-0.5 flex items-baseline gap-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">
-          {data.address ?? data.groupPath}
-        </span>
-        {data.status ? (
-          <span className={`shrink-0 text-[9px] ${STATUS_TONE[data.status]}`}>
+
+      <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+        {data.address ?? data.groupPath}
+      </div>
+
+      <div className="mt-1 flex items-center gap-1 overflow-hidden">
+        {shown.map(tag => (
+          <span
+            key={tag}
+            data-testid="fleet-topology-tag"
+            title={tag}
+            className="max-w-[76px] truncate rounded-full border px-[5px] text-[9px] leading-[15px]"
+            style={{ color: tagColor(tag), borderColor: tagColor(tag) }}
+          >
+            {tag}
+          </span>
+        ))}
+        {hidden > 0 ? (
+          <span className="shrink-0 text-[9px] text-muted-foreground">+{hidden}</span>
+        ) : null}
+        {!shown.length && data.status ? (
+          <span className={`truncate text-[9px] ${STATUS_TONE[data.status]}`}>
             {t(`vault.fleet.status.${data.status}`)}
           </span>
         ) : null}
       </div>
-      <div className="mt-1 flex items-center gap-1.5">
-        {data.clusterName ? (
-          <span className="min-w-0 flex-1 truncate text-[9px] text-muted-foreground" title={data.clusterName}>
-            {t('vault.fleet.topology.inCluster', { name: data.clusterName })}
-          </span>
-        ) : <span className="flex-1" />}
-        {tags.length > 0 ? (
-          <span className="flex shrink-0 items-center gap-0.5" title={tags.join(', ')}>
-            {shown.map(tag => (
-              <span
-                key={tag}
-                data-testid="fleet-topology-tag"
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: tagColor(tag) }}
-              />
-            ))}
-            {hidden > 0 ? (
-              <span className="text-[9px] text-muted-foreground">+{hidden}</span>
-            ) : null}
-          </span>
-        ) : null}
-      </div>
+
       <Handle type="source" position={Position.Bottom} className={handleClass} />
     </div>
   );
