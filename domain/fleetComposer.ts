@@ -12,6 +12,7 @@
  */
 
 import type { FleetStepDraft } from './fleetPipeline';
+import { newFleetStepDraft } from './fleetPipeline';
 import { fleetSelectorOf, parseTagList, type FleetSelector } from './fleetSelector';
 
 /** The kinds of thing a release can be aimed at. */
@@ -57,6 +58,39 @@ export interface FleetComposerPreview {
   /** One line per step: what it does, to how many machines, in what cadence. */
   lines?: readonly string[];
   errors: readonly string[];
+}
+
+/**
+ * A fresh draft, with one blank step to fill in.
+ *
+ * The step is created per draft rather than shared: its id is the operator's
+ * handle on it, and two drafts must not hand out the same one.
+ */
+export function newFleetComposerDraft(): FleetComposerDraft {
+  return {
+    goal: '',
+    targetKind: 'group',
+    groupPath: '',
+    clusterId: '',
+    tagAll: '',
+    tagAny: '',
+    pickedHostIds: [],
+    excludedHostIds: [],
+    steps: [newFleetStepDraft()],
+  };
+}
+
+/**
+ * Whether the draft says anything yet.
+ *
+ * A fresh draft is a form with empty fields, and an empty form is not a
+ * release the chat should talk about — so the draft card stays out of the
+ * conversation until the operator has named a goal, a target or a step.
+ */
+export function fleetDraftHasContent(draft: FleetComposerDraft): boolean {
+  if (draft.goal.trim()) return true;
+  if (composerDraftSelector(draft)) return true;
+  return draft.steps.some(step => step.title.trim() || step.command.trim());
 }
 
 /**
