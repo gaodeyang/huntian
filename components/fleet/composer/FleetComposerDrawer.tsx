@@ -14,56 +14,30 @@ import React, { useCallback, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 
 import { useI18n } from '../../../application/i18n/I18nProvider';
-import type { FleetStepDraft } from '../../../domain/fleetPipeline';
+import type {
+  FleetComposerDraft,
+  FleetComposerMember,
+  FleetComposerPatch,
+  FleetComposerPreview,
+  FleetTargetKind,
+} from '../../../domain/fleetComposer';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 import FleetPipelineEditor from './FleetPipelineEditor';
 import FleetTargetBuilder, { type FleetTargetClusterOption } from './FleetTargetBuilder';
 
-/** The kinds of thing a release can be aimed at. */
-export type FleetTargetKind = 'group' | 'cluster' | 'tags' | 'hosts';
-
-export interface FleetComposerDraft {
-  goal: string;
-  /** Which kind of target the operator picked. */
-  targetKind: FleetTargetKind;
-  groupPath: string;
-  clusterId: string;
-  /** Every one of these tags. */
-  tagAll: string;
-  /** At least one of these tags. */
-  tagAny: string;
-  /** The machines picked by hand. */
-  pickedHostIds: string[];
-  /** The machines taken back out of the rule. */
-  excludedHostIds: string[];
-  /** The steps of the release, in the order the operator wrote them. */
-  steps: FleetStepDraft[];
-}
-
-export interface FleetComposerMember {
-  hostId: string;
-  label: string;
-  hostname: string;
-}
-
 /**
- * A change to the draft.
- *
- * The steps may be given as an updater rather than as a list: a card that
- * wrote the whole list from its own copy would lose an edit made in the same
- * tick, and the draft is the panel's to merge.
+ * The draft's types live in the domain now — the chat and the agent read the
+ * same draft the drawer edits. They are re-exported here so the components
+ * that already import them from the drawer keep working.
  */
-export type FleetComposerPatch =
-  Partial<Omit<FleetComposerDraft, 'steps'>>
-  & { steps?: FleetStepDraft[] | ((current: FleetStepDraft[]) => FleetStepDraft[]) };
-
-export interface FleetComposerPreview {
-  ok: boolean;
-  /** One line per step: what it does, to how many machines, in what cadence. */
-  lines?: readonly string[];
-  errors: readonly string[];
-}
+export type {
+  FleetComposerDraft,
+  FleetComposerMember,
+  FleetComposerPatch,
+  FleetComposerPreview,
+  FleetTargetKind,
+};
 
 export interface FleetComposerDrawerProps {
   draft: FleetComposerDraft;

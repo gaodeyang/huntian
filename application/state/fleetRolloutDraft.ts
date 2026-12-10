@@ -157,6 +157,98 @@ export type FleetRolloutPlanResult =
   | { ok: false; errors: FleetRolloutDraftError[] };
 
 /**
+ * What a draft is, as facts.
+ *
+ * The panel shows this as a preview, the chat shows it as a card, and the
+ * agent reads it as words. They are the same numbers, so they are computed
+ * once — a card that disagreed with the panel would be a second answer to the
+ * same question.
+ */
+export interface FleetDraftSummary {
+  /** The machines the target resolves to. */
+  hostCount: number;
+  /** The machines released first, across every step. */
+  canaryLabels: string[];
+  /** The steps, in order. */
+  steps: FleetStepShape[];
+}
+
+/**
+ * The facts of a draft, without freezing it.
+ *
+ * The shapes are the harness's own — the batches are counted with the planner
+ * that will walk them — so the number the reader sees before the release is
+ * the number the scheduler walks.
+ */
+export function summarizeFleetDraft(
+  draft: FleetRolloutDraft,
+  targets: readonly FleetTarget[],
+): FleetDraftSummary {
+  const label = (hostId: string): string => (
+    targets.find(target => target.hostId === hostId)?.label ?? hostId
+  );
+  const steps = draft.steps.map(step => summarizeFleetStep(
+    draft.hostIds,
+    toRolloutPolicy(step),
+    label,
+    toPlanRestore(step),
+  ));
+  return {
+    hostCount: targets.length,
+    canaryLabels: [...new Set(steps.flatMap(shape => shape.canaryLabels))],
+    steps,
+  };
+}
+
+/**
+ * Why a draft could not become a plan.
+ *
+ * The same verdict everywhere: the panel's preview, the chat's card and the
+ * agent's answer all read this, so the three can never disagree about whether
+ * a draft is ready.
+ */
+export function validateFleetDraft(
+  draft: FleetRolloutDraft,
+  context: { targets: readonly FleetTarget[] },
+): FleetRolloutDraftError[] {
+  const errors: FleetRolloutDraftError[] = [];
+  const goal = draft.goal.trim();
+  if (!goal) errors.push({ code: 'goal-required' });
+  if (!draft.hostIds.length) errors.push({ code: 'target-required' });
+
+  // The pipeline's own shape: a step with no command, a dependency on a step
+  // that is not there. These are the composer's mistakes, not the harness's.
+  const pipelineErrors = validateFleetPipeline(draft.steps);
+  if (pipelineErrors.length > 0) {
+    errors.push({ code: 'pipeline-invalid', errors: pipelineErrors });
+  }
+
+  const hosts = context.targets.map(target => target.hostId);
+  if (draft.hostIds.length > 0 && context.targets.length === 0) {
+    errors.push({ code: 'target-empty' });
+  }
+
+  // The shape rules belong to the scheduler, not to the panel: a batch size the
+  // planner would clamp or a canary outside the target list is rejected here on
+  // the same terms the model's plan_propose is. Skipped for an empty target --
+  // every canary is outside it, and 'target-empty' already says all of that.
+  if (hosts.length > 0) {
+    const shapeErrors: string[] = [];
+    for (const step of draft.steps) {
+      const rollout = toRolloutPolicy(step);
+      shapeErrors.push(
+        ...validateRolloutShape(step.id, rollout),
+        ...validateRolloutTargets(step.id, rollout, hosts),
+      );
+    }
+    if (shapeErrors.length > 0) {
+      errors.push({ code: 'rollout-invalid', detail: shapeErrors.join(' ') });
+    }
+  }
+  return errors;
+}
+
+/**
  * The frozen policy of one step.
  *
  * 'all' is a single batch, so a batch size, a canary and a between-batch gate
@@ -225,42 +317,11 @@ export function buildFleetRolloutPlan(
   draft: FleetRolloutDraft,
   context: FleetRolloutPlanContext,
 ): FleetRolloutPlanResult {
-  const errors: FleetRolloutDraftError[] = [];
-  const goal = draft.goal.trim();
-  if (!goal) errors.push({ code: 'goal-required' });
-  if (!draft.hostIds.length) errors.push({ code: 'target-required' });
-
-  // The pipeline's own shape: a step with no command, a dependency on a step
-  // that is not there. These are the composer's mistakes, not the harness's.
-  const pipelineErrors = validateFleetPipeline(draft.steps);
-  if (pipelineErrors.length > 0) {
-    errors.push({ code: 'pipeline-invalid', errors: pipelineErrors });
-  }
-
-  const hosts = context.targets.map(target => target.hostId);
-  if (draft.hostIds.length > 0 && context.targets.length === 0) {
-    errors.push({ code: 'target-empty' });
-  }
-
-  // The shape rules belong to the scheduler, not to the panel: a batch size the
-  // planner would clamp or a canary outside the target list is rejected here on
-  // the same terms the model's plan_propose is. Skipped for an empty target --
-  // every canary is outside it, and 'target-empty' already says all of that.
-  if (hosts.length > 0) {
-    const shapeErrors: string[] = [];
-    for (const step of draft.steps) {
-      const rollout = toRolloutPolicy(step);
-      shapeErrors.push(
-        ...validateRolloutShape(step.id, rollout),
-        ...validateRolloutTargets(step.id, rollout, hosts),
-      );
-    }
-    if (shapeErrors.length > 0) {
-      errors.push({ code: 'rollout-invalid', detail: shapeErrors.join(' ') });
-    }
-  }
+  const errors = validateFleetDraft(draft, context);
   if (errors.length > 0) return { ok: false, errors };
 
+  const goal = draft.goal.trim();
+  const hosts = context.targets.map(target => target.hostId);
   const now = (context.now ?? Date.now)();
   const hostLabels: Record<string, string> = {};
   for (const target of context.targets) hostLabels[target.hostId] = target.label;

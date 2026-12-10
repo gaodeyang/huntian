@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   buildFleetRolloutPlan,
+  summarizeFleetDraft,
   summarizeFleetStep,
+  validateFleetDraft,
   type FleetRolloutDraft,
 } from './fleetRolloutDraft';
 import { newFleetStepDraft, type FleetStepDraft } from '../../domain/fleetPipeline';
@@ -549,4 +551,72 @@ test('the approval card sees the restore pair the plan froze', () => {
     backupCommand: BACKUP,
     restoreCommand: RESTORE,
   });
+});
+
+// --- the summary and the shared verdict -------------------------------------------
+
+test('the summary is the facts of the draft: the machines, the canaries, the steps', () => {
+  const summary = summarizeFleetDraft(draft(), TARGETS);
+
+  assert.equal(summary.hostCount, 3);
+  assert.deepEqual(summary.canaryLabels, ['web-01']);
+  assert.equal(summary.steps.length, 1);
+  assert.equal(summary.steps[0].hostCount, 3);
+  assert.equal(summary.steps[0].strategy, 'batch');
+  assert.equal(summary.steps[0].batchCount, 2);
+  assert.equal(summary.steps[0].batchSize, 2);
+  assert.equal(summary.steps[0].gateKind, 'command');
+  assert.equal(summary.steps[0].gateCommand, 'curl -sf localhost/health');
+});
+
+test('the summary and the plan count the batches the same way', () => {
+  const result = build();
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+
+  const summary = summarizeFleetDraft(draft(), TARGETS);
+  const frozen = result.plan.steps[0];
+  assert.equal(summary.steps[0].batchCount, planRolloutBatches(frozen.hosts, frozen.rollout!).length);
+  assert.deepEqual(summary.steps[0].canaryLabels, ['web-01']);
+});
+
+test('the summary does not name a canary the target does not carry', () => {
+  // The batch planner only releases a canary that is one of the step's hosts,
+  // so a canary outside the target is never released on its own — naming it
+  // would promise a first wave that does not exist. The verdict refuses it.
+  const summary = summarizeFleetDraft(
+    draft({ steps: [step({ canaryHostIds: ['h9'] })] }),
+    TARGETS,
+  );
+  assert.deepEqual(summary.steps[0].canaryLabels, []);
+
+  const errors = validateFleetDraft(
+    draft({ steps: [step({ canaryHostIds: ['h9'] })] }),
+    { targets: TARGETS },
+  );
+  assert.equal(errors[0].code, 'rollout-invalid');
+});
+
+test('the verdict is one verdict: the summary and the plan agree on readiness', () => {
+  const broken = draft({ goal: '  ', hostIds: [], steps: [] });
+  const errors = validateFleetDraft(broken, { targets: [] });
+  assert.deepEqual(errors.map(error => error.code), [
+    'goal-required',
+    'target-required',
+    'pipeline-invalid',
+  ]);
+
+  const result = buildFleetRolloutPlan(broken, { chatSessionId: 'preview', targets: [] });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.deepEqual(result.errors, errors);
+});
+
+test('a ready draft has no verdict against it', () => {
+  assert.deepEqual(validateFleetDraft(draft(), { targets: TARGETS }), []);
+});
+
+test('the verdict names a target that resolved to nothing', () => {
+  const errors = validateFleetDraft(draft(), { targets: [] });
+  assert.deepEqual(errors, [{ code: 'target-empty' }]);
 });
