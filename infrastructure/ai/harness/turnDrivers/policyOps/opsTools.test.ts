@@ -127,6 +127,16 @@ test('system prompt teaches the fleet rollout path, and only names real tools', 
   }
 });
 
+test('system prompt teaches the rollout draft as something to write, not to release', () => {
+  const prompt = buildHuntianSystemPrompt({ scopeType: 'global', hosts, permissionMode: 'confirm' });
+  assert.ok(prompt.includes('**Rollout drafts (the release being composed):**'));
+  assert.ok(prompt.includes('`fleet_draft_get`'));
+  assert.ok(prompt.includes('`fleet_draft_set`'));
+  // The panel is the only approval path: the agent edits the draft and stops.
+  assert.ok(prompt.includes('You cannot release the draft'));
+  assert.ok(prompt.includes('the user approves it there'));
+});
+
 test('a delegated turn is never told about the fleet tools it cannot call', () => {
   const prompt = buildHuntianSystemPrompt({
     scopeType: 'global',
@@ -136,6 +146,7 @@ test('a delegated turn is never told about the fleet tools it cannot call', () =
   });
   assert.ok(!prompt.includes('fleet_rollout_status'));
   assert.ok(!prompt.includes('plan_propose'));
+  assert.ok(!prompt.includes('fleet_draft_get'));
 });
 
 test('system prompt renders permission-mode rules and empty-session guidance', () => {

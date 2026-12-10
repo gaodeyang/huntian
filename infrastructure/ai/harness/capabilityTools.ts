@@ -367,6 +367,8 @@ async function executeLocalAgentCapability(ctx: LocalExecutionContext): Promise<
     case 'fleet.targets.resolve':
     case 'fleet.architecture.list':
     case 'fleet.architecture.set':
+    case 'fleet.draft.get':
+    case 'fleet.draft.set':
     case 'fleet.rollout.status':
     case 'fleet.rollout.pause':
     case 'fleet.rollout.resume':

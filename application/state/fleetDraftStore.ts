@@ -36,8 +36,14 @@ import {
 } from '../../domain/fleetSelector';
 import { scopeContainsGroup, scopeView, type FleetScope } from '../../domain/fleetScope';
 import type { GroupConfig, Host } from '../../domain/models';
+import type { FleetStepDraft } from '../../domain/fleetPipeline';
 import { buildFleetTargetsByIds } from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import type { FleetTarget } from '../../infrastructure/ai/harness/fleet/types';
+import type {
+  FleetDraftIssue,
+  FleetDraftStepView,
+  FleetDraftView,
+} from '../../infrastructure/ai/harness/fleet/draftRegistry';
 import {
   summarizeFleetDraft,
   validateFleetDraft,
@@ -209,6 +215,102 @@ export function markFleetDraftReleased(): void {
 export function setFleetDraftContext(next: FleetDraftContext | undefined): void {
   context = next;
   publish();
+}
+
+/** The vault the draft is resolved against, for the callers that need it. */
+export function getFleetDraftContext(): FleetDraftContext | undefined {
+  return context;
+}
+
+/**
+ * The draft as the harness sees it.
+ *
+ * The harness reads the draft from the app's React tree, so this is the seam:
+ * the shape crosses out of the store, and the agent never sees a `Host` or a
+ * credential.
+ */
+export function fleetDraftView(): FleetDraftView {
+  const state = getFleetDraftSnapshot();
+  const steps = state.draft.steps;
+  return {
+    hasContent: state.hasContent,
+    goal: state.draft.goal,
+    targetKind: state.draft.targetKind,
+    targetLabel: state.targetLabel,
+    hostIds: [...state.hostIds],
+    hostCount: state.summary.hostCount,
+    steps: steps.map((step, index) => fleetDraftStepView(step, index, steps)),
+    ready: state.ready,
+    issues: fleetDraftIssues(state),
+    released: state.releasedAt !== null,
+  };
+}
+
+/** One step, in the harness's terms. */
+function fleetDraftStepView(
+  step: FleetStepDraft,
+  index: number,
+  steps: readonly FleetStepDraft[],
+): FleetDraftStepView {
+  return {
+    number: index + 1,
+    id: step.id,
+    title: step.title,
+    kind: step.kind,
+    command: step.command,
+    localPath: step.upload.localPath,
+    remotePath: step.upload.remotePath,
+    strategy: step.strategy,
+    batchSize: step.batchSize,
+    canaryHostIds: [...step.canaryHostIds],
+    gateKind: step.gateKind,
+    gateCommand: step.gateCommand,
+    onFailure: step.onFailure,
+    dependsOn: step.dependsOn
+      .map(id => steps.findIndex(other => other.id === id) + 1)
+      .filter(number => number > 0),
+  };
+}
+
+/**
+ * What is missing from the draft, as codes.
+ *
+ * The codes are the harness's own verdict, so the model names the same gap the
+ * panel names — the wording differs, the fact does not.
+ */
+function fleetDraftIssues(state: FleetDraftState): FleetDraftIssue[] {
+  const issues: FleetDraftIssue[] = [];
+  for (const error of state.errors) {
+    if (error.code === 'pipeline-invalid') {
+      for (const pipelineError of error.errors) {
+        if (pipelineError.code === 'no-steps') {
+          issues.push({ code: pipelineError.code });
+          continue;
+        }
+        if (pipelineError.code === 'dependency-cycle') {
+          const numbers = pipelineError.stepIds
+            .map(id => state.draft.steps.findIndex(step => step.id === id) + 1)
+            .filter(number => number > 0);
+          issues.push({
+            code: pipelineError.code,
+            ...(numbers.length ? { detail: `steps ${numbers.join(', ')}` } : {}),
+          });
+          continue;
+        }
+        issues.push({
+          code: pipelineError.code,
+          stepNumber: state.draft.steps.findIndex(step => step.id === pipelineError.stepId) + 1,
+        });
+      }
+      continue;
+    }
+    if (error.code === 'rollout-invalid') {
+      issues.push({ code: error.code, detail: error.detail });
+      continue;
+    }
+    issues.push({ code: error.code });
+  }
+  return issues;
 }
 
 /** The environment the operator is in. */

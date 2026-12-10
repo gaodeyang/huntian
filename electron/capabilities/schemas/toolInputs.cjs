@@ -417,6 +417,18 @@ const TOOL_INPUT_FIELDS = Object.freeze({
     group: { type: "string", description: "Host group path, slash-separated (e.g. \"prod/web\"). Matches the group and every nested subgroup." },
   },
   "fleet.architecture.list": {},
+  "fleet.draft.get": {},
+  "fleet.draft.set": {
+    goal: { type: "string", optional: true, description: "What the release is for, in the operator's words." },
+    targetKind: { type: "string", optional: true, description: "Which kind of rule the target is: group, cluster, tags or hosts. Changing it clears the fields of the rule it replaces." },
+    groupPath: { type: "string", optional: true, description: "targetKind group: the group path, e.g. \"prod/web\". Matches the group and every nested subgroup." },
+    clusterId: { type: "string", optional: true, description: "targetKind cluster: the cluster's id." },
+    tagAll: { type: "string", optional: true, description: "targetKind tags: every machine must carry these tags. Commas separate them." },
+    tagAny: { type: "string", optional: true, description: "targetKind tags: at least one of these tags. Commas separate them." },
+    hostIds: { type: "array", optional: true, description: "targetKind hosts: the machines, by id. Use fleet_targets_resolve to get the ids of a group." },
+    exceptHostIds: { type: "array", optional: true, description: "The machines taken back out of the rule, by id." },
+    steps: { type: "array", optional: true, description: "The pipeline of the release, in order. It replaces the steps that are there, so send the whole pipeline. Each step: title, kind (command or upload), command, localPath and remotePath for an upload, strategy (all or batch), batchSize, canaryHostIds, gateKind (none, exit-code, command or ask), gateCommand, onFailure (pause, rollback or continue), and dependsOn (the numbers of the steps that must finish first)." },
+  },
   "fleet.architecture.set": {
     yaml: { type: "string", description: "The architecture document, as YAML." },
     declarationId: { type: "string", optional: true, description: "The id of the declaration to replace with a new version. Omit to keep a new declaration." },
@@ -492,6 +504,10 @@ const MODEL_DESCRIPTION_HINTS = Object.freeze({
     "Keeps an architecture document: what each machine is for and what it is expected to have. Its shape is `name: <title>` and `units:`; each unit has `id`, `name`, `environment` (a top-level group path such as prod), optional `notes`, and `assets`; each asset has `assetKey` (the machine's id, label or hostname), `role`, and `requirements`; each requirement is one of `kind: software` (name, optional version), `kind: service` (name, state: running|stopped), `kind: port` (port, optional protocol: tcp|udp), or `kind: config` (path, source: {kind: inline, content} | {kind: local-file, path} | {kind: vault-note, noteId}). Unknown keys and missing fields come back as the path that holds them, and a document with a problem is not kept at all — fix the path and send it again. Writing the document configures nothing: the operator reads it in the fleet panel, sees it read back against their vault, and approves the plan it becomes.",
   "fleet.architecture.list":
     "Reads the architecture documents the operator keeps, each with its YAML. Use it before writing one, so a revision replaces the existing declaration instead of adding a second one beside it.",
+  "fleet.draft.get":
+    "Reads the rollout the operator is composing in the fleet panel: the goal, the target rule and the machines it resolves to, the steps of the pipeline, and what is still missing. Use it when the user asks what they are working on, and before changing the draft, so you change what is there rather than what you remember.",
+  "fleet.draft.set":
+    "Changes the rollout the operator is composing in the fleet panel. The change is a patch: a field you leave out keeps its value, so changing the target does not throw away the steps. The steps replace the pipeline as a whole, so send every step of the release in order. A host id the vault does not have is refused rather than dropped. This composes a draft and nothing more: the operator submits it in the fleet panel, where the approval card is raised — never release it yourself.",
   "fleet.rollout.rollback":
     "Propose the inverse operations with plan_propose for exactly the hosts this returned — changedHosts and inconclusiveHosts — so the rollback covers every machine the rollout touched and nothing else.",
 });

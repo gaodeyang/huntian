@@ -28,6 +28,11 @@ import type { ActingContext, ActingOutcome, MiddlewareBase } from './types';
  * plan is built from, so a plan that is live must not stop the model from
  * saying what the architecture is. It changes no machine either — the operator
  * still approves the plan it becomes.
+ *
+ * The rollout draft is here for the same reason again: the draft is the release
+ * being composed, and a plan that is live must not stop the model from writing
+ * down the release it is proposing. It changes no machine either, and the
+ * operator still submits and approves the draft in the fleet panel.
  */
 export const PLAN_MODE_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   'ask_user',
@@ -39,6 +44,7 @@ export const PLAN_MODE_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   'fleet_rollout_abort',
   'fleet_rollout_rollback',
   'fleet_architecture_set',
+  'fleet_draft_set',
 ]);
 
 /** Plan statuses during which direct writes are blocked. */

@@ -2479,6 +2479,88 @@
     "agentKind": "global"
   },
   {
+    "capabilityId": "fleet.draft.get",
+    "toolName": "fleet_draft_get",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Read the rollout the operator is composing: the goal, the target rule and the machines it resolves to, the steps of the pipeline and what is still missing. Read-only: a draft is a form, not a release, and nothing here has been approved. Reads the rollout the operator is composing in the fleet panel: the goal, the target rule and the machines it resolves to, the steps of the pipeline, and what is still missing. Use it when the user asks what they are working on, and before changing the draft, so you change what is there rather than what you remember.",
+    "inputShape": {},
+    "policy": {
+      "write": false,
+      "sensitiveRead": true,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": true,
+      "bypassesChatCancel": true
+    },
+    "agentKind": "global"
+  },
+  {
+    "capabilityId": "fleet.draft.set",
+    "toolName": "fleet_draft_set",
+    "rpcMethod": null,
+    "localExecution": true,
+    "description": "Change the rollout the operator is composing: the goal, the target rule, or the steps of the pipeline. The change is a patch, so a field left out is left alone. Nothing is released: the operator submits the draft in the fleet panel, and the approval card is the panel's alone. Changes the rollout the operator is composing in the fleet panel. The change is a patch: a field you leave out keeps its value, so changing the target does not throw away the steps. The steps replace the pipeline as a whole, so send every step of the release in order. A host id the vault does not have is refused rather than dropped. This composes a draft and nothing more: the operator submits it in the fleet panel, where the approval card is raised — never release it yourself.",
+    "inputShape": {
+      "goal": {
+        "type": "string",
+        "optional": true,
+        "description": "What the release is for, in the operator's words."
+      },
+      "targetKind": {
+        "type": "string",
+        "optional": true,
+        "description": "Which kind of rule the target is: group, cluster, tags or hosts. Changing it clears the fields of the rule it replaces."
+      },
+      "groupPath": {
+        "type": "string",
+        "optional": true,
+        "description": "targetKind group: the group path, e.g. \"prod/web\". Matches the group and every nested subgroup."
+      },
+      "clusterId": {
+        "type": "string",
+        "optional": true,
+        "description": "targetKind cluster: the cluster's id."
+      },
+      "tagAll": {
+        "type": "string",
+        "optional": true,
+        "description": "targetKind tags: every machine must carry these tags. Commas separate them."
+      },
+      "tagAny": {
+        "type": "string",
+        "optional": true,
+        "description": "targetKind tags: at least one of these tags. Commas separate them."
+      },
+      "hostIds": {
+        "type": "array",
+        "optional": true,
+        "description": "targetKind hosts: the machines, by id. Use fleet_targets_resolve to get the ids of a group."
+      },
+      "exceptHostIds": {
+        "type": "array",
+        "optional": true,
+        "description": "The machines taken back out of the rule, by id."
+      },
+      "steps": {
+        "type": "array",
+        "optional": true,
+        "description": "The pipeline of the release, in order. It replaces the steps that are there, so send the whole pipeline. Each step: title, kind (command or upload), command, localPath and remotePath for an upload, strategy (all or batch), batchSize, canaryHostIds, gateKind (none, exit-code, command or ask), gateCommand, onFailure (pause, rollback or continue), and dependsOn (the numbers of the steps that must finish first)."
+      }
+    },
+    "policy": {
+      "write": true,
+      "sensitiveRead": false,
+      "longRunning": false,
+      "requiresChatSession": false,
+      "bypassesObserverBlock": false,
+      "bypassesApproval": false,
+      "bypassesChatCancel": false
+    },
+    "agentKind": "global"
+  },
+  {
     "capabilityId": "fleet.rollout.status",
     "toolName": "fleet_rollout_status",
     "rpcMethod": null,

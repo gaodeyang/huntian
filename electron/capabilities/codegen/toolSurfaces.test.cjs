@@ -219,7 +219,7 @@ test("fleet rollouts reach both agents locally, and never MCP or the CLI", () =>
   const fleetIds = ALL_CAPABILITIES
     .filter((capability) => capability.domain === "fleet")
     .map((capability) => capability.id);
-  assert.equal(fleetIds.length, 8);
+  assert.equal(fleetIds.length, 10);
 
   for (const kind of [AGENT_KINDS.SIDEBAR, AGENT_KINDS.GLOBAL]) {
     const specs = listAgentToolSpecs(kind);
@@ -249,6 +249,7 @@ test("fleet reads bypass approval while the control verbs do not", () => {
     "fleet.targets.resolve",
     "fleet.rollout.status",
     "fleet.architecture.list",
+    "fleet.draft.get",
   ]) {
     assert.equal(byId.get(capabilityId).policy.write, false);
     assert.equal(byId.get(capabilityId).policy.bypassesApproval, true);
@@ -261,6 +262,9 @@ test("fleet reads bypass approval while the control verbs do not", () => {
     // The document is a write of app state: it changes no machine, but it is
     // still a write, so observer mode must refuse it.
     "fleet.architecture.set",
+    // The draft is a write of app state too: it changes what will be
+    // submitted, so it asks for approval like any other write.
+    "fleet.draft.set",
   ]) {
     const { policy } = byId.get(capabilityId);
     assert.equal(policy.write, true);

@@ -46,7 +46,9 @@ import {
   setFleetTargetResolver,
 } from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import { setArchitectureDocumentWriter } from '../../infrastructure/ai/harness/fleet/architectureRegistry';
+import { setFleetDraftAccess } from '../../infrastructure/ai/harness/fleet/draftRegistry';
 import { setFleetDraftContext } from '../../application/state/fleetDraftStore';
+import { createFleetDraftAccess } from '../../application/state/fleetDraftAccess';
 import {
   ARCHITECTURE_WINDOW_CONNECT_TIMEOUT_MS,
   ARCHITECTURE_WINDOW_POLL_MS,
@@ -1491,6 +1493,16 @@ export function AppSideEffects() {
     setFleetDraftContext({ hosts, customGroups, groupConfigs });
     return () => setFleetDraftContext(undefined);
   }, [hosts, customGroups, groupConfigs]);
+
+  // The draft the conversation composes. The store lives in the application
+  // layer, so the harness reaches it through the accessor registered here
+  // rather than importing the store itself. The accessor changes the draft and
+  // nothing else: the release is still submitted in the fleet panel, and the
+  // approval card is still the panel's alone.
+  useEffect(() => {
+    setFleetDraftAccess(createFleetDraftAccess());
+    return () => setFleetDraftAccess(undefined);
+  }, []);
 
   // The architecture declarations the conversation produces. The store lives
   // in the application layer, so the harness writes through the writer

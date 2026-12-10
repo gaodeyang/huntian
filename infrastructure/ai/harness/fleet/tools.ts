@@ -20,6 +20,13 @@ import {
 import type { ArchitectureDeclaration } from '../../../../domain/models/architecture';
 import { getArchitectureDocumentWriter } from './architectureRegistry';
 import {
+  getFleetDraftAccess,
+  type FleetDraftIssue,
+  type FleetDraftPatchInput,
+  type FleetDraftStepInput,
+  type FleetDraftView,
+} from './draftRegistry';
+import {
   getFleetRolloutRegistry,
   type FleetRolloutRegistry,
   type RolloutSnapshot,
@@ -129,6 +136,107 @@ export interface FleetArchitectureSetView {
   version: number;
   unitCount: number;
   assetCount: number;
+}
+
+/** One step of the draft, as the model reads it. */
+export interface FleetDraftStepToolView {
+  number: number;
+  title: string;
+  kind: 'command' | 'upload';
+  /** kind 'command': the shell command to run. */
+  command?: string;
+  /** kind 'upload': the file to send and where it lands. */
+  localPath?: string;
+  remotePath?: string;
+  strategy: 'all' | 'batch';
+  batchSize: number;
+  canaryHostIds: string[];
+  gate: 'none' | 'exit-code' | 'command' | 'ask';
+  gateCommand?: string;
+  onFailure: string;
+  /** The positions of the steps that must finish first. */
+  dependsOn: number[];
+}
+
+/** The draft, as the model reads it. */
+export interface FleetDraftToolView {
+  /** False while the draft is still an empty form. */
+  hasContent: boolean;
+  goal: string;
+  target: {
+    kind: string;
+    /** The rule in the vault's own words. */
+    label: string;
+    hostCount: number;
+    hostIds: string[];
+  };
+  steps: FleetDraftStepToolView[];
+  /** Whether the draft could become a plan. */
+  ready: boolean;
+  /** What is missing, when it is not ready. */
+  issues: string[];
+  /** True once a release has been started from this draft. */
+  released: boolean;
+}
+
+/**
+ * What each verdict means, in the harness's own words.
+ *
+ * The panel renders these through the app's translations; the model reads
+ * them in the harness's English, which says the same thing in the same order.
+ */
+const DRAFT_ISSUE_TEXT: Readonly<Record<string, string>> = {
+  'goal-required': 'A goal is required.',
+  'target-required': 'Pick a target.',
+  'target-empty': 'That target holds no machines.',
+  'no-steps': 'The release has no steps.',
+  'duplicate-step': 'Two steps share the same id.',
+  'title-required': 'The step has no name.',
+  'command-required': 'A command is required.',
+  'upload-required': 'The step has no file to send.',
+  'restore-incomplete': 'A restore command needs a backup command to restore from.',
+  'restore-required': 'Rolling back automatically needs a restore command.',
+  'dependency-self': 'The step waits for itself.',
+  'dependency-unknown': 'The step waits for a step that is not in the release.',
+  'dependency-cycle': 'The steps wait for each other in a circle.',
+  'rollout-invalid': 'The rollout shape was rejected.',
+};
+
+function draftIssueText(issue: FleetDraftIssue): string {
+  const text = DRAFT_ISSUE_TEXT[issue.code] ?? issue.code;
+  const withStep = issue.stepNumber ? `Step ${issue.stepNumber}: ${text}` : text;
+  return issue.detail ? `${withStep} ${issue.detail}` : withStep;
+}
+
+function draftToolView(view: FleetDraftView): FleetDraftToolView {
+  return {
+    hasContent: view.hasContent,
+    goal: view.goal,
+    target: {
+      kind: view.targetKind,
+      label: view.targetLabel,
+      hostCount: view.hostCount,
+      hostIds: [...view.hostIds],
+    },
+    steps: view.steps.map(step => ({
+      number: step.number,
+      title: step.title,
+      kind: step.kind,
+      ...(step.kind === 'command'
+        ? { command: step.command }
+        : { localPath: step.localPath, remotePath: step.remotePath }),
+      strategy: step.strategy,
+      batchSize: step.batchSize,
+      canaryHostIds: [...step.canaryHostIds],
+      gate: step.gateKind,
+      ...(step.gateKind === 'command' ? { gateCommand: step.gateCommand } : {}),
+      onFailure: step.onFailure,
+      dependsOn: [...step.dependsOn],
+    })),
+    ready: view.ready,
+    issues: view.issues.map(draftIssueText),
+    released: view.released,
+  };
 }
 
 export interface FleetToolRequest {
@@ -294,6 +402,162 @@ function architectureView(declaration: ArchitectureDeclaration): FleetArchitectu
   };
 }
 
+/**
+ * The draft the operator is composing, as the model reads it.
+ *
+ * The draft is a form, not a release: nothing here has been approved and
+ * nothing here runs. The model reads it to say what the operator is working
+ * on, and writes it to help compose the release.
+ */
+export function executeFleetDraftGet(): FleetDraftToolView | FleetToolError {
+  const access = getFleetDraftAccess();
+  if (!access) {
+    return { error: 'The rollout draft is unavailable in this environment.' };
+  }
+  const view = access.get();
+  if (!view) {
+    return { error: 'The rollout draft is unavailable in this environment.' };
+  }
+  return draftToolView(view);
+}
+
+type DraftPatchRead =
+  | { ok: true; patch: FleetDraftPatchInput }
+  | { ok: false; error: string };
+
+function readStringList(
+  args: Record<string, unknown>,
+  key: string,
+): { ok: true; value?: string[] } | { ok: false; error: string } {
+  const value = args[key];
+  if (value === undefined) return { ok: true };
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
+    return { ok: false, error: `${key} must be a list of host ids.` };
+  }
+  return { ok: true, value: value as string[] };
+}
+
+/**
+ * The agent's patch, read out of the model's arguments.
+ *
+ * Everything is checked here, before the app sees it: a field of the wrong
+ * shape is a mistake in the call, and the model is told which one rather than
+ * being left with a draft that silently kept the old value.
+ */
+function readDraftPatch(args: Record<string, unknown>): DraftPatchRead {
+  const patch: FleetDraftPatchInput = {};
+
+  if (args.goal !== undefined) {
+    if (typeof args.goal !== 'string') return { ok: false, error: 'goal must be a string.' };
+    patch.goal = args.goal;
+  }
+  if (args.targetKind !== undefined) {
+    if (typeof args.targetKind !== 'string') {
+      return { ok: false, error: 'targetKind must be a string.' };
+    }
+    patch.targetKind = args.targetKind as FleetDraftPatchInput['targetKind'];
+  }
+  for (const key of ['groupPath', 'clusterId', 'tagAll', 'tagAny'] as const) {
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string') return { ok: false, error: `${key} must be a string.` };
+    patch[key] = value;
+  }
+  for (const key of ['hostIds', 'exceptHostIds'] as const) {
+    const read = readStringList(args, key);
+    if (!read.ok) return read;
+    if (read.value) patch[key] = read.value;
+  }
+
+  if (args.steps !== undefined) {
+    if (!Array.isArray(args.steps)) return { ok: false, error: 'steps must be a list of steps.' };
+    const steps: FleetDraftStepInput[] = [];
+    for (const [index, raw] of args.steps.entries()) {
+      const step = readDraftStep(raw, index + 1);
+      if (!step.ok) return step;
+      steps.push(step.value);
+    }
+    patch.steps = steps;
+  }
+  return { ok: true, patch };
+}
+
+function readDraftStep(
+  raw: unknown,
+  number: number,
+): { ok: true; value: FleetDraftStepInput } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: `Step ${number} must be an object.` };
+  }
+  const args = raw as Record<string, unknown>;
+  const step: FleetDraftStepInput = {};
+
+  for (const key of ['title', 'command', 'localPath', 'remotePath', 'mode', 'gateCommand'] as const) {
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string') return { ok: false, error: `Step ${number}: ${key} must be a string.` };
+    step[key] = value;
+  }
+  for (const key of ['kind', 'strategy', 'gateKind', 'onFailure'] as const) {
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string') {
+      return { ok: false, error: `Step ${number}: ${key} must be a string.` };
+    }
+    step[key] = value as FleetDraftStepInput[typeof key];
+  }
+  for (const key of ['canaryHostIds'] as const) {
+    const value = args[key];
+    if (value === undefined) continue;
+    if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
+      return { ok: false, error: `Step ${number}: ${key} must be a list of host ids.` };
+    }
+    step[key] = value as string[];
+  }
+  if (args.batchSize !== undefined) {
+    const value = args.batchSize;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return { ok: false, error: `Step ${number}: batchSize must be a number.` };
+    }
+    step.batchSize = Math.floor(value);
+  }
+  if (args.dependsOn !== undefined) {
+    const value = args.dependsOn;
+    if (!Array.isArray(value) || value.some(item => typeof item !== 'number')) {
+      return { ok: false, error: `Step ${number}: dependsOn must be a list of step numbers.` };
+    }
+    step.dependsOn = value as number[];
+  }
+  return { ok: true, value: step };
+}
+
+/**
+ * Changes the draft.
+ *
+ * The change is a patch: a field the model does not name is left alone, so
+ * "aim this at prod/web" does not throw away the steps that were written. The
+ * steps replace the pipeline as a whole — a release is a pipeline, and half of
+ * one is not a release the operator can read.
+ *
+ * Nothing here releases anything. The draft becomes a release when the
+ * operator submits it in the fleet panel, and the approval card is the
+ * panel's alone.
+ */
+export function executeFleetDraftSet(
+  args: Record<string, unknown>,
+): FleetDraftToolView | FleetToolError {
+  const access = getFleetDraftAccess();
+  if (!access) {
+    return { error: 'The rollout draft is unavailable in this environment.' };
+  }
+  const read = readDraftPatch(args);
+  if (!read.ok) return { error: read.error };
+
+  const result = access.set(read.patch);
+  if (!result.ok) return { error: result.error };
+  return draftToolView(result.view);
+}
+
 export function executeFleetRolloutStatus(
   request: FleetToolRequest,
 ): FleetRolloutView | FleetRolloutHistoryView | FleetToolError {  const registry = request.registry ?? getFleetRolloutRegistry();
@@ -393,6 +657,10 @@ export function executeFleetCapability(request: FleetToolRequest): unknown {
       return executeFleetArchitectureList();
     case 'fleet.architecture.set':
       return executeFleetArchitectureSet(request.args);
+    case 'fleet.draft.get':
+      return executeFleetDraftGet();
+    case 'fleet.draft.set':
+      return executeFleetDraftSet(request.args);
     case 'fleet.rollout.status':
       return executeFleetRolloutStatus(request);
     case 'fleet.rollout.pause':

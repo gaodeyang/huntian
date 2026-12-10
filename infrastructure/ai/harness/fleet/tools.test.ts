@@ -14,6 +14,11 @@ import {
   setFleetTargetResolver,
 } from './targetRegistry';
 import {
+  setFleetDraftAccess,
+  type FleetDraftAccess,
+  type FleetDraftView,
+} from './draftRegistry';
+import {
   executeFleetCapability,
   executeFleetRolloutControl,
   executeFleetRolloutRollback,
@@ -22,6 +27,7 @@ import {
   type FleetArchitectureListView,
   type FleetArchitectureSetView,
   type FleetControlView,
+  type FleetDraftToolView,
   type FleetRollbackView,
   type FleetRolloutHistoryView,
   type FleetRolloutView,
@@ -401,4 +407,127 @@ test('a document without yaml is refused', () => {
     capabilityId: 'fleet.architecture.set', args: {},
   }));
   assert.match(failureOf(result), /yaml is required/);
+});
+
+/** The draft the harness reads: a release the operator is composing. */
+function baseDraftView(): FleetDraftView {
+  return {
+    hasContent: true,
+    goal: 'Upgrade nginx to 1.25',
+    targetKind: 'group',
+    targetLabel: 'prod/web',
+    hostIds: ['web-1', 'web-2'],
+    hostCount: 2,
+    steps: [{
+      number: 1,
+      id: 'step-1',
+      title: 'Upgrade nginx to 1.25',
+      kind: 'command',
+      command: 'apt-get install -y nginx=1.25.*',
+      localPath: '',
+      remotePath: '',
+      strategy: 'batch',
+      batchSize: 2,
+      canaryHostIds: ['web-1'],
+      gateKind: 'command',
+      gateCommand: 'curl -sf localhost/health',
+      onFailure: 'pause',
+      dependsOn: [],
+    }],
+    ready: true,
+    issues: [],
+    released: false,
+  };
+}
+
+/** An accessor that keeps the draft in memory, the way the app's store does. */
+function withDraft(
+  run: (access: FleetDraftAccess) => unknown,
+  initial: FleetDraftView = baseDraftView(),
+): unknown {
+  let view: FleetDraftView = initial;
+  const access: FleetDraftAccess = {
+    get: () => view,
+    set: (patch) => {
+      if (patch.goal !== undefined) view = { ...view, goal: patch.goal };
+      if (patch.groupPath !== undefined) {
+        view = { ...view, targetKind: 'group', targetLabel: patch.groupPath };
+      }
+      return { ok: true, view };
+    },
+  };
+  setFleetDraftAccess(access);
+  try {
+    return run(access);
+  } finally {
+    setFleetDraftAccess(undefined);
+  }
+}
+
+test('the draft is read as the goal, the target and the steps', () => {
+  const view = withDraft(() => executeFleetCapability({
+    capabilityId: 'fleet.draft.get', args: {},
+  })) as FleetDraftToolView;
+
+  assert.equal(view.goal, 'Upgrade nginx to 1.25');
+  assert.equal(view.target.kind, 'group');
+  assert.equal(view.target.label, 'prod/web');
+  assert.equal(view.target.hostCount, 2);
+  assert.equal(view.steps.length, 1);
+  assert.equal(view.steps[0].number, 1);
+  assert.equal(view.steps[0].command, 'apt-get install -y nginx=1.25.*');
+  assert.deepEqual(view.steps[0].canaryHostIds, ['web-1']);
+  assert.equal(view.steps[0].gate, 'command');
+  assert.equal(view.ready, true);
+});
+
+test('what the draft is missing is said in the harness\'s own words', () => {
+  const view = withDraft(() => executeFleetCapability({
+    capabilityId: 'fleet.draft.get', args: {},
+  }), {
+    ...baseDraftView(),
+    ready: false,
+    issues: [
+      { code: 'target-required' },
+      { code: 'command-required', stepNumber: 2 },
+    ],
+  }) as FleetDraftToolView;
+
+  assert.equal(view.ready, false);
+  assert.deepEqual(view.issues, [
+    'Pick a target.',
+    'Step 2: A command is required.',
+  ]);
+});
+
+test('changing the draft changes it and nothing else', () => {
+  const view = withDraft(() => executeFleetCapability({
+    capabilityId: 'fleet.draft.set', args: { groupPath: 'prod/db' },
+  })) as FleetDraftToolView;
+
+  assert.equal(view.target.label, 'prod/db');
+  // The steps are still there: a target change is not a new release.
+  assert.equal(view.steps.length, 1);
+});
+
+test('a patch of the wrong shape is refused and named', () => {
+  const result = withDraft(() => executeFleetCapability({
+    capabilityId: 'fleet.draft.set', args: { hostIds: 'web-1' },
+  }));
+  assert.match(failureOf(result), /hostIds must be a list of host ids/);
+});
+
+test('a step of the wrong shape is refused and named', () => {
+  const result = withDraft(() => executeFleetCapability({
+    capabilityId: 'fleet.draft.set', args: { steps: [{ title: 7 }] },
+  }));
+  assert.match(failureOf(result), /Step 1: title must be a string/);
+});
+
+test('the draft is unavailable when the app has not registered it', () => {
+  const get = executeFleetCapability({ capabilityId: 'fleet.draft.get', args: {} });
+  assert.match(failureOf(get), /unavailable/);
+
+  const set = executeFleetCapability({ capabilityId: 'fleet.draft.set', args: { goal: 'x' } });
+  assert.match(failureOf(set), /unavailable/);
 });
