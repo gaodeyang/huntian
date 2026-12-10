@@ -18,6 +18,12 @@ import {
   answerFleetPanelInteraction,
   getFleetPanelRolloutState,
 } from '../../application/state/fleetPlanController';
+import {
+  _resetFleetDraftStoreForTests,
+  applyFleetDraftPatch,
+  getFleetDraftSnapshot,
+  setFleetDraftContext,
+} from '../../application/state/fleetDraftStore';
 import { FleetPanel } from './FleetPanel';
 import {
   FleetRolloutRegistry,
@@ -73,6 +79,10 @@ function panel(): React.ReactElement {
 
 async function mountPanel(): Promise<ReactTestRenderer> {
   _resetFleetTopologyStoreForTests();
+  // The draft lives in a store, so it outlives the panel. Each case starts
+  // from a fresh one.
+  _resetFleetDraftStoreForTests();
+  setFleetDraftContext({ hosts: HOSTS, customGroups: ['prod/web', 'prod/db'], groupConfigs: [] });
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(panel());
@@ -398,3 +408,46 @@ test('a machine with no group still yields a topology', () => {
   );
   assert.match(markup, /data-testid="fleet-topology"/);
 });
+
+test('the drawer writes into the draft store, so the conversation can read it', async () => {
+  const renderer = await mountPanel();
+  await openComposer(renderer);
+
+  // Nothing has been composed yet, so the draft says nothing.
+  assert.equal(getFleetDraftSnapshot().hasContent, false);
+
+  await act(async () => {
+    byId(renderer, 'fleet-target-group').props.onChange({ target: { value: 'prod/web' } });
+    byId(renderer, 'fleet-goal').props.onChange({ target: { value: 'Upgrade nginx' } });
+  });
+
+  const state = getFleetDraftSnapshot();
+  assert.equal(state.draft.goal, 'Upgrade nginx');
+  assert.equal(state.draft.groupPath, 'prod/web');
+  assert.equal(state.hasContent, true);
+  // The store resolves in the panel's scope, so the count is the panel's count.
+  assert.deepEqual(state.hostIds, ['h1', 'h2', 'h3']);
+  assert.equal(state.summary.hostCount, 3);
+});
+
+test('submitting marks the draft released, and an edit brings it back', async (t) => {
+  t.after(() => {
+    clearAllInteractions();
+    _resetFleetPanelControllerForTests();
+  });
+
+  const renderer = await mountPanel();
+  await openComposer(renderer);
+  await compose(renderer);
+  await act(async () => { one(renderer, 'fleet-drawer-tab-preview').props.onClick(); });
+  await act(async () => { one(renderer, 'fleet-submit').props.onClick(); });
+
+  // The release took the draft off the table: the rollout card takes over.
+  await waitFor(() => getFleetDraftSnapshot().releasedAt !== null);
+  assert.equal(getFleetDraftSnapshot().hasContent, true);
+
+  // An edit is a new draft, so it comes back for the conversation to show.
+  applyFleetDraftPatch({ goal: 'Upgrade nginx to 1.26' });
+  assert.equal(getFleetDraftSnapshot().releasedAt, null);
+});
+

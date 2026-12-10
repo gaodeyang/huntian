@@ -44,6 +44,12 @@ import {
 } from '../../application/state/fleetPlanController';
 import { selectRunsInScope, useFleetRuns } from '../../application/state/fleetRunsStore';
 import {
+  applyFleetDraftPatch,
+  markFleetDraftReleased,
+  setFleetDraftScope,
+  useFleetDraft,
+} from '../../application/state/fleetDraftStore';
+import {
   answerArchitectureInteraction,
   skipArchitectureInteraction,
   useArchitectureRun,
@@ -64,7 +70,6 @@ import {
 import { listClusters, resolveCluster, withClusterHosts } from '../../domain/fleetCluster';
 import { clusterRegions } from '../../domain/fleetClusterRegion';
 import {
-  newFleetStepDraft,
   withoutFleetCanaries,
   type FleetPipelineError,
   type FleetStepDraft,
@@ -76,11 +81,8 @@ import {
   hostsMatchingFleetFilter,
   type FleetFilter,
 } from '../../domain/fleetFilters';
-import {
-  fleetSelectorOf,
-  parseTagList,
-  resolveSelector,
-} from '../../domain/fleetSelector';
+import { composerDraftSelector } from '../../domain/fleetComposer';
+import { resolveSelector } from '../../domain/fleetSelector';
 import {
   collectScopePaths,
   hostScopePath,
@@ -112,7 +114,6 @@ import FleetToolbar, { type FleetViewMode } from './FleetToolbar';
 import FleetArchitectureArea from './architecture/FleetArchitectureArea';
 import {
   FleetComposerDrawer,
-  type FleetComposerDraft,
   type FleetComposerMember,
   type FleetComposerPatch,
   type FleetComposerPreview,
@@ -149,28 +150,6 @@ export interface FleetPanelProps {
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
 }
 
-const EMPTY_DRAFT: FleetComposerDraft = {
-  goal: '',
-  targetKind: 'group',
-  groupPath: '',
-  clusterId: '',
-  tagAll: '',
-  tagAny: '',
-  pickedHostIds: [],
-  excludedHostIds: [],
-  steps: [],
-};
-
-/**
- * A fresh draft, with one blank step to fill in.
- *
- * The step is created per draft rather than shared: its id is the operator's
- * handle on it, and two panels must not hand out the same one.
- */
-function newComposerDraft(): FleetComposerDraft {
-  return { ...EMPTY_DRAFT, steps: [newFleetStepDraft()] };
-}
-
 export function FleetPanel({
   hosts,
   customGroups,
@@ -192,7 +171,9 @@ export function FleetPanel({
   const [composeOpen, setComposeOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [drawerWidth, setDrawerWidth] = useState(DRAWER_WIDTH);
-  const [draft, setDraft] = useState<FleetComposerDraft>(newComposerDraft);
+  // The draft is not the panel's own: the chat shows it and the agent edits
+  // it, so it lives in a store that outlives this component.
+  const { draft } = useFleetDraft();
   const [exporting, setExporting] = useState<string | null>(null);
   // The picture of the cluster, or the architecture that says what each of its
   // machines is for. They are two views of the same fleet, not two panels.
@@ -209,9 +190,21 @@ export function FleetPanel({
   // The store keeps one picture at a time, so the panel tells it which scope
   // is on screen. Changing it is a read, not a write: the other scopes'
   // pictures are left exactly as they were.
+  //
+  // The draft store is told the same thing, because a release names machines
+  // of one environment: the draft the chat shows has to be resolved in the
+  // scope the panel would resolve it in.
   useEffect(() => {
     setFleetTopologyScope(scope);
+    setFleetDraftScope(scope);
   }, [scope]);
+
+  // The release has taken over from the draft. The conversation shows the
+  // rollout card instead, so the draft steps back — until the operator edits
+  // it again, which makes it a new draft.
+  useEffect(() => {
+    if (rollout.planId) markFleetDraftReleased();
+  }, [rollout.planId]);
 
   const scopeOptions = useMemo<FleetScopeOption[]>(() => {
     const counts = new Map<string, number>();
@@ -396,15 +389,7 @@ export function FleetPanel({
   // The rule is resolved here, once, when the release is composed. What it
   // resolves to is what the plan freezes, so a group that gains a machine after
   // this moment cannot widen a release the operator has already seen.
-  const selector = useMemo(() => fleetSelectorOf({
-    kind: draft.targetKind,
-    groupPath: draft.groupPath,
-    clusterId: draft.clusterId,
-    tagsAll: parseTagList(draft.tagAll),
-    tagsAny: parseTagList(draft.tagAny),
-    hostIds: draft.pickedHostIds,
-    exceptHostIds: draft.excludedHostIds,
-  }), [draft]);
+  const selector = useMemo(() => composerDraftSelector(draft), [draft]);
 
   const resolvedHostIds = useMemo(
     () => (selector
@@ -586,14 +571,13 @@ export function FleetPanel({
     setFilter(null);
     // A target names machines of one environment; another environment's scope
     // holds different machines, so the old rule means nothing here either.
-    setDraft(current => ({
-      ...current,
+    applyFleetDraftPatch({
       groupPath: '',
       clusterId: '',
       pickedHostIds: [],
       excludedHostIds: [],
-      steps: withoutFleetCanaries(current.steps),
-    }));
+      steps: (current: FleetStepDraft[]) => withoutFleetCanaries(current),
+    });
   }, []);
 
   const handleResetLayout = useCallback(() => {
@@ -601,14 +585,7 @@ export function FleetPanel({
   }, []);
 
   const updateDraft = useCallback((patch: FleetComposerPatch) => {
-    setDraft(current => {
-      const { steps, ...rest } = patch;
-      return {
-        ...current,
-        ...rest,
-        ...(steps ? { steps: typeof steps === 'function' ? steps(current.steps) : steps } : {}),
-      };
-    });
+    applyFleetDraftPatch(patch);
   }, []);
 
   // The buttons on the topology toolbar. The canvas reports a selection rather
@@ -646,11 +623,10 @@ export function FleetPanel({
    * the way to say "every machine in this group but not that one".
    */
   const applySelectionAsExcluded = useCallback((hostIds: string[]) => {
-    setDraft(current => ({
-      ...current,
-      excludedHostIds: [...new Set([...current.excludedHostIds, ...hostIds])],
-    }));
-  }, []);
+    applyFleetDraftPatch({
+      excludedHostIds: [...new Set([...draft.excludedHostIds, ...hostIds])],
+    });
+  }, [draft.excludedHostIds]);
 
   /**
    * The words of the health gate a rollout asks between batches.

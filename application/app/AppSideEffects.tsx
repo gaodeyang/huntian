@@ -46,6 +46,7 @@ import {
   setFleetTargetResolver,
 } from '../../infrastructure/ai/harness/fleet/targetRegistry';
 import { setArchitectureDocumentWriter } from '../../infrastructure/ai/harness/fleet/architectureRegistry';
+import { setFleetDraftContext } from '../../application/state/fleetDraftStore';
 import {
   ARCHITECTURE_WINDOW_CONNECT_TIMEOUT_MS,
   ARCHITECTURE_WINDOW_POLL_MS,
@@ -1482,6 +1483,14 @@ export function AppSideEffects() {
       setFleetTargetIdResolver(undefined);
     };
   }, []);
+
+  // The vault the rollout draft is resolved against. The app owns the vault, so
+  // the draft store is told what it may resolve against rather than reaching
+  // into the vault itself. The scope is the panel's to say.
+  useEffect(() => {
+    setFleetDraftContext({ hosts, customGroups, groupConfigs });
+    return () => setFleetDraftContext(undefined);
+  }, [hosts, customGroups, groupConfigs]);
 
   // The architecture declarations the conversation produces. The store lives
   // in the application layer, so the harness writes through the writer
