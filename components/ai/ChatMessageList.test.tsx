@@ -696,3 +696,18 @@ test("the rollout draft sits at the end of the conversation and leaves once it i
   markFleetDraftReleased();
   assert.doesNotMatch(render(), /data-testid="fleet-draft-card"/);
 });
+
+test("the rollout draft shows in an empty conversation, where the operator looks first", () => {
+  _resetFleetDraftStoreForTests();
+  setFleetDraftContext({ hosts: DRAFT_HOSTS, customGroups: ["prod/web"], groupConfigs: [] });
+  applyFleetDraftPatch({ goal: "Upgrade nginx to 1.25", targetKind: "group", groupPath: "prod/web" });
+
+  const markup = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <TooltipProvider><ChatMessageList messages={[]} /></TooltipProvider>
+    </I18nProvider>,
+  );
+
+  assert.match(markup, /data-testid="fleet-draft-card"/);
+  assert.match(markup, /Upgrade nginx to 1\.25/);
+});

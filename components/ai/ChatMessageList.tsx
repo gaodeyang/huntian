@@ -520,10 +520,14 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
   if (visibleMessages.length === 0 && !isStreaming) {
     return (
-      <div className="flex-1 flex items-center justify-center px-6">
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6">
         <p className="text-[13px] text-muted-foreground/40 text-center">
           {t('ai.chat.emptyHint')}
         </p>
+        {/* A release being composed is worth showing before the first
+            message: the operator is often looking at the chat to see what
+            they are about to release. */}
+        <FleetDraftCard />
       </div>
     );
   }
