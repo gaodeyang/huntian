@@ -381,6 +381,18 @@ export const esAiMessages: Messages = {
   'ai.fleet.finishedHint': 'Este despliegue ha terminado; permanece en el historial de la flota.',
   'ai.fleet.rollbackPrompt': 'El despliegue de flota {runId} se ha detenido para revertir sus cambios. Propón con plan_propose las operaciones inversas para exactamente estos equipos, para que yo pueda aprobar la reversión: {hosts}.',
 
+  // AI fleet draft card (the release being composed, read-only)
+  'ai.fleet.draft.title': 'Borrador de despliegue',
+  'ai.fleet.draft.goal': 'Objetivo:',
+  'ai.fleet.draft.target': 'Destino:',
+  'ai.fleet.draft.steps': 'Pasos',
+  'ai.fleet.draft.ready': 'Listo',
+  'ai.fleet.draft.missing': 'No listo',
+  'ai.fleet.draft.noGoal': 'Aún no hay objetivo',
+  'ai.fleet.draft.noTarget': 'Aún no hay destino',
+  'ai.fleet.draft.unnamedStep': 'Paso sin título',
+  'ai.fleet.draft.hint': 'Solo es una vista previa: el panel de flota emite la tarjeta de aprobación.',
+
   // AI OpenCode
   'ai.opencode.title': 'OpenCode',
   'ai.opencode.description': 'Usa OpenCode mediante el SDK oficial. Configura proveedores y claves en OpenCode y luego selecciónalo como agente de codificación externo.',

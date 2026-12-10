@@ -368,6 +368,18 @@ export const ruAiMessages: Messages = {
   'ai.fleet.finishedHint': 'Это развёртывание завершено; запись осталась в истории флота.',
   'ai.fleet.rollbackPrompt': 'Развёртывание флота {runId} остановлено, чтобы откатить его изменения. Предложи через plan_propose обратные операции ровно для этих хостов, чтобы я подтвердил откат: {hosts}.',
 
+  // AI fleet draft card (the release being composed, read-only)
+  'ai.fleet.draft.title': 'Черновик развёртывания',
+  'ai.fleet.draft.goal': 'Цель:',
+  'ai.fleet.draft.target': 'Объект:',
+  'ai.fleet.draft.steps': 'Шаги',
+  'ai.fleet.draft.ready': 'Готово',
+  'ai.fleet.draft.missing': 'Не готово',
+  'ai.fleet.draft.noGoal': 'Цель ещё не задана',
+  'ai.fleet.draft.noTarget': 'Объект ещё не выбран',
+  'ai.fleet.draft.unnamedStep': 'Шаг без названия',
+  'ai.fleet.draft.hint': 'Только предпросмотр — карточку подтверждения выдаёт панель флота.',
+
   // AI Grok Build (in-app managed agent — distinct from External MCP client install)
   'ai.grok.title': 'Grok Build',
   'ai.grok.description': 'Агент программирования Grok Build от xAI (CLI). Установите Grok CLI, выполните `grok login` или задайте XAI_API_KEY, затем выберите его как внешнего агента.',

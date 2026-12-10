@@ -372,6 +372,18 @@ export const zhTWAiMessages: Messages = {
   'ai.fleet.finishedHint': '本次發布已結束，記錄保留在機隊歷史中。',
   'ai.fleet.rollbackPrompt': '機隊發布 {runId} 已停機，需要回滾它的變更。請用 plan_propose 針對下列主機提出逆向操作計畫，讓我審批這次回滾：{hosts}。',
 
+  // AI fleet draft card (the release being composed, read-only)
+  'ai.fleet.draft.title': '發布草稿',
+  'ai.fleet.draft.goal': '目標：',
+  'ai.fleet.draft.target': '對象：',
+  'ai.fleet.draft.steps': '步驟',
+  'ai.fleet.draft.ready': '就緒',
+  'ai.fleet.draft.missing': '未就緒',
+  'ai.fleet.draft.noGoal': '尚未填寫目標',
+  'ai.fleet.draft.noTarget': '尚未選擇對象',
+  'ai.fleet.draft.unnamedStep': '未命名步驟',
+  'ai.fleet.draft.hint': '僅供預覽——審批卡仍由機隊面板發起。',
+
   // AI OpenCode
   'ai.opencode.title': 'OpenCode',
   'ai.opencode.description': '透過官方 SDK 介接 OpenCode。先在 OpenCode 裡設定 provider 和金鑰，偵測到後即可作為外部程式設計 Agent 使用。',

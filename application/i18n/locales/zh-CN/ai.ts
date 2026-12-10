@@ -381,6 +381,18 @@ export const zhCNAiMessages: Messages = {
   'ai.fleet.finishedHint': '本次发布已结束，记录保留在机队历史中。',
   'ai.fleet.rollbackPrompt': '机队发布 {runId} 已停机，需要回滚它的变更。请用 plan_propose 针对下列主机提出逆向操作计划，让我审批这次回滚：{hosts}。',
 
+  // AI fleet draft card (the release being composed, read-only)
+  'ai.fleet.draft.title': '发布草稿',
+  'ai.fleet.draft.goal': '目标：',
+  'ai.fleet.draft.target': '对象：',
+  'ai.fleet.draft.steps': '步骤',
+  'ai.fleet.draft.ready': '就绪',
+  'ai.fleet.draft.missing': '未就绪',
+  'ai.fleet.draft.noGoal': '尚未填写目标',
+  'ai.fleet.draft.noTarget': '尚未选择对象',
+  'ai.fleet.draft.unnamedStep': '未命名步骤',
+  'ai.fleet.draft.hint': '仅供预览——审批卡仍由机队面板发起。',
+
   // AI OpenCode
   'ai.opencode.title': 'OpenCode',
   'ai.opencode.description': '通过官方 SDK 接入 OpenCode。先在 OpenCode 里配置 provider 和密钥，检测到后即可作为外部编程 Agent 使用。',

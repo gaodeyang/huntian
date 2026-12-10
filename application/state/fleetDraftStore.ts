@@ -30,6 +30,7 @@ import {
   type FleetComposerPatch,
 } from '../../domain/fleetComposer';
 import {
+  describeSelector,
   resolveSelector,
   type FleetSelector,
 } from '../../domain/fleetSelector';
@@ -63,6 +64,13 @@ export interface FleetDraftState {
   draft: FleetComposerDraft;
   /** The rule the form names, or null when it names nothing yet. */
   selector: FleetSelector | null;
+  /**
+   * The rule in the vault's own words.
+   *
+   * A group is a path, a cluster is its name, a tag set is the tags: the
+   * panel's words, so the conversation says what the drawer says.
+   */
+  targetLabel: string;
   /** The machines the rule resolves to. */
   hostIds: readonly string[];
   /** Those machines, with the names the card shows. */
@@ -109,6 +117,9 @@ function buildSnapshot(): FleetDraftState {
     ? resolveSelector(selector, { hosts: scoped.hosts, groupConfigs: scopedGroupConfigs })
     : [];
   const targets = buildFleetTargetsByIds(scoped.hosts, hostIds);
+  const targetLabel = selector
+    ? describeSelector(selector, { hosts: scoped.hosts, groupConfigs: scopedGroupConfigs })
+    : '';
   const rolloutDraft: FleetRolloutDraft = {
     goal: draft.goal,
     ...(selector ? { selector } : {}),
@@ -119,6 +130,7 @@ function buildSnapshot(): FleetDraftState {
   return {
     draft,
     selector,
+    targetLabel,
     hostIds,
     targets,
     summary: summarizeFleetDraft(rolloutDraft, targets),

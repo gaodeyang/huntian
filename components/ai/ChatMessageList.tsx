@@ -30,6 +30,7 @@ import ThinkingBlock from './ThinkingBlock';
 import AgentActivityGroup from './AgentActivityGroup';
 import ToolCallGroup from './ToolCallGroup';
 import { CodexUserInputCard } from './CodexUserInputCard';
+import { FleetDraftCard } from './FleetDraftCard';
 import { CodebuddyElicitationCard } from './CodebuddyElicitationCard';
 import { InteractionCard, type InteractionCardSubmitPayload } from './InteractionCard';
 import {
@@ -988,6 +989,10 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 : undefined}
             />
           ))}
+        {/* The release being composed, if there is one. It reads the draft
+            store itself, so it follows the operator's edits wherever they are
+            made — including edits the agent makes. */}
+        <FleetDraftCard />
         {/* Transient compaction status — inline, no banner */}
         {showCompactionStatus && activeCompaction && (
           <div className="py-1">

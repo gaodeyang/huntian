@@ -381,6 +381,18 @@ export const enAiMessages: Messages = {
   'ai.fleet.finishedHint': 'This rollout has finished; it stays in the fleet history.',
   'ai.fleet.rollbackPrompt': 'The fleet rollout {runId} has been halted so its changes can be rolled back. Propose the inverse operations for exactly these hosts with plan_propose, so I can approve the rollback: {hosts}.',
 
+  // AI fleet draft card (the release being composed, read-only)
+  'ai.fleet.draft.title': 'Rollout draft',
+  'ai.fleet.draft.goal': 'Goal:',
+  'ai.fleet.draft.target': 'Target:',
+  'ai.fleet.draft.steps': 'Steps',
+  'ai.fleet.draft.ready': 'Ready',
+  'ai.fleet.draft.missing': 'Not ready',
+  'ai.fleet.draft.noGoal': 'No goal yet',
+  'ai.fleet.draft.noTarget': 'No target yet',
+  'ai.fleet.draft.unnamedStep': 'Untitled step',
+  'ai.fleet.draft.hint': 'A preview only — the fleet panel raises the approval card.',
+
   // AI OpenCode
   'ai.opencode.title': 'OpenCode',
   'ai.opencode.description': 'Uses OpenCode via the official SDK. Configure providers and keys in OpenCode, then select it as an external coding agent.',

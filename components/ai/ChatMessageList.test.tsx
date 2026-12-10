@@ -5,8 +5,15 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { I18nProvider } from "../../application/i18n/I18nProvider.tsx";
+import {
+  _resetFleetDraftStoreForTests,
+  applyFleetDraftPatch,
+  markFleetDraftReleased,
+  setFleetDraftContext,
+} from "../../application/state/fleetDraftStore.ts";
 import type { ChatMessage } from "../../infrastructure/ai/types.ts";
 import type { ApprovalRequest } from "../../infrastructure/ai/shared/approvalGate.ts";
+import type { Host } from "../../types.ts";
 import ChatMessageList, {
   buildCodexApprovalRenderPlan,
   pruneResolvedApprovals,
@@ -21,6 +28,18 @@ const makeMessage = (index: number): ChatMessage => ({
   content: `message-${index}`,
   timestamp: index,
 });
+
+const DRAFT_HOSTS = [
+  {
+    id: "h1",
+    label: "web-01",
+    hostname: "10.0.0.1",
+    username: "root",
+    group: "prod/web",
+    tags: [],
+    os: "linux",
+  },
+] as unknown as Host[];
 
 for (const field of ["attachments", "images"] as const) {
   test(`ChatMessageList shows unavailable restored ${field} without broken image previews`, () => {
@@ -643,4 +662,37 @@ test('fork is offered only for safe completed replies and hidden while streaming
   );
   assert.equal((render(false).match(/Fork from here/g) ?? []).length, 1);
   assert.equal((render(true).match(/Fork from here/g) ?? []).length, 0);
+});
+
+test("the rollout draft sits at the end of the conversation and leaves once it is released", () => {
+  _resetFleetDraftStoreForTests();
+  setFleetDraftContext({ hosts: DRAFT_HOSTS, customGroups: ["prod/web"], groupConfigs: [] });
+  applyFleetDraftPatch({ goal: "Upgrade nginx to 1.25", targetKind: "group", groupPath: "prod/web" });
+  applyFleetDraftPatch({
+    steps: (current) => current.map((step) => ({
+      ...step,
+      title: "Upgrade nginx to 1.25",
+      command: "apt-get install -y nginx=1.25.*",
+    })),
+  });
+
+  const messages: ChatMessage[] = [makeMessage(0)];
+  const render = () => renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <TooltipProvider><ChatMessageList messages={messages} /></TooltipProvider>
+    </I18nProvider>,
+  );
+
+  const markup = render();
+  assert.match(markup, /data-testid="fleet-draft-card"/);
+  assert.match(markup, /Upgrade nginx to 1\.25/);
+  // It is the last thing in the transcript, not one of the messages.
+  assert.ok(
+    markup.indexOf('data-testid="fleet-draft-card"') > markup.indexOf("message-0"),
+    "the draft card should come after the messages",
+  );
+
+  // Once the release is under way the rollout card takes over.
+  markFleetDraftReleased();
+  assert.doesNotMatch(render(), /data-testid="fleet-draft-card"/);
 });

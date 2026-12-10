@@ -65,13 +65,15 @@ import {
   buildFleetRolloutPlan,
   summarizeFleetStep,
   type FleetRolloutDraft,
-  type FleetRolloutDraftError,
 } from '../../application/state/fleetRolloutDraft';
+import {
+  fleetDraftErrorLines,
+  fleetStepShapeLine,
+} from '../../application/state/fleetDraftMessages';
 import { listClusters, resolveCluster, withClusterHosts } from '../../domain/fleetCluster';
 import { clusterRegions } from '../../domain/fleetClusterRegion';
 import {
   withoutFleetCanaries,
-  type FleetPipelineError,
   type FleetStepDraft,
 } from '../../domain/fleetPipeline';
 import {
@@ -443,47 +445,6 @@ export function FleetPanel({
     steps: draft.steps,
   }), [draft, selector, resolvedHostIds]);
 
-  /**
-   * The number a step carries in the panel.
-   *
-   * The pipeline's errors name a step by its id, which is a handle for the
-   * machine and not for the reader, so the id is turned into the position the
-   * operator sees.
-   */
-  const stepNumber = useCallback((stepId: string): number => (
-    draft.steps.findIndex(step => step.id === stepId) + 1
-  ), [draft.steps]);
-
-  /** What a broken step says, in the panel's own words. */
-  const pipelineErrorText = useCallback((error: FleetPipelineError): string => {
-    if (error.code === 'no-steps') return t('vault.fleet.error.no-steps');
-    if (error.code === 'dependency-cycle') {
-      const numbers = error.stepIds
-        .map(stepNumber)
-        .filter(number => number > 0);
-      const message = t('vault.fleet.error.dependency-cycle');
-      return numbers.length
-        ? `${message} (${numbers.map(number => t('vault.fleet.error.step', { n: String(number) })).join(', ')})`
-        : message;
-    }
-    const number = stepNumber(error.stepId);
-    const message = t(`vault.fleet.error.${error.code}`);
-    return number > 0
-      ? `${t('vault.fleet.error.step', { n: String(number) })}: ${message}`
-      : message;
-  }, [stepNumber, t]);
-
-  /** The errors of a draft, one line each. */
-  const draftErrorLines = useCallback((error: FleetRolloutDraftError): string[] => {
-    if (error.code === 'pipeline-invalid') {
-      return error.errors.map(pipelineErrorText);
-    }
-    if (error.code === 'rollout-invalid') {
-      return [`${t('vault.fleet.error.rollout-invalid')} — ${error.detail}`];
-    }
-    return [t(`vault.fleet.error.${error.code}`)];
-  }, [pipelineErrorText, t]);
-
   // Built on every keystroke rather than only on submit, so the composer shows
   // the harness's own verdict — the same validation `plan_propose` runs.
   const preview = useMemo<FleetComposerPreview>(() => {
@@ -491,7 +452,7 @@ export function FleetPanel({
     if (result.ok === false) {
       return {
         ok: false,
-        errors: result.errors.flatMap(draftErrorLines),
+        errors: result.errors.flatMap(error => fleetDraftErrorLines(error, draft.steps, t)),
       };
     }
     // One line per step: the pipeline is what will be approved, so the preview
@@ -503,37 +464,10 @@ export function FleetPanel({
         hostId => targets.find(target => target.hostId === hostId)?.label ?? hostId,
         step.restore,
       );
-      const parts = [
-        t('vault.fleet.preview.hosts', { count: String(shape.hostCount) }),
-        ...(shape.canaryLabels.length
-          ? [t('vault.fleet.preview.canary', { labels: shape.canaryLabels.join(', ') })]
-          : []),
-        shape.strategy === 'batch'
-          ? t('vault.fleet.preview.batches', {
-              count: String(shape.batchCount),
-              size: String(shape.batchSize),
-            })
-          : t('vault.fleet.preview.all'),
-      ];
-      if (shape.gateKind !== 'none') {
-        const gate = shape.gateKind === 'command'
-          ? t('vault.fleet.preview.gate.command', { command: shape.gateCommand })
-          : t(`vault.fleet.gate.${shape.gateKind}`);
-        parts.push(t('vault.fleet.preview.gate', { gate }));
-      }
-      parts.push(t('vault.fleet.preview.onFailure', {
-        policy: t(`vault.fleet.onFailure.${shape.onFailure}`),
-      }));
-      if (shape.backupCommand) {
-        parts.push(t('vault.fleet.preview.backup', { command: shape.backupCommand }));
-      }
-      if (shape.restoreCommand) {
-        parts.push(t('vault.fleet.preview.restore', { command: shape.restoreCommand }));
-      }
-      return `${index + 1}. ${step.title} — ${parts.join(' · ')}`;
+      return `${index + 1}. ${step.title} — ${fleetStepShapeLine(shape, t)}`;
     });
     return { ok: true, errors: [], lines };
-  }, [draftErrorLines, rolloutDraft, t, targets]);
+  }, [draft.steps, rolloutDraft, t, targets]);
 
   const scopedRuns = useMemo(() => selectRunsInScope(runs, scope), [runs, scope]);
 
