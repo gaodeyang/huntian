@@ -12,12 +12,12 @@ export function PluginVaultNavigation({ model, collapsed }: { model: VaultPages;
   if (!model.pages.length) return null;
   return <>
     {model.pages.map((page) => <Button key={page.key} type="button"
-      variant={model.selected?.key === page.key ? 'secondary' : 'ghost'}
-      className={`w-full h-10 ${collapsed ? 'justify-center p-0' : 'justify-start gap-3'} ${model.selected?.key === page.key ? 'bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40' : ''}`}
+      variant={model.active && model.selected?.key === page.key ? 'secondary' : 'ghost'}
+      className={`w-full h-10 ${collapsed ? 'justify-center p-0' : 'justify-start gap-3'} ${model.active && model.selected?.key === page.key ? 'bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40' : ''}`}
       title={`${page.title} — ${page.pluginName}`}
       aria-label={`${page.title} — ${page.pluginName}`}
-      aria-current={model.selected?.key === page.key ? 'page' : undefined}
-      onClick={() => model.select(page.key)}>
+      aria-current={model.active && model.selected?.key === page.key ? 'page' : undefined}
+      onClick={() => { model.select(page.key); activeTabStore.setActiveTabId('vault'); }}>
       <PluginContributionIcon pluginId={page.pluginId} icon={page.icon} size={16} className="shrink-0" />
       {!collapsed && <span className="truncate">{page.title}</span>}
     </Button>)}

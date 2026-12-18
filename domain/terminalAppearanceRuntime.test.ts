@@ -188,3 +188,26 @@ test('follow-app session appearance ignores host override', () => {
     'dracula',
   );
 });
+
+test('automatic defaults follow the resolved application mode even on a legacy BOYA install', () => {
+  for (const resolvedTheme of ['light', 'dark'] as const) {
+    for (const terminalThemeId of ['huntian-dark', 'huntian-light']) {
+      const settings = { ...baseSettings, resolvedTheme, terminalThemeId, followAppTerminalTheme: false };
+      const appearance = resolveGlobalTerminalAppearance({ settings, userIntent: idleThemeUserIntent(), customThemes: [] });
+      assert.equal(appearance.theme.type, resolvedTheme);
+      assert.equal(appearance.themeId, 'huntian-' + resolvedTheme);
+    }
+  }
+});
+
+test('a manual host or per-mode choice takes precedence over paired defaults', () => {
+  const settings = { ...baseSettings, resolvedTheme: 'light' as const, followAppTerminalTheme: false };
+  const userIntent = idleThemeUserIntent();
+  const host = { id: 'web-a', themeOverride: true, theme: 'dracula' } as Host;
+  assert.equal(resolveTerminalAppearance({
+    settings, userIntent, customThemes: [], hostScope: { host, isEphemeral: false },
+  }).themeId, 'dracula');
+  assert.equal(resolveGlobalTerminalAppearance({
+    settings: { ...settings, terminalThemeLightId: 'solarized-light' }, userIntent, customThemes: [],
+  }).themeId, 'solarized-light');
+});

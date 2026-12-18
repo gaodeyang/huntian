@@ -1,7 +1,6 @@
 import React from "react";
-import { Gauge } from "lucide-react";
+import { Activity } from "lucide-react";
 import { useI18n } from "../../application/i18n/I18nProvider";
-import { cn } from "../../lib/utils";
 import { RippleButton } from "../ui/ripple";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 export function MonitorNavButton({
@@ -21,15 +20,10 @@ export function MonitorNavButton({
           variant={active ? "secondary" : "ghost"}
           onClick={onClick}
           aria-label={t("monitor.title")}
-          className={cn(
-            "w-full h-10",
-            collapsed ? "justify-center p-0" : "justify-start gap-3",
-            active &&
-              "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-          )}
+          aria-current={active ? 'page' : undefined}
         >
-          <Gauge size={16} className="shrink-0" />
-          {!collapsed && <span>{t("monitor.title")}</span>}
+          <Activity size={20} strokeWidth={1.75} aria-hidden />
+          {!collapsed && <span className="max-w-full truncate">{t("monitor.title")}</span>}
         </RippleButton>
       </TooltipTrigger>
       <TooltipContent side="right">{t("monitor.title")}</TooltipContent>

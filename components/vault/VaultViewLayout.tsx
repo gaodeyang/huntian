@@ -1,5 +1,7 @@
 import { MonitorPanels } from './MonitorPanels';
-import { MonitorNavButton } from './MonitorNavButton';
+import { WorkbenchRail } from '../WorkbenchRail';
+import { VaultNavigation } from './VaultNavigation';
+import { vaultRailLayout } from './vaultRailLayout';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Combobox } from "../ui/combobox";
 import React, { useCallback } from "react";
@@ -179,13 +181,11 @@ function FleetSection({
 
 export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
   const {
-    Activity,
     allGroupPaths,
     allTags,
     AppLogo,
     Array,
     Badge,
-    BookMarked,
     Boolean,
     bulkDeleteGroupPaths,
     Button,
@@ -229,13 +229,11 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     editingHost,
     editingLocalShellHost,
     editingHostGroupDefaults,
-    FileCode,
     FileSymlink,
     FolderPlus,
     FolderTree,
     getDropTargetClasses,
     getEffectiveHostDistro,
-    Globe,
     groupConfigs,
     GroupDetailsPanel,
     groupedDisplayHosts,
@@ -282,7 +280,6 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     isRenameGroupOpen,
     isSearchQuickConnect,
     isSerialModalOpen,
-    Key,
     keyBindings,
     KeychainManager,
     keys,
@@ -330,14 +327,12 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     quickConnectTarget,
     quickConnectWarnings,
     QuickConnectWizard,
-    Radar,
     recentHosts,
     renameGroupError,
     renameGroupName,
     renameTargetPath,
     reorderGroup,
     reorderHost,
-    RippleButton,
     rootRef,
     sanitizeHost,
     search,
@@ -384,7 +379,6 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     setSidebarWidth,
     setSortMode,
     setTargetParentPath,
-    Settings,
     setViewMode,
     shouldHideEmptyRootHostsSection,
     showRecentHosts,
@@ -433,7 +427,6 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
   } = ctx;
   const {
     knownHosts,
-    NotebookText,
     NotesManager,
     onAddKnownHost,
     onOpenHostFromNote,
@@ -526,12 +519,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
         );
       },
     });
-  const sidebarMinWidth = 56;
-  const sidebarMaxWidth = 320;
-  const effectiveSidebarWidth = Math.max(
-    sidebarMinWidth,
-    Math.min(sidebarMaxWidth, Number(sidebarWidth) || 208),
-  );
+  const { width: effectiveSidebarWidth, mode: sidebarMode } = vaultRailLayout(sidebarWidth);
   const handleDeleteVaultKey = React.useCallback(
     (keyId: string) => {
       void deleteVaultKey({
@@ -564,8 +552,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
 
-      const clampWidth = (value: number) =>
-        Math.max(sidebarMinWidth, Math.min(sidebarMaxWidth, value));
+      const clampWidth = (value: number) => vaultRailLayout(value).width;
 
       const handlePointerMove = (moveEvent: PointerEvent) => {
         setSidebarWidth(clampWidth(startWidth + moveEvent.clientX - startX));
@@ -607,7 +594,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
       className="absolute inset-0 min-h-0 flex bg-secondary"
       data-section="vault-view"
     >
-      {/* Sidebar */}
+      <WorkbenchRail>
       <TooltipProvider delayDuration={100}>
         <div
           className={cn(
@@ -618,13 +605,9 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
           )}
           style={{ width: effectiveSidebarWidth }}
           data-section="vault-sidebar"
+          data-layout={sidebarMode}
         >
-          <div
-            className={cn(
-              "pt-5 pb-6 flex items-center",
-              sidebarCollapsed ? "px-2 justify-center" : "px-4",
-            )}
-          >
+          <div className="vault-rail-brand">
             <Tooltip delayDuration={500}>
               <TooltipTrigger asChild>
                 <button
@@ -633,7 +616,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   className="flex items-center gap-2.5 hover:opacity-80 transition-opacity"
                 >
                   <AppLogo className="h-8 w-auto flex-shrink-0" />
-                  {!sidebarCollapsed && (
+                  {sidebarMode === 'wide' && (
                     <AppWordmark className="h-5 w-auto text-foreground" />
                   )}
                 </button>
@@ -646,274 +629,18 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
             </Tooltip>
           </div>
 
-          <div
-            className={cn("min-h-0 flex-1 overflow-y-auto space-y-1", sidebarCollapsed ? "px-1.5" : "px-2.5")}
+          <VaultNavigation
+            current={currentSection}
+            collapsed={sidebarCollapsed}
+            onSettings={onOpenSettings}
+            onCreateLocalTerminal={onCreateLocalTerminal}
+            onSelect={(section) => {
+              setCurrentSection(section);
+              if (section === 'hosts') setSelectedGroupPath(null);
+            }}
           >
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={currentSection === "hosts" ? "secondary" : "ghost"}
-                  data-plugin-vault-fallback
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "hosts" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => {
-                    setCurrentSection("hosts");
-                    setSelectedGroupPath(null);
-                  }}
-                >
-                  <LayoutGrid size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.hosts")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.hosts")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-            <MonitorNavButton active={currentSection === "monitor"} collapsed={sidebarCollapsed} onClick={() => setCurrentSection("monitor")} />
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={currentSection === "keys" ? "secondary" : "ghost"}
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "keys" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => {
-                    setCurrentSection("keys");
-                  }}
-                >
-                  <Key size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.keychain")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.keychain")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={currentSection === "proxies" ? "secondary" : "ghost"}
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "proxies" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => {
-                    setCurrentSection("proxies");
-                  }}
-                >
-                  <Globe size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.proxies")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.proxies")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={currentSection === "port" ? "secondary" : "ghost"}
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "port" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => setCurrentSection("port")}
-                >
-                  <Plug size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.portForwarding")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.portForwarding")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={
-                    currentSection === "snippets" ? "secondary" : "ghost"
-                  }
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "snippets" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => {
-                    setCurrentSection("snippets");
-                  }}
-                >
-                  <FileCode size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.scripts")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.scripts")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={currentSection === "notes" ? "secondary" : "ghost"}
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "notes" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => {
-                    setCurrentSection("notes");
-                  }}
-                >
-                  <NotebookText size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.notes")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.notes")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={
-                    currentSection === "knownhosts" ? "secondary" : "ghost"
-                  }
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "knownhosts" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => setCurrentSection("knownhosts")}
-                >
-                  <BookMarked size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.knownHosts")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.knownHosts")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={currentSection === "logs" ? "secondary" : "ghost"}
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "logs" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => setCurrentSection("logs")}
-                >
-                  <Activity size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.logs")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.logs")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <RippleButton
-                  variant={currentSection === "fleet" ? "secondary" : "ghost"}
-                  className={cn(
-                    "w-full h-10",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                    currentSection === "fleet" &&
-                      "bg-foreground/10 text-foreground hover:bg-foreground/15 border-border/40",
-                  )}
-                  onClick={() => setCurrentSection("fleet")}
-                >
-                  <Radar size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("vault.nav.fleet")}
-                </RippleButton>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("vault.nav.fleet")}
-                </TooltipContent>
-              )}
-            </Tooltip>
             {pluginVault && <PluginVaultNavigation model={pluginVault} collapsed={sidebarCollapsed} />}
-          </div>
-
-          <div
-            className={cn(
-              "mt-auto shrink-0 pb-4 space-y-2",
-              sidebarCollapsed ? "px-1.5" : "px-2.5",
-            )}
-          >
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  className={cn(
-                    "w-full",
-                    sidebarCollapsed
-                      ? "justify-center p-0"
-                      : "justify-start gap-3",
-                  )}
-                  onClick={onOpenSettings}
-                >
-                  <Settings size={16} className="flex-shrink-0" />
-                  {!sidebarCollapsed && t("common.settings")}
-                </Button>
-              </TooltipTrigger>
-              {sidebarCollapsed && (
-                <TooltipContent side="right">
-                  {t("common.settings")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-          </div>
+          </VaultNavigation>
           <div
             role="separator"
             aria-orientation="vertical"
@@ -928,6 +655,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
           />
         </div>
       </TooltipProvider>
+      </WorkbenchRail>
 
       <div
         className="flex min-w-0 flex-1 py-0 pr-2 pb-2 pl-0"

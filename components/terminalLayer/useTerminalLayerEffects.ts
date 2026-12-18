@@ -528,7 +528,9 @@ export function useTerminalLayerEffects(ctx: TerminalLayerEffectsContext) {
   // Listen for global AI panel toggle (from TopTabs button). Uses the toggle
     // handler so a second click on an already-open AI panel closes it.
     useEffect(() => {
-      const handler = () => handleToggleAiFromTopBar();
+      const handler = (event: Event) => handleToggleAiFromTopBar(
+        (event as CustomEvent<{ openForTab?: string }>).detail?.openForTab,
+      );
       window.addEventListener('huntian:toggle-ai-panel', handler);
       return () => window.removeEventListener('huntian:toggle-ai-panel', handler);
     }, [handleToggleAiFromTopBar]);

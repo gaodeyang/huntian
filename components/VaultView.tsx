@@ -1,6 +1,4 @@
 import {
-  Activity,
-  BookMarked,
   CheckSquare,
   ChevronDown,
   ClipboardCopy,
@@ -8,22 +6,16 @@ import {
   Copy,
   Download,
   Edit2,
-  FileCode,
   FileSymlink,
   FolderPlus,
   FolderTree,
-  Globe,
-  Key,
   LayoutGrid,
   List,
   Network,
-  NotebookText,
   Pin,
   Plug,
   Plus,
-  Radar,
   Search,
-  Settings,
   Square,
   Star,
   TerminalSquare,
@@ -129,7 +121,7 @@ import { useHostTreeInlineGroupActions } from "./vault/useHostTreeInlineGroupAct
 import { useHostTreeInlineHostActions } from "./vault/useHostTreeInlineHostActions";
 import { useRegisterVaultHostTreeActions } from "./vault/useRegisterVaultHostTreeActions";
 import { Button } from "./ui/button";
-import { RippleButton } from "./ui/ripple";
+import { VAULT_RAIL, vaultRailLayout } from './vault/vaultRailLayout';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -207,10 +199,6 @@ const haveSameGroupConfigs = (previous: GroupConfig[], next: GroupConfig[]) => {
   });
 };
 
-const VAULT_SIDEBAR_MIN_WIDTH = 56;
-const VAULT_SIDEBAR_DEFAULT_WIDTH = 208;
-const VAULT_SIDEBAR_MAX_WIDTH = 320;
-const VAULT_SIDEBAR_LABEL_THRESHOLD = 132;
 
 const isSortMode = (value: string): value is SortMode =>
   value === "manual" ||
@@ -404,19 +392,19 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   const [sidebarWidth, setSidebarWidth, persistSidebarWidth] = useStoredNumber(
     STORAGE_KEY_VAULT_SIDEBAR_WIDTH,
     storedSidebarCollapsed
-      ? VAULT_SIDEBAR_MIN_WIDTH
-      : VAULT_SIDEBAR_DEFAULT_WIDTH,
+      ? VAULT_RAIL.compact
+      : VAULT_RAIL.normal,
     {
-      min: VAULT_SIDEBAR_MIN_WIDTH,
-      max: VAULT_SIDEBAR_MAX_WIDTH,
+      min: VAULT_RAIL.compact,
+      max: VAULT_RAIL.maximum,
     },
   );
-  const sidebarCollapsed = sidebarWidth < VAULT_SIDEBAR_LABEL_THRESHOLD;
+  const sidebarCollapsed = vaultRailLayout(sidebarWidth).mode === 'compact';
   const setSidebarCollapsed = useCallback(
     (nextCollapsed: boolean) => {
       const nextWidth = nextCollapsed
-        ? VAULT_SIDEBAR_MIN_WIDTH
-        : VAULT_SIDEBAR_DEFAULT_WIDTH;
+        ? VAULT_RAIL.compact
+        : VAULT_RAIL.normal;
       setSidebarWidth(nextWidth);
       persistSidebarWidth(nextWidth);
       setStoredSidebarCollapsed(nextCollapsed);
@@ -425,13 +413,10 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
   );
   const handleSidebarWidthCommit = useCallback(
     (nextWidth: number) => {
-      const clampedWidth = Math.max(
-        VAULT_SIDEBAR_MIN_WIDTH,
-        Math.min(VAULT_SIDEBAR_MAX_WIDTH, nextWidth),
-      );
-      setSidebarWidth(clampedWidth);
-      persistSidebarWidth(clampedWidth);
-      setStoredSidebarCollapsed(clampedWidth < VAULT_SIDEBAR_LABEL_THRESHOLD);
+      const { width, mode } = vaultRailLayout(nextWidth);
+      setSidebarWidth(width);
+      persistSidebarWidth(width);
+      setStoredSidebarCollapsed(mode === 'compact');
     },
     [persistSidebarWidth, setSidebarWidth, setStoredSidebarCollapsed],
   );
@@ -1502,13 +1487,11 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
       />
       <VaultViewLayout
         ctx={{
-          Activity,
           allGroupPaths,
           allTags,
           AppLogo,
           Array,
           Badge,
-          BookMarked,
           Boolean,
           bulkDeleteGroupPaths,
           Button,
@@ -1552,13 +1535,11 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           editingGroupPath,
           editingHost,
           editingHostGroupDefaults,
-          FileCode,
           FileSymlink,
           FolderPlus,
           FolderTree,
           getDropTargetClasses,
           getEffectiveHostDistro,
-          Globe,
           groupConfigs,
           GroupDetailsPanel,
           groupedDisplayHosts,
@@ -1606,7 +1587,6 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           isRenameGroupOpen,
           isSearchQuickConnect,
           isSerialModalOpen,
-          Key,
           keyBindings,
           KeychainManager,
           keys,
@@ -1628,7 +1608,6 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           Network,
           newFolderName,
           newHostGroupPath,
-          NotebookText,
           NotesManager,
           onCommitPluginImporterData,
           onConnect,
@@ -1664,7 +1643,6 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           quickConnectTarget,
           quickConnectWarnings,
           QuickConnectWizard,
-          Radar,
           recentHosts,
           renameGroupError,
           renameGroupName,
@@ -1672,7 +1650,6 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           reorderGroup,
           reorderHost,
           resetImportProgress,
-          RippleButton,
           rootRef,
           sanitizeHost,
           search,
@@ -1721,7 +1698,6 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
           handleSidebarWidthCommit,
           setSortMode,
           setTargetParentPath,
-          Settings,
           setViewMode,
           shouldHideEmptyRootHostsSection,
           showRecentHosts,

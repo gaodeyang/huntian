@@ -332,6 +332,11 @@ export const resolveManualTerminalThemeId = (args: {
     ? args.terminalThemeDarkId
     : args.terminalThemeLightId;
   if (selected && selected !== TERMINAL_THEME_AUTO) return selected;
+  // Older BOYA installs persisted the default dark ID even in light mode.
+  // Only pair the built-in defaults; explicit per-mode and host choices win.
+  if (args.fallbackThemeId === 'huntian-dark' || args.fallbackThemeId === 'huntian-light') {
+    return args.resolvedTheme === 'light' ? 'huntian-light' : 'huntian-dark';
+  }
   return args.fallbackThemeId;
 };
 

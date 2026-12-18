@@ -2168,7 +2168,16 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   // to it from another sub-panel), and close the side panel when AI is already
   // the open sub-panel. Unlike handleOpenAI (the rail switch), a second click
   // here dismisses the panel.
-  const handleToggleAiFromTopBar = useCallback(() => {
+  const handleToggleAiFromTopBar = useCallback((openForTab?: string) => {
+    // A rail click from Vault can precede the tab subscription's next frame.
+    // Open on the selected session only, never toggle an already open panel off.
+    if (openForTab) {
+      if (openForTab !== activeTabStore.getActiveTabId()) return;
+      if (sidePanelOpenTabsRef.current.get(openForTab) !== 'ai' && prepareSidePanelTool(openForTab, 'ai')) {
+        startTransition(() => selectSidePanelToolForTab(openForTab, 'ai'));
+      }
+      return;
+    }
     const tabId = activeTabIdRef.current;
     if (!tabId) return;
 
@@ -2182,7 +2191,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
     }
 
     handleSwitchSidePanelTab('ai');
-  }, [handleCloseSidePanel, handleSwitchSidePanelTab, sidePanelOpenTabsRef]);
+  }, [handleCloseSidePanel, handleSwitchSidePanelTab, prepareSidePanelTool, selectSidePanelToolForTab, sidePanelOpenTabsRef]);
 
   // Execute snippet on the focused terminal session
   const handleSnippetClickForFocusedSession = useCallback((

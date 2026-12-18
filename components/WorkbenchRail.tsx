@@ -1,52 +1,74 @@
-import React from 'react';
-import { Activity, Boxes, FolderOpen, LayoutGrid, NotebookText, Settings, Sparkles, SquareTerminal } from 'lucide-react';
-import { useI18n } from '../application/i18n/I18nProvider';
-import { useActiveTabId } from '../application/state/activeTabStore';
+import React, { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { activeTabStore, useActiveTabId } from '../application/state/activeTabStore';
 import { useTerminalHostTreeOpen, useToggleTerminalHostTree } from '../application/state/terminalHostTreeStore';
-import { AppLogo } from './AppLogo';
 
-interface WorkbenchRailProps {
-  onSection: (section: 'hosts' | 'monitor' | 'fleet' | 'notes') => void;
-  onSettings: () => void;
-  onFiles: () => void;
+interface RailHostProps {
+  children: React.ReactNode;
   showFiles: boolean;
   showHostTree: boolean;
-  sessions: readonly { id: string }[];
+  sessions: readonly { id: string; hiddenFromTabs?: boolean }[];
   workspaces: readonly { id: string }[];
+  orderedTabs: readonly string[];
 }
 
-/** Keep tab subscriptions on this leaf; the terminal surface stays mounted. */
-export function WorkbenchRail({ onSection, onSettings, onFiles, showFiles, showHostTree, sessions, workspaces }: WorkbenchRailProps) {
-  const { t } = useI18n();
+const Host = createContext<{
+  target: HTMLDivElement | null;
+  showFiles: boolean;
+  showHostTree: boolean;
+  terminals: string[];
+} | null>(null);
+
+/** One rail outside the hidden Vault surface, without lifting Vault state into AppView. */
+export function WorkbenchRailHost({ children, showFiles, showHostTree, sessions, workspaces, orderedTabs }: RailHostProps) {
+  const [target, setTarget] = useState<HTMLDivElement | null>(null);
+  const value = useMemo(() => {
+    const visible = new Set(sessions.filter(s => !s.hiddenFromTabs).map(s => s.id));
+    for (const workspace of workspaces) visible.add(workspace.id);
+    return { target, showFiles, showHostTree, terminals: orderedTabs.filter(id => visible.has(id)) };
+  }, [target, showFiles, showHostTree, sessions, workspaces, orderedTabs]);
+  return (
+    <Host.Provider value={value}>
+      <div ref={setTarget} className="contents" />
+      {children}
+    </Host.Provider>
+  );
+}
+
+export function WorkbenchRail({ children }: { children: React.ReactNode }) {
+  const host = useContext(Host);
+  if (!host) return <>{children}</>;
+  return host.target ? createPortal(children, host.target) : null;
+}
+
+export function useWorkbenchNavigation() {
+  const host = useContext(Host);
   const tab = useActiveTabId();
   const treeOpen = useTerminalHostTreeOpen();
   const toggleTree = useToggleTerminalHostTree();
-  if (!sessions.some(s => s.id === tab) && !workspaces.some(w => w.id === tab)) return null;
-
-  const item = (
-    Icon: typeof Boxes, label: string, action: () => void, pressed?: boolean, hint = label,
-  ) => (
-    <button type="button" title={hint} aria-label={hint} aria-pressed={pressed} onClick={action}>
-      <Icon size={20} strokeWidth={1.75} aria-hidden />
-      <span className="max-w-full truncate">{label}</span>
-    </button>
-  );
-
-  return (
-    <nav className="workbench-rail" aria-label="Huntian">
-      <button type="button" aria-label="Huntian" onClick={() => onSection('hosts')}>
-        <AppLogo className="h-7 w-auto" />
-      </button>
-      {item(LayoutGrid, t('vault.nav.hosts'), () => onSection('hosts'))}
-      {showHostTree && item(SquareTerminal, t('common.terminal'), toggleTree, treeOpen,
-        t(treeOpen ? 'terminal.layer.hostTree.collapse' : 'terminal.layer.hostTree.expand'))}
-      {item(Boxes, t('vault.nav.fleet'), () => onSection('fleet'))}
-      {showFiles && item(FolderOpen, 'SFTP', onFiles)}
-      {item(Activity, t('monitor.title'), () => onSection('monitor'))}
-      {item(NotebookText, t('vault.nav.notes'), () => onSection('notes'))}
-      <div className="flex-1" />
-      {item(Sparkles, 'Agent', () => window.dispatchEvent(new CustomEvent('huntian:toggle-ai-panel')), undefined, t('topTabs.aiAssistant'))}
-      {item(Settings, t('common.settings'), onSettings)}
-    </nav>
-  );
+  const recent = useRef<string | null>(null);
+  const inTerminal = host?.terminals.includes(tab) ?? false;
+  useLayoutEffect(() => {
+    if (inTerminal) recent.current = tab;
+  }, [inTerminal, tab]);
+  if (!host) return null;
+  const target = inTerminal ? tab : host.terminals.find(id => id === recent.current) ?? host.terminals[0];
+  return {
+    tab, inTerminal, treeOpen,
+    showHostTree: host.showHostTree,
+    showFiles: host.showFiles,
+    canOpenAgent: Boolean(target),
+    openTerminal(createLocal: () => void) {
+      if (inTerminal && host.showHostTree) toggleTree();
+      else if (target) activeTabStore.setActiveTabId(target);
+      else createLocal();
+    },
+    openAgent() {
+      if (!target) return;
+      if (!inTerminal) activeTabStore.setActiveTabId(target);
+      window.dispatchEvent(new CustomEvent('huntian:toggle-ai-panel', {
+        detail: inTerminal ? undefined : { openForTab: target },
+      }));
+    },
+  };
 }

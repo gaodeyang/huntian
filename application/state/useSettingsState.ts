@@ -292,9 +292,8 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   const [followAppTerminalTheme, setFollowAppTerminalThemeState] = useState<boolean>(() => {
     const stored = localStorageAdapter.readString(STORAGE_KEY_TERM_FOLLOW_APP_THEME);
     if (stored !== null) return stored === 'true';
-    // A new workspace starts with the independent dark terminal. Existing
-    // explicit follow preferences above always win.
-    return false;
+    // New installs follow the application. Preserve legacy manual palettes.
+    return !localStorageAdapter.readString(STORAGE_KEY_TERM_THEME);
   });
   const [terminalThemeDarkId, setTerminalThemeDarkId] = useState<string>(
     () => localStorageAdapter.readString(STORAGE_KEY_TERM_THEME_DARK) || TERMINAL_THEME_AUTO,
