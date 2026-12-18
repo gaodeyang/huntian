@@ -6,6 +6,7 @@ import { editorTabStore, tabIsDirty } from '../state/editorTabStore';
 import { releaseEditorTabSaveCoordinator, saveEditorTab } from '../state/editorTabSave';
 import { focusEditorInWindow, popOutEditorTab } from '../state/editorWindowClient';
 import { useTerminalHostTreeLayoutWidth } from '../state/terminalHostTreeStore';
+import { WorkbenchRail } from '../../components/WorkbenchRail';
 import { TopTabs } from '../../components/TopTabs';
 import { VaultView } from '../../components/VaultView';
 import { QuickAddSnippetDialog } from '../../components/QuickAddSnippetDialog';
@@ -595,7 +596,19 @@ function AppViewInner({ domains }: AppViewProps) {
         hostById={hostById}
       />
 
-      <div className="flex-1 relative min-h-0">
+      <div className="flex min-h-0 flex-1">
+        {!isPeerSessionWindow && (
+          <WorkbenchRail
+            onSection={handleOpenVaultSectionFromChat}
+            onSettings={handleOpenSettings}
+            onFiles={() => setActiveTabId('sftp')}
+            showFiles={showSftpTab}
+            showHostTree={showHostTreeSidebar}
+            sessions={sessions}
+            workspaces={workspaces}
+          />
+        )}
+        <div className="relative min-h-0 min-w-0 flex-1">
         <AppHostTreeLayer
           enabled={showHostTreeSidebar}
           hosts={hosts}
@@ -868,6 +881,7 @@ function AppViewInner({ domains }: AppViewProps) {
         />
         <PluginAIContextHost sessions={sessions} workspaces={workspaces} />
         <PluginAgentHost sessions={sessions} />
+        </div>
       </div>
 
       {/* Global "quick add / edit snippet" modal, triggered by the

@@ -1,4 +1,4 @@
-import { Folder, FolderLock, Lock, Menu, MoreHorizontal, Plus, Settings, Sparkles } from 'lucide-react';
+import { Folder, FolderLock, Lock, Menu, MoreHorizontal, Plus, Search, Settings, Sparkles } from 'lucide-react';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { fromEditorTabId, isEditorTabId, toEditorTabId, useActiveTabId } from '../application/state/activeTabStore';
 import { topTabsSessionsEqual } from '../domain/topTabsSessionsEqual';
@@ -29,7 +29,6 @@ import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { ContextMenuItem, ContextMenuSeparator } from './ui/context-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
-import { SyncStatusButton } from './SyncStatusButton';
 import { GlobalSftpTransferCenter } from './GlobalSftpTransferCenter';
 import { TopTabsQuickControls } from './TopTabsQuickControls';
 import {
@@ -216,7 +215,6 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   showExternalMcpToggle = true,
   windowOpacity,
   setWindowOpacity,
-  onSyncNow,
   onStartSessionDrag,
   onEndSessionDrag,
   onReorderTabs,
@@ -1228,6 +1226,15 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
           style={dragRegionStyle}
           data-section="top-tabs-toolbar-actions"
         >
+          <button
+            type="button"
+            className="workbench-search app-no-drag"
+            onClick={onOpenQuickSwitcher}
+            title={t('topTabs.openQuickSwitcher')}
+          >
+            <Search size={14} aria-hidden />
+            <span className="truncate">{t('topTabs.openQuickSwitcher')}</span>
+          </button>
           <GlobalSftpTransferCenter />
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1243,12 +1250,6 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
             </TooltipTrigger>
             <TooltipContent>{t('topTabs.aiAssistant')}</TooltipContent>
           </Tooltip>
-          <SyncStatusButton
-            onOpenSettings={onOpenSettings}
-            onSyncNow={onSyncNow}
-            className="h-7 w-7 shrink-0 top-tab-utility-btn"
-            style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
-          />
           {appLockEnabled && onLockApp && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1337,7 +1338,6 @@ export const topTabsAreEqual = (prev: TopTabsProps, next: TopTabsProps): boolean
     prev.showExternalMcpToggle === next.showExternalMcpToggle &&
     prev.windowOpacity === next.windowOpacity &&
     prev.setWindowOpacity === next.setWindowOpacity &&
-    prev.onSyncNow === next.onSyncNow &&
     prev.themePreference === next.themePreference &&
     prev.onThemeChange === next.onThemeChange &&
     prev.showSftpTab === next.showSftpTab &&

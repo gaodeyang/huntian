@@ -249,6 +249,8 @@ export function syncActiveChromeTheme(
   activeTheme: TerminalTheme | null,
   applyAppTheme: () => void,
 ): void {
+  // Terminal colors belong to the terminal canvas, not the entire document.
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.boya !== undefined) return;
   const nextFingerprint = activeTheme ? themeFingerprint(activeTheme) : null;
   const appliedFingerprint = getAppliedChromeFingerprint();
   if (nextFingerprint === appliedFingerprint) {

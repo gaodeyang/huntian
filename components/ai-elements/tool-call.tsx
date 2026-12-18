@@ -644,8 +644,8 @@ export const ToolCall = ({
 
           {/* Inline approval buttons */}
           {isPendingApproval && (
-            <div className="min-w-0 px-3 py-2 border-t border-border/20">
-              <p className="mb-2 text-[10px] leading-snug text-muted-foreground/40">
+            <div className="agent-approval min-w-0 px-3 py-3 border-t border-border">
+              <p className="mb-2 text-xs leading-snug text-muted-foreground">
                 {t('ai.chat.toolApprovalHint')}
               </p>
               <div className="flex w-full min-w-0 items-stretch gap-1.5">
@@ -653,12 +653,14 @@ export const ToolCall = ({
                   variant="outline"
                   size="sm"
                   className="h-7 min-w-0 flex-1 gap-1 px-1.5 text-[11px] font-normal border-red-500/25 text-red-400/90 hover:bg-red-500/10 hover:text-red-400 hover:border-red-500/40"
+                  data-approval="reject"
                   onClick={handleReject}
                 >
                   <X size={12} className="shrink-0" />
                   <span className="truncate">{t('ai.chat.reject')}</span>
                 </Button>
                 <Button
+                  data-approval="once"
                   ref={approveBtnRef}
                   variant="outline"
                   size="sm"

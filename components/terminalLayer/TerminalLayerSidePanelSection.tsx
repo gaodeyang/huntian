@@ -1,9 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Activity, FolderTree, Globe2, History, Maximize2, MessageSquare, Minimize2, NotebookText, Palette, PanelsTopLeft, Play, Save, SplitSquareHorizontal, SplitSquareVertical, X } from 'lucide-react';
-import {
-  buildSidePanelChromeThemeFromTerminalTheme,
-  buildTerminalSidePanelCssVars,
-} from '../../infrastructure/theme/terminalAppearanceTokens';
+import { workspaceChrome as sidePanelTheme } from '../../infrastructure/theme/boya';
 import { injectTerminalLayerChromeSurfaceVars } from '../../infrastructure/theme/terminalAppearanceVars';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -825,20 +822,6 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
     ...TERMINAL_SIDE_PANEL_TAB_DEFAULT_ORDER, ...pluginSidebar.pages.map((page) => page.tool),
   ], [pluginSidebar.pages]);
   const availableSidePanelTabSet = useMemo(() => new Set<SidePanelTab>(availableSidePanelTabs), [availableSidePanelTabs]);
-  const resolvedSidePanelTerminalTheme = useMemo(() => (
-    followAppTerminalTheme
-      ? terminalTheme
-      : (resolvedPreviewTheme ?? terminalTheme)
-  ), [followAppTerminalTheme, resolvedPreviewTheme, terminalTheme]);
-  const sidePanelTheme = useMemo(
-    () => buildSidePanelChromeThemeFromTerminalTheme(resolvedSidePanelTerminalTheme),
-    [resolvedSidePanelTerminalTheme],
-  );
-  const sidePanelCssVars = useMemo(
-    () => buildTerminalSidePanelCssVars(resolvedSidePanelTerminalTheme),
-    [resolvedSidePanelTerminalTheme],
-  );
-
   useLayoutEffect(() => {
     if (!isSidePanelOpenForCurrentTab) return;
     const chromeTheme = followAppTerminalTheme
@@ -1271,10 +1254,8 @@ function TerminalLayerSidePanelInner({ ctx, pluginSidebar }: { ctx: SidePanelCon
         data-open={isSidePanelOpenForCurrentTab ? 'true' : 'false'}
         data-side-panel-tab={isSidePanelOpenForCurrentTab ? (activeSidePanelTab ?? undefined) : undefined}
         style={{
-          ...sidePanelCssVars,
-          // Keep native form controls (AI/Codex composer textarea) in sync when a
-          // light terminal theme remaps --background under dark app chrome.
-          colorScheme: resolvedSidePanelTerminalTheme.type,
+          // Native controls inherit the application scheme, independently of xterm.
+          colorScheme: 'inherit',
           backgroundColor: sidePanelTheme.termBg,
           color: sidePanelTheme.termFg,
           ...(isSidePanelOpenForCurrentTab && sidePanelPosition === 'left'

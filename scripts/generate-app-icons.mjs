@@ -2,9 +2,9 @@
 /**
  * Generate every Huntian app-icon asset from the committed source sprites.
  *
- * Sources (checked in, produced once via `--extract <artwork.png>`):
+ * Refresh the checked-in PNG sources from public/icons/orbit.svg with --orbit:
  *   public/icons/source-mark.png     transparent mark (glyph + orbit ring)
- *   public/icons/source-lockup.png   transparent horizontal lockup (mark + 混天)
+ *   public/icons/source-lockup.png   transparent horizontal lockup (mark + 浑天)
  *
  * Outputs:
  *   public/icon.svg / public/logo.svg        canonical vector+raster masters
@@ -13,7 +13,7 @@
  *   public/icons/variants/*.png              12 runtime dock/taskbar variants
  *   public/icons/variants/macos/*.png        same, on the 824px macOS grid
  *   public/brand/mark.png                    in-app brand mark (sidebar/logo)
- *   public/brand/wordmark-mask.png           in-app 混天 wordmark silhouette
+ *   public/brand/wordmark-mask.png           in-app 浑天 wordmark silhouette
  *   build/icons/{16..512}.png                Linux hicolor sizes
  *   public/tray-icon.png / @2x.png           tray color (16/32)
  *   public/tray-iconTemplate.png / @2x.png   macOS menu-bar template (22/44)
@@ -33,7 +33,7 @@ const PUB = path.join(ROOT, "public");
 const MARK_SRC = path.join(PUB, "icons", "source-mark.png");
 const LOCKUP_SRC = path.join(PUB, "icons", "source-lockup.png");
 
-const BRAND_BG = "#060E1C";
+const BRAND_BG = "#1C2526";
 const RAINBOW_STOPS = [
   [239, 68, 68],
   [249, 115, 22],
@@ -45,7 +45,7 @@ const RAINBOW_STOPS = [
 ];
 
 const VARIANTS = {
-  original: { bg: BRAND_BG, border: "#ffffff", borderOpacity: 0.4, sprite: "original" },
+  original: { bg: BRAND_BG, border: "#ffffff", borderOpacity: 0.08, sprite: "original" },
   bright: { bg: "#0EA5E9", border: "#ffffff", borderOpacity: 0.55, sprite: "white" },
   dark: { bg: "#0F172A", border: "#ffffff", borderOpacity: 0.35, sprite: "original" },
   colorful: { bg: "#EA580C", border: "#ffffff", borderOpacity: 0.5, sprite: "white" },
@@ -257,10 +257,12 @@ function writeBrandAssets(mark, lockup) {
     maxX: bounds.maxX,
     maxY: bounds.maxY,
   });
-  writePng(mark, path.join(brandDir, "mark.png"));
-  writePng(silhouette(wordmark), path.join(brandDir, "wordmark-mask.png"));
+  writePng(transformSprite(mark, "tint:#1C2526"), path.join(brandDir, "mark.png"));
+  writePng(mark, path.join(brandDir, "mark-dark.png"));
+  const cropped = cropPng(wordmark, alphaBounds(wordmark, 30));
+  writePng(silhouette(cropped), path.join(brandDir, "wordmark-mask.png"));
   console.log(
-    `wrote public/brand/mark.png (${mark.width}x${mark.height}) and wordmark-mask.png (${wordmark.width}x${wordmark.height})`,
+    `wrote public/brand/mark.png (${mark.width}x${mark.height}) and wordmark-mask.png (${cropped.width}x${cropped.height})`,
   );
 }
 
@@ -283,10 +285,7 @@ function transformSprite(base, mode) {
       data[i] = 0; data[i + 1] = 0; data[i + 2] = 0;
     } else if (tint) {
       if (whiteness > 0.55) {
-        const k = Math.min(1, (whiteness - 0.55) / 0.45);
-        data[i] = Math.round(r + (tint[0] - r) * k);
-        data[i + 1] = Math.round(g + (tint[1] - g) * k);
-        data[i + 2] = Math.round(b + (tint[2] - b) * k);
+        [data[i], data[i + 1], data[i + 2]] = tint;
       }
     } else if (mode === "rainbow") {
       const x = (i / 4) % w;
@@ -296,7 +295,7 @@ function transformSprite(base, mode) {
         data[i] = Math.round(r + (51 - r) * k);
         data[i + 1] = Math.round(g + (65 - g) * k);
         data[i + 2] = Math.round(b + (85 - b) * k);
-      } else if (b > r + 20) {
+      } else if (g > r + 20) {
         const t = Math.max(0, Math.min(1, x / w));
         const seg = t * (RAINBOW_STOPS.length - 1);
         const i0 = Math.min(RAINBOW_STOPS.length - 2, Math.floor(seg));
@@ -328,7 +327,7 @@ function svgWithSprite(spritePng, opts) {
   const squircle = bg
     ? `<defs><clipPath id="round"><rect x="100" y="100" width="824" height="824" rx="185" ry="185"/></clipPath></defs>` +
       `<g clip-path="url(#round)"><rect x="100" y="100" width="824" height="824" fill="${bg}"/>${image}</g>` +
-      `<rect x="104.0" y="104.0" width="816" height="816" rx="181.0" ry="181.0" fill="none" stroke="${border}" stroke-opacity="${borderOpacity}" stroke-width="8"/>`
+      `\n<rect x="104.0" y="104.0" width="816" height="816" rx="181.0" ry="181.0" fill="none" stroke="${border}" stroke-opacity="${borderOpacity}" stroke-width="8"/>\n`
     : image;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" width="${width}" height="${height}">${squircle}</svg>`;
 }
@@ -378,6 +377,47 @@ function writeIco(pngBuffers, file) {
 
 /* ------------------------------------------------------------------ main */
 
+// Small ICNS entries are planar ARGB. Each run here is a literal block
+// (length - 1 followed by at most 128 bytes), per the ICNS RLE format.
+function smallArgb(png) {
+  const { data } = PNG.sync.read(png);
+  const bytes = [];
+  for (const channel of [3, 0, 1, 2]) {
+    for (let start = 0; start < data.length / 4; start += 128) {
+      const count = Math.min(128, data.length / 4 - start);
+      bytes.push(count - 1);
+      for (let i = 0; i < count; i++) bytes.push(data[4 * (start + i) + channel]);
+    }
+  }
+  return Buffer.concat([Buffer.from('ARGB'), Buffer.from(bytes)]);
+}
+
+function icnsChunk(id, payload) {
+  const header = Buffer.alloc(8);
+  header.write(id, 0, 4, 'ascii');
+  header.writeUInt32BE(8 + payload.length, 4);
+  return Buffer.concat([header, payload]);
+}
+
+function writeMacIcon(svg) {
+  const sizes = { ic04: 16, ic05: 32, ic11: 32, ic12: 64, ic07: 128,
+    ic08: 256, ic13: 256, ic09: 512, ic14: 512, ic10: 1024 };
+  const entries = Object.entries(sizes).map(([id, size]) => {
+    const png = render(svg, size);
+    return icnsChunk(id, id === 'ic04' || id === 'ic05' ? smallArgb(png) : png);
+  });
+  writeBuffer(icnsChunk('icns', Buffer.concat(entries)), path.join(ROOT, 'build', 'icon.icns'));
+}
+
+function refreshOrbitSources() {
+  const lockup = fs.readFileSync(path.join(PUB, 'icons', 'orbit.svg'), 'utf8');
+  const glyph = lockup.match(/<g id="orbit">([\s\S]*?)<\/g>/)?.[1];
+  if (!glyph) throw new Error('Missing Orbit glyph');
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="90" height="90">' + glyph + '</svg>';
+  writeBuffer(render(svg, 720), MARK_SRC);
+  writeBuffer(render(lockup, 2056), LOCKUP_SRC);
+}
+
 function main() {
   const mark = readPng(MARK_SRC);
   const lockup = readPng(LOCKUP_SRC);
@@ -400,11 +440,16 @@ function main() {
     height: 1024,
     bg: BRAND_BG,
     border: "#ffffff",
-    borderOpacity: 0.4,
-    place: markPlacement(mark, 824, 0.8),
+    borderOpacity: VARIANTS.original.borderOpacity,
+    place: markPlacement(mark, 824, 90 / 128),
   });
   fs.writeFileSync(path.join(PUB, "icon.svg"), `<?xml version="1.0" encoding="UTF-8"?>\n${iconSvg}\n`);
 
+  const lightLockup = transformSprite(lockup, 'tint:#1C2526');
+  writeBuffer(svgWithSprite(lightLockup, {
+    viewBox: '0 0 ' + lockup.width + ' ' + lockup.height,
+    width: lockup.width, height: lockup.height,
+  }), path.join(PUB, 'icons', 'orbit-light.svg'));
   const logoSvg =
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     svgWithSprite(lockup, {
@@ -417,6 +462,7 @@ function main() {
 
   writeBuffer(render(iconSvg, 1024), path.join(PUB, "icon.png"));
   console.log("wrote public/icon.png");
+  writeMacIcon(iconSvg);
 
   const tightSvg = svgWithSprite(mark, {
     viewBox: tightViewBox,
@@ -424,15 +470,15 @@ function main() {
     height: 1024,
     bg: BRAND_BG,
     border: "#ffffff",
-    borderOpacity: 0.4,
-    place: markPlacement(mark, 824, 0.86),
+    borderOpacity: VARIANTS.original.borderOpacity,
+    place: markPlacement(mark, 824, 90 / 128),
   });
   writeBuffer(render(tightSvg, 1024), path.join(PUB, "icon-win.png"));
   console.log("wrote public/icon-win.png");
 
   for (const [id, spec] of Object.entries(VARIANTS)) {
     const sprite = spriteFor(spec.sprite);
-    const place = markPlacement(sprite, 824, 0.8);
+    const place = markPlacement(sprite, 824, 90 / 128);
     const desktop = svgWithSprite(sprite, {
       viewBox: desktopViewBox, width: 1024, height: 1024,
       bg: spec.bg, border: spec.border, borderOpacity: spec.borderOpacity, place,
@@ -464,6 +510,7 @@ function main() {
     width: 22,
     height: 22,
   });
+  writeBuffer(templateSvg, path.join(PUB, "tray-iconTemplate.svg"));
   writeBuffer(render(templateSvg, 22), path.join(PUB, "tray-iconTemplate.png"));
   writeBuffer(render(templateSvg, 44), path.join(PUB, "tray-iconTemplate@2x.png"));
   console.log("wrote tray templates");
@@ -477,6 +524,7 @@ function main() {
 }
 
 const argv = process.argv.slice(2);
+if (argv[0] === "--orbit") refreshOrbitSources();
 if (argv[0] === "--extract") {
   extract(argv[1]);
 } else {

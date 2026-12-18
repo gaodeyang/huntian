@@ -109,6 +109,11 @@ export class InMemoryPlanGrantStore implements PlanGrantStore {
     return this.grants.delete(InMemoryPlanGrantStore.keyOf(key));
   }
 
+  revokePlan(planId: string): void {
+    const prefix = planId + '\n';
+    for (const key of this.grants) if (key.startsWith(prefix)) this.grants.delete(key);
+  }
+
   get size(): number {
     return this.grants.size;
   }

@@ -143,7 +143,7 @@ export const esCoreMessages: Messages = {
   'settings.tab.terminal': 'Terminal',
   'settings.tab.shortcuts': 'Atajos',
   'settings.tab.ai': 'IA',
-  'settings.tab.syncCloud': 'Sincronización y nube',
+  'settings.tab.syncCloud': 'Copias locales',
   'settings.tab.system': 'Sistema',
   'settings.search.open': 'Buscar configuración',
   'settings.search.placeholder': 'Buscar configuración…',

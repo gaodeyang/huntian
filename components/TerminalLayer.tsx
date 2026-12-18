@@ -790,7 +790,7 @@ const TerminalLayerInner: React.FC<TerminalLayerProps> = ({
   );
   const [sidePanelPosition, setSidePanelPosition] = useStoredString<'left' | 'right' | 'bottom'>(
     'huntian_side_panel_position',
-    'left',
+    'right',
     isSidePanelDockPosition,
   );
   const [sidePanelHeight, setSidePanelHeight, persistSidePanelHeight] = useStoredNumber(

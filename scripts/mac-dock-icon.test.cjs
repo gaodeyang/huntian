@@ -122,21 +122,20 @@ function assertSmallIcnsRepresentation(file, type, expectedPixels) {
   assert.equal(image.width, expectedPixels);
   assert.equal(image.height, expectedPixels);
 
-  let unexpectedGreenPixels = 0;
+  let mint = 0;
+  let white = 0;
+  let graphite = 0;
   for (const row of image.rows) {
-    for (let x = 0; x < image.width; x += 1) {
-      const offset = x * 4;
-      const [red, green, blue, alpha] = row.subarray(offset, offset + 4);
-      if (alpha > 8 && green > red + 20 && green > blue + 20) {
-        unexpectedGreenPixels += 1;
-      }
+    for (let x = 0; x < image.width; x++) {
+      const [r, g, b, a] = row.subarray(x * 4, x * 4 + 4);
+      if (a < 240) continue;
+      if (g > 170 && g > r + 90 && b > 120 && g > b + 15) mint++;
+      if (Math.min(r, g, b) > 220) white++;
+      if (Math.max(r, g, b) < 48) graphite++;
     }
   }
-  assert.equal(
-    unexpectedGreenPixels,
-    0,
-    `${file}:${type} contains green noise instead of the navy/white app artwork`,
-  );
+  assert.ok(mint >= 4 && white >= 20 && graphite >= 100,
+    file + ':' + type + ' must contain the mint and white Orbit mark on graphite');
 }
 
 test("main process leaves macOS Dock icon to the packaged app bundle", () => {

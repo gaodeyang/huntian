@@ -521,7 +521,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   if (visibleMessages.length === 0 && !isStreaming) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6">
-        <p className="text-[13px] text-muted-foreground/40 text-center">
+        <p className="max-w-[32ch] text-[13px] leading-relaxed text-muted-foreground text-center">
           {t('ai.chat.emptyHint')}
         </p>
         {/* A release being composed is worth showing before the first

@@ -5,7 +5,7 @@ import { useMemo } from 'react';
 import { useAppearanceChromeStore } from '../state/appearanceChromeStore';
 import { useSettingsChromeStore } from '../state/settingsChromeStore';
 import { buildAppThemeCssVars } from '../state/settingsStateDefaults';
-import { getUiThemeById } from '../../infrastructure/config/uiThemes';
+import { appPalette } from '../../infrastructure/theme/boya';
 
 /**
  * App theme CSS variables for surfaces that need them (vault surface, plugin
@@ -16,17 +16,13 @@ import { getUiThemeById } from '../../infrastructure/config/uiThemes';
 export function useAppThemeStyle(includePreview = true): React.CSSProperties {
   const pluginThemeRevision = usePluginThemeRevision();
   const { accentMode, customAccent } = useAppearanceChromeStore();
-  const { resolvedTheme, darkUiThemeId, lightUiThemeId } = useSettingsChromeStore();
+  const { resolvedTheme } = useSettingsChromeStore();
   return useMemo(() => {
-    void pluginThemeRevision; // getUiThemeById reads this external registry revision.
-    const tokens = getUiThemeById(
-      resolvedTheme,
-      resolvedTheme === 'dark' ? darkUiThemeId : lightUiThemeId,
-      includePreview,
-    ).tokens;
+    void pluginThemeRevision; // Plugin selections and previews are external state.
+    const tokens = appPalette(resolvedTheme, includePreview);
     return {
       ...buildAppThemeCssVars(tokens, accentMode, customAccent),
       colorScheme: resolvedTheme,
     } as React.CSSProperties;
-  }, [accentMode, customAccent, darkUiThemeId, lightUiThemeId, resolvedTheme, pluginThemeRevision, includePreview]);
+  }, [accentMode, customAccent, resolvedTheme, pluginThemeRevision, includePreview]);
 }

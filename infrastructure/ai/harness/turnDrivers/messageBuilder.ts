@@ -198,6 +198,7 @@ export interface BuildAgentSdkMessagesInput {
   includeCurrentUserMessage: boolean;
   trimmed: string;
   attachments?: ChatMessageAttachment[];
+  media?: import('../../multimodal').TurnMedia;
   continuationContext: AgentProviderContinuationContext;
   chatSessionId: string;
   toolOutputStore: ToolOutputStore;
@@ -263,9 +264,12 @@ export function buildAgentSdkMessages(input: BuildAgentSdkMessagesInput): ModelM
     if (m.role === 'user') {
       const messageAttachments = m.attachments ?? m.images;
       const boundedContent = fitLargeUserInputForModel(m.content, chatSessionId, toolOutputStore);
+      const replay = input.media?.history.get(m.id);
+      const omitted = (messageAttachments ?? []).filter((_, index) => !replay?.included.has(index));
+      const content = buildHistoricalUserReplayContent(boundedContent, omitted);
       sdkMessages.push({
         role: 'user',
-        content: buildHistoricalUserReplayContent(boundedContent, messageAttachments ?? []),
+        content: replay ? [{ type: 'text', text: content || '[Previous attachments]' }, ...replay.parts] : content,
       });
     } else if (m.role === 'assistant') {
       const activeContinuation = isProviderContinuationForSource(
@@ -427,7 +431,10 @@ export function buildAgentSdkMessages(input: BuildAgentSdkMessagesInput): ModelM
   }
 
   if (includeCurrentUserMessage) {
-    if (attachments?.length) {
+    if (input.media?.current.length) {
+      const text = trimmed || 'Analyze the attached material and summarize the important details in the conversation language.';
+      sdkMessages.push({ role: 'user', content: [{ type: 'text', text }, ...input.media.current] });
+    } else if (attachments?.length) {
       const modelText = buildPromptWithTerminalSelectionAttachments(trimmed, attachments);
       const modelAttachments = attachments.filter(
         (attachment) => !isInlineTextAttachment(attachment),

@@ -72,11 +72,11 @@ describe('withUiCjkFallback', () => {
 });
 
 describe('default UI font', () => {
-  it('uses Mona Sans while keeping Chinese fallbacks in the stack', () => {
+  it('uses Inter while keeping Chinese fallbacks in the stack', () => {
     const defaultFont = UI_FONTS.find((font) => font.id === DEFAULT_UI_FONT_ID);
-    assert.equal(DEFAULT_UI_FONT_ID, 'mona-sans');
-    assert.equal(defaultFont?.name, 'Mona Sans');
-    assert.match(defaultFont?.family ?? '', /Mona Sans/);
+    assert.equal(DEFAULT_UI_FONT_ID, 'inter');
+    assert.equal(defaultFont?.name, 'Inter');
+    assert.match(defaultFont?.family ?? '', /Inter/);
     assert.match(defaultFont?.family ?? '', /PingFang SC/);
   });
 });

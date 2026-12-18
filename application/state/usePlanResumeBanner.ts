@@ -15,9 +15,11 @@
  */
 
 import { useEffect, useState } from 'react';
+import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
 
 import {
   globalOpsPlanStore,
+  sharedPlanGrantStore,
   type OpsPlan,
 } from '../../infrastructure/ai/harness/policy/planStore';
 import {
@@ -38,6 +40,7 @@ export interface PlanBannerState {
   /** Step ids marked `failed (interrupted)` (resume variant only). */
   interrupted: string[];
   ownerWindowId?: number;
+  failedStepId?: string;
 }
 
 export interface DerivePlanBannerInput {
@@ -87,11 +90,37 @@ export function derivePlanBannerState(input: DerivePlanBannerInput): PlanBannerS
     kind: 'resume',
     planId: plan.id,
     goal: plan.goal,
+    failedStepId: plan.steps.find(step => step.status === 'failed')?.id,
     interrupted: plan.steps
       .filter(step => step.status === 'failed'
         && (step.statusReason ?? '').includes(INTERRUPTED_REASON))
       .map(step => step.id),
   };
+}
+
+/** End an idle plan only. This is not the stop path for an active turn. */
+export function endPausedPlan(
+  chatSessionId: string,
+  expectedPlanId: string,
+  busy: boolean,
+  store = globalOpsPlanStore,
+  grants = sharedPlanGrantStore,
+  ownership = getGlobalPlanPersistence()?.getOwnership(chatSessionId),
+  report = getPlanReconcileReports().find(item => item.chatSessionId === chatSessionId),
+): boolean {
+  const plan = store.get(chatSessionId);
+  if (busy || !plan || plan.id !== expectedPlanId) return false;
+  const banner = derivePlanBannerState({ plan, ownership, reconcileReport: report });
+  if (banner?.kind !== 'resume') return false;
+  // Mutate once so subscribers never observe a partially abandoned plan.
+  // Preserve the exact step history, including failures and completed work.
+  grants.revokePlan(plan.id);
+  store.setPlanStatus(plan.id, 'aborted');
+  getGlobalAuditLog()?.record(chatSessionId, {
+    kind: 'plan', planId: plan.id, status: 'aborted',
+    message: 'User ended the paused plan. No steps were retried or rolled back.',
+  });
+  return true;
 }
 
 /**

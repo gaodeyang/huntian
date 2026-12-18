@@ -129,6 +129,7 @@ interface AIChatPanelContentProps {
   /** Resume / read-only banner for interrupted huntian plans (spec.md §3.1). */
   planBanner?: import('../application/state/usePlanResumeBanner').PlanBannerState | null;
   onResumePlan?: () => void;
+  onEndPausedPlan?: () => void;
   /** The fleet rollout this chat owns, live or finished. */
   fleetRollout?: import('../infrastructure/ai/harness/fleet/rolloutRegistry').RolloutSnapshot | null;
   onFleetControl?: (
@@ -223,6 +224,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   onOpenVaultSection,
   planBanner = null,
   onResumePlan,
+  onEndPausedPlan,
   fleetRollout = null,
   onFleetControl,
   parked = false,
@@ -427,7 +429,9 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 ) : null}
                 {planBanner ? (
                   <PlanResumeBanner
+                    key={planBanner.planId}
                     state={planBanner}
+                    onEnd={onEndPausedPlan}
                     onResume={onResumePlan}
                     disabled={sending || isStreaming}
                   />

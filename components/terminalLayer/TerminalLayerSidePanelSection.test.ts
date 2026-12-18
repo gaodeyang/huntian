@@ -154,10 +154,10 @@ test('system monitoring only pauses for hidden remote tabs when hibernation is e
   assert.match(source, /isVisible=\{keepSystemWorkActive\}/);
 });
 
-test('side panel tab bar and borders use inline resolved terminal theme colors', () => {
+test('side panel tab bar and borders use application chrome colors', () => {
   const sectionSource = readFileSync(new URL('./TerminalLayerSidePanelSection.tsx', import.meta.url), 'utf8');
 
-  assert.match(sectionSource, /buildSidePanelChromeThemeFromTerminalTheme/);
+  assert.match(sectionSource, /workspaceChrome as sidePanelTheme/);
   assert.match(sectionSource, /backgroundColor: sidePanelTheme\.termBg/);
   assert.match(sectionSource, /borderBottom: `1px solid \$\{sidePanelTheme\.separator\}`/);
   assert.match(sectionSource, /borderLeft: `1px solid \$\{sidePanelTheme\.separator\}`/);
@@ -165,22 +165,10 @@ test('side panel tab bar and borders use inline resolved terminal theme colors',
   assert.doesNotMatch(sectionSource, /var\(--terminal-sidepanel-border\)/);
 });
 
-test('side panel content scopes app color utilities to the resolved terminal theme', () => {
-  const sectionSource = readFileSync(new URL('./TerminalLayerSidePanelSection.tsx', import.meta.url), 'utf8');
-
-  assert.match(sectionSource, /buildTerminalSidePanelCssVars/);
-  assert.match(sectionSource, /\.\.\.sidePanelCssVars/);
-});
-
-test('side panel sets color-scheme from the terminal theme so native inputs match light panels', () => {
-  const sectionSource = readFileSync(new URL('./TerminalLayerSidePanelSection.tsx', import.meta.url), 'utf8');
-
-  // When a light terminal theme remaps --background under a dark app chrome,
-  // form controls (Codex/AI composer textarea) still follow color-scheme.
-  assert.match(
-    sectionSource,
-    /colorScheme:\s*resolvedSidePanelTerminalTheme\.type/,
-  );
+test('side panel inherits app colors and the native form scheme independently of xterm', () => {
+  const source = readFileSync(new URL('./TerminalLayerSidePanelSection.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /buildTerminalSidePanelCssVars|\.\.\.sidePanelCssVars/);
+  assert.match(source, /colorScheme:\s*'inherit'/);
 });
 
 test('a visible tool without a ready pane host stays in the hidden parking host', () => {

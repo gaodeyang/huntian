@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" class="h-full">
+<html data-boya="" lang="en" class="h-full">
 
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' data: blob: ws: wss: https:; img-src 'self' data: https:;" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <title>Huntian SSH</title>
   <style>
     /* Load extended Unicode ranges for terminal box drawing characters */
@@ -16,52 +17,52 @@
     }
 
     :root {
-      --background: 216 33% 96%;
-      --foreground: 222 47% 12%;
+      --background: 216 23.81% 95.88%;
+      --foreground: 180 6.85% 14.31%;
       --card: 0 0% 100%;
-      --card-foreground: 222 47% 12%;
+      --card-foreground: 180 6.85% 14.31%;
       --popover: 0 0% 100%;
-      --popover-foreground: 222 47% 12%;
-      --primary: 208 100% 50%;
+      --popover-foreground: 180 6.85% 14.31%;
+      --primary: 165 79.41% 26.67%;
       --primary-foreground: 0 0% 100%;
-      --secondary: 220 16% 90%;
-      --secondary-foreground: 222 47% 12%;
-      --muted: 220 16% 90%;
-      --muted-foreground: 220 10% 45%;
-      --accent: var(--primary);
-      --accent-foreground: 222 47% 12%;
-      --destructive: 0 70% 50%;
+      --secondary: 216 24% 94%;
+      --secondary-foreground: 180 6.85% 14.31%;
+      --muted: 215 21% 94%;
+      --muted-foreground: 204 2.62% 37.45%;
+      --accent: 165 65% 90%;
+      --accent-foreground: 166 81% 22%;
+      --destructive: 355 71% 43%;
       --destructive-foreground: 0 0% 100%;
-      --border: 220 16% 82%;
-      --input: 220 16% 82%;
-      --ring: 208 100% 50%;
-      --radius: 0.65rem;
+      --border: 216 19% 89%;
+      --input: 210 14% 83%;
+      --ring: 165 79.41% 26.67%;
+      --radius: 0.875rem;
       /* Boot default until index.css / Appearance setting update --font-sans.
          Must stay on the CSS variable so portaled panels inherit the UI font (#2647). */
-      --font-sans: "Mona Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+      --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
     }
 
     .dark {
-      --background: 220 28% 8%;
-      --foreground: 210 40% 95%;
-      --card: 220 22% 12%;
-      --card-foreground: 210 40% 95%;
-      --popover: 220 22% 12%;
-      --popover-foreground: 210 40% 95%;
-      --primary: 200 100% 61%;
-      --primary-foreground: 220 40% 96%;
-      --secondary: 220 16% 16%;
-      --secondary-foreground: 210 40% 90%;
-      --muted: 220 16% 16%;
-      --muted-foreground: 220 10% 70%;
-      --accent: var(--primary);
-      --accent-foreground: 220 40% 96%;
-      --destructive: 0 70% 50%;
-      --destructive-foreground: 210 40% 96%;
-      --border: 220 22% 18%;
-      --input: 220 22% 18%;
-      --ring: 200 100% 61%;
-      --radius: 0.65rem;
+      --background: 210 16% 12.55%;
+      --foreground: 200 22% 94%;
+      --card: 208 15% 16.7%;
+      --card-foreground: 200 22% 94%;
+      --popover: 208 14% 19%;
+      --popover-foreground: 200 22% 94%;
+      --primary: 162 67% 68%;
+      --primary-foreground: 173 49% 10%;
+      --secondary: 209 15% 19%;
+      --secondary-foreground: 200 22% 94%;
+      --muted: 210 14% 21%;
+      --muted-foreground: 206 15% 73%;
+      --accent: 170 47% 18%;
+      --accent-foreground: 162 69% 73%;
+      --destructive: 354 90% 73%;
+      --destructive-foreground: 350 60% 10%;
+      --border: 209 14% 25%;
+      --input: 208 13% 33%;
+      --ring: 162 67% 68%;
+      --radius: 0.875rem;
     }
 
     body {
@@ -87,7 +88,7 @@
     /* Windows flag/emoji fallbacks live on --font-sans (not a body font-family
        override) so Appearance UI font still reaches portaled panels (#2647). */
     html.platform-win32 {
-      --font-sans: "Noto Color Emoji Flags", "Mona Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
+      --font-sans: "Noto Color Emoji Flags", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
     }
 
     /* Global Modern Scrollbar */
@@ -156,9 +157,13 @@
     }
 
     .splash-logo {
-      width: 64px;
-      height: 64px;
-      border-radius: 14px;
+      width: 180px;
+      height: auto;
+      aspect-ratio: 257 / 90;
+    }
+
+    .light .splash-logo {
+      content: url('/icons/orbit-light.svg');
     }
 
     .splash-spinner {
@@ -180,8 +185,6 @@
     (function () {
       try {
         var theme = localStorage.getItem('huntian_theme_v1');
-        var accentMode = localStorage.getItem('huntian_accent_mode_v1');
-        var accentColor = localStorage.getItem('huntian_color_v1');
         var lang = localStorage.getItem('huntian_ui_language_v1');
         var root = document.documentElement;
 
@@ -193,19 +196,6 @@
         if (resolved === 'dark' || resolved === 'light') {
           root.classList.remove('light', 'dark');
           root.classList.add(resolved);
-        }
-
-        if (accentMode === 'custom' && accentColor) {
-          root.style.setProperty('--primary', accentColor);
-          root.style.setProperty('--accent', accentColor);
-          root.style.setProperty('--ring', accentColor);
-          var parts = accentColor.split(/\s+/);
-          var lightness = parseFloat((parts[2] || '').replace('%', ''));
-          var accentForeground = resolved === 'dark'
-            ? '220 40% 96%'
-            : (!isNaN(lightness) && lightness < 55 ? '0 0% 98%' : '222 47% 12%');
-          root.style.setProperty('--accent-foreground', accentForeground);
-          root.style.setProperty('--primary-foreground', accentForeground);
         }
 
         if (lang) root.lang = lang;

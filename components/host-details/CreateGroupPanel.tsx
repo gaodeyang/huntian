@@ -2,36 +2,13 @@
  * Create Group Sub-Panel
  * Panel for creating new groups within the host details
  */
-import { FolderPlus,HelpCircle,Plus } from 'lucide-react';
+import { FolderPlus,Plus } from 'lucide-react';
 import React from 'react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import { AsidePanel,AsidePanelContent,type AsidePanelLayout,type AsidePanelResizeProps } from '../ui/aside-panel';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { Input } from '../ui/input';
-
-interface ToggleRowProps {
-    label: string;
-    enabled: boolean;
-    onToggle: () => void;
-}
-
-const ToggleRow: React.FC<ToggleRowProps> = ({ label, enabled, onToggle }) => (
-    <div className="flex items-center justify-between">
-        <span className="text-sm">{label}</span>
-        <button
-            type="button"
-            onClick={onToggle}
-            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${enabled ? 'bg-primary' : 'bg-muted'
-                }`}
-        >
-            <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${enabled ? 'translate-x-4' : 'translate-x-1'
-                    }`}
-            />
-        </button>
-    </div>
-);
 
 export interface CreateGroupPanelProps {
     newGroupName: string;
@@ -106,14 +83,6 @@ export const CreateGroupPanel: React.FC<CreateGroupPanelPropsWithResize> = ({
                             {groups.map((g) => <option key={g} value={g} />)}
                         </datalist>
                     </div>
-                </Card>
-
-                <Card className="p-3 space-y-2 bg-card border-border/80">
-                    <div className="flex items-center justify-between">
-                        <p className="text-xs font-semibold">{t('hostDetails.group.cloudSync')}</p>
-                        <HelpCircle size={14} className="text-muted-foreground" />
-                    </div>
-                    <ToggleRow label={t('hostDetails.group.cloudSync')} enabled={false} onToggle={() => { }} />
                 </Card>
 
                 <Button variant="ghost" className="w-full h-10 gap-2">

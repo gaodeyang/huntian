@@ -16,6 +16,7 @@ import {
   isDeprecatedPrimaryFontId,
   TERMINAL_FONT_AUTO,
 } from '../../infrastructure/config/fonts';
+import { isBoyaPalette } from '../../infrastructure/theme/boya';
 import { DARK_UI_THEMES, LIGHT_UI_THEMES, type UiThemeTokens } from '../../infrastructure/config/uiThemes';
 import { UI_FONTS } from '../../infrastructure/config/uiFonts';
 import { uiFontStore } from './uiFontStore';
@@ -192,8 +193,11 @@ export const buildAppThemeCssVars = (
   accentMode: 'theme' | 'custom',
   accentOverride: string,
 ): Record<string, string> => {
-  const accentToken = accentMode === 'custom' ? accentOverride : tokens.accent;
-  const computedAccentForeground = resolveThemeAccentForeground(tokens, accentMode, accentOverride);
+  // BOYA uses independent selection, link and focus colors. Legacy user
+  // accents remain stored for compatibility, but cannot override the palette.
+  const boya = isBoyaPalette(tokens);
+  const accentToken = !boya && accentMode === 'custom' ? accentOverride : tokens.accent;
+  const computedAccentForeground = boya ? tokens.accentForeground : resolveThemeAccentForeground(tokens, accentMode, accentOverride);
 
   return {
     '--background': tokens.background,
@@ -202,8 +206,8 @@ export const buildAppThemeCssVars = (
     '--card-foreground': tokens.cardForeground,
     '--popover': tokens.popover,
     '--popover-foreground': tokens.popoverForeground,
-    '--primary': accentToken,
-    '--primary-foreground': computedAccentForeground,
+    '--primary': boya ? tokens.primary : accentToken,
+    '--primary-foreground': boya ? tokens.primaryForeground : computedAccentForeground,
     '--secondary': tokens.secondary,
     '--secondary-foreground': tokens.secondaryForeground,
     '--muted': tokens.muted,
@@ -214,7 +218,7 @@ export const buildAppThemeCssVars = (
     '--destructive-foreground': tokens.destructiveForeground,
     '--border': tokens.border,
     '--input': tokens.input,
-    '--ring': accentToken,
+    '--ring': boya ? tokens.ring : accentToken,
   };
 };
 

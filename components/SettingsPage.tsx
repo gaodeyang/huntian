@@ -4,7 +4,7 @@ import { selectPluginThemeTokens } from "../application/state/pluginContribution
  * Settings Page - Standalone settings window content
  * This component is rendered in a separate Electron window
  */
-import { AppWindow, Cloud, FileType, HardDrive, Keyboard, Palette, Puzzle, Sparkles, TerminalSquare, X } from "lucide-react";
+import { AppWindow, Archive, FileType, HardDrive, Keyboard, Palette, Puzzle, Sparkles, TerminalSquare, X } from "lucide-react";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useAISettingsState } from "../application/state/useAISettingsState";
 import { useAvailableFonts } from "../application/state/fontStore";
@@ -36,7 +36,7 @@ const LazySettingsAppearanceTab = lazy(() => import("./settings/tabs/SettingsApp
 const LazySettingsFileAssociationsTab = lazy(() => import("./settings/tabs/SettingsFileAssociationsTab"));
 const LazySettingsShortcutsTab = lazy(() => import("./settings/tabs/SettingsShortcutsTab"));
 const LazySettingsAITab = lazy(() => import("./settings/tabs/SettingsAITab"));
-const LazySettingsSyncTab = lazy(() => import("./settings/tabs/SettingsSyncTab"));
+const LazyLocalBackupsTab = lazy(() => import("./settings/tabs/SettingsSyncTab"));
 const LazySettingsTerminalTab = lazy(() => import("./settings/tabs/SettingsTerminalTab"));
 const LazySettingsSystemTab = lazy(() => import("./settings/tabs/SettingsSystemTab"));
 const LazySettingsPluginsTab = lazy(() => import("./settings/tabs/SettingsPluginsTab"));
@@ -258,7 +258,7 @@ const SettingsAITabContainer: React.FC = () => {
     );
 };
 
-const SettingsSyncTabWithVault: React.FC<{ onSettingsApplied?: () => void }> = ({ onSettingsApplied }) => {
+const LocalBackupsWithVault: React.FC<{ onSettingsApplied?: () => void }> = ({ onSettingsApplied }) => {
     const {
         hosts,
         keys,
@@ -272,12 +272,11 @@ const SettingsSyncTabWithVault: React.FC<{ onSettingsApplied?: () => void }> = (
         knownHosts,
         groupConfigs,
         importDataFromString,
-        clearVaultData,
     } = useVaultState({ syncConnectionLogTerminalData: false });
 
     const { rules: portForwardingRules, importRules: importPortForwardingRules } = usePortForwardingState();
 
-    // Strip transient runtime fields before passing to sync
+    // Strip transient runtime fields before creating local backups
     const portForwardingRulesForSync = useMemo(
         () => sanitizePortForwardingRulesForSync(portForwardingRules) ?? [],
         [portForwardingRules],
@@ -313,12 +312,11 @@ const SettingsSyncTabWithVault: React.FC<{ onSettingsApplied?: () => void }> = (
     );
 
     return (
-        <LazySettingsSyncTab
+        <LazyLocalBackupsTab
             vault={vault}
             portForwardingRules={portForwardingRulesForSync}
             importDataFromString={importDataFromString}
             importPortForwardingRules={importPortForwardingRules}
-            clearVaultData={clearVaultData}
             onSettingsApplied={onSettingsApplied}
         />
     );
@@ -401,7 +399,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
             setActiveTab(request.tab);
             return;
         }
-        // Nested tabs (AI / Sync) read `request` to switch sub-tabs. Keep it until
+        // Nested tabs read `request` to switch sub-tabs. Keep it until
         // scroll succeeds (or retries are exhausted) so lazy mounts still see it.
         let cancelled = false;
         const nestedDelayMs = (request.aiSubTab || request.syncSubTab) ? 80 : 40;
@@ -516,7 +514,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                             value="sync"
                             className={settingsTabTriggerClassName}
                         >
-                            <Cloud size={14} className={settingsTabIconClassName} />
+                            <Archive size={14} className={settingsTabIconClassName} />
                             <span className={settingsTabLabelClassName}>{t("settings.tab.syncCloud")}</span>
                         </TabsTrigger>
                         <TabsTrigger
@@ -550,14 +548,8 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
                                 theme={settings.theme}
                                 resolvedTheme={settings.resolvedTheme}
                                 setTheme={settings.setTheme}
-                                lightUiThemeId={settings.lightUiThemeId}
                                 setLightUiThemeId={settings.setLightUiThemeId}
-                                darkUiThemeId={settings.darkUiThemeId}
                                 setDarkUiThemeId={settings.setDarkUiThemeId}
-                                accentMode={settings.accentMode}
-                                setAccentMode={settings.setAccentMode}
-                                customAccent={settings.customAccent}
-                                setCustomAccent={settings.setCustomAccent}
                                 uiFontFamilyId={settings.uiFontFamilyId}
                                 setUiFontFamilyId={settings.setUiFontFamilyId}
                                 uiLanguage={settings.uiLanguage}
@@ -654,7 +646,7 @@ const SettingsPageContent: React.FC<{ settings: SettingsState; appLock?: AppLock
 
                     {mountedTabs.has("sync") && (
                         <SettingsLazyTab value="sync">
-                            <SettingsSyncTabWithVault onSettingsApplied={settings.rehydrateAllFromStorage} />
+                            <LocalBackupsWithVault onSettingsApplied={settings.rehydrateAllFromStorage} />
                         </SettingsLazyTab>
                     )}
 

@@ -2096,7 +2096,7 @@ export function AppSideEffects() {
     setActiveTabId('vault');
   }, [hosts, setActiveTabId]);
 
-  const handleOpenVaultSectionFromChat = useCallback((section: 'notes' | 'hosts' | 'snippets') => {
+  const handleOpenVaultSectionFromChat = useCallback((section: 'notes' | 'hosts' | 'snippets' | 'monitor' | 'fleet') => {
     setNavigateToSection(section);
     setActiveTabId('vault');
   }, [setActiveTabId]);

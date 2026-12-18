@@ -187,4 +187,4 @@ export const UI_FONTS: UIFont[] = BASE_UI_FONTS.map((font) => ({
   family: withUiCjkFallback(font.family),
 }));
 
-export const DEFAULT_UI_FONT_ID = 'mona-sans';
+export const DEFAULT_UI_FONT_ID = 'inter';

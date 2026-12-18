@@ -166,7 +166,7 @@ const PLAN_PROPOSE_INPUT_SCHEMA: JSONSchema7 = {
 };
 
 const PLAN_PROPOSE_DESCRIPTION =
-  'Propose a multi-step operations plan for explicit user approval. Every step freezes the exact invocation (capabilityId + args) that will run; the user approves, edits, or rejects each step individually, and only approved steps execute — through the plan scheduler, in dependency order, without further approval prompts. A step may target a whole fleet: name its hosts (or a vault group) and add a rollout policy to release them in batches, canary first, behind a health gate. While a plan is active, direct write-tool calls are blocked: put all write work into plan steps. Read-only tools stay available. If a step fails the plan pauses and the failure is reported here; propose a repair by editing the failed step, which re-enters approval. A rollout that asked for a rollback halts and reports the hosts it already changed — you then propose the inverse operations as a new plan; nothing is ever undone automatically.';
+  'Propose a multi-step operations plan for explicit user approval. Every step freezes the exact invocation (capabilityId + args) that will run; the user approves, edits, or rejects each step individually, and only approved steps execute — through the plan scheduler, in dependency order, without further approval prompts. A step may target a whole fleet: name its hosts (or a vault group) and add a rollout policy to release them in batches, canary first, behind a health gate. While a plan is active, direct write-tool calls are blocked: put all write work into plan steps. Read-only tools stay available. If a step fails the plan pauses and the failure is reported here; ask whether to resume for fresh approval or end the plan in the chat banner. Do not call plan_propose again while paused. A rollout that asked for a rollback halts and reports the hosts it already changed — you then propose the inverse operations as a new plan; nothing is ever undone automatically.';
 
 function hasDependencyCycle(steps: PlanProposeStepInput[]): boolean {
   const byId = new Map(steps.map(step => [step.id, step]));
@@ -461,7 +461,7 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
         if (trulyRunning) {
           return `Plan ${existing.id} is currently executing. Wait for it to finish, fail, or be stopped before proposing a new plan.`;
         }
-        return `Plan ${existing.id} is paused after a step failure. Resume it with plan_resume (unfinished steps re-enter approval), or wait for it to be resumed before proposing a new plan.`;
+        return `Plan ${existing.id} is paused after a step failure. Do not retry or propose a replacement while paused. Explain the failure and ask the user to choose: resume with plan_resume for fresh approval of unfinished steps, or end the paused plan in the chat banner before proposing a new plan. Ending does not roll back changes.`;
       }
       // A halted rollback is finished by the NEW plan the model proposes; the
       // old one is closed out so the gate stops reporting it as in flight.

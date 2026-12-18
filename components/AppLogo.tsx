@@ -16,7 +16,7 @@ export const AppLogo: React.FC<AppLogoProps> = ({ className }) => (
     alt=""
     aria-hidden="true"
     draggable={false}
-    className={cn("object-contain", className)}
+    className={cn("huntian-brand-mark object-contain", className)}
   />
 );
 

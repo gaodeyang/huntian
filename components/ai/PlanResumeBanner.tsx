@@ -15,11 +15,13 @@ import type { PlanBannerState } from '../../application/state/usePlanResumeBanne
 interface PlanResumeBannerProps {
   state: PlanBannerState;
   onResume?: () => void;
+  onEnd?: () => void;
   disabled?: boolean;
 }
 
-export function PlanResumeBanner({ state, onResume, disabled }: PlanResumeBannerProps) {
+export function PlanResumeBanner({ state, onResume, onEnd, disabled }: PlanResumeBannerProps) {
   const { t } = useI18n();
+  const [confirmEnd, setConfirmEnd] = React.useState(false);
 
   if (state.kind === 'read-only') {
     return (
@@ -42,14 +44,34 @@ export function PlanResumeBanner({ state, onResume, disabled }: PlanResumeBanner
     <div
       role="status"
       data-testid="plan-banner-resume"
-      className="mx-3 mb-1.5 flex items-center gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-amber-600 dark:text-amber-400"
+      className="mx-3 mb-1.5 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-amber-600 dark:text-amber-400"
     >
-      <span className="min-w-0 flex-1">
-        <span className="font-medium">{t('ai.plan.resumeTitle')}</span>
+      <span className="min-w-0 basis-full break-words">
+        <span className="font-medium">{state.failedStepId
+          ? t('ai.plan.failedStep', { step: state.failedStepId })
+          : t('ai.plan.resumeTitle')}</span>
         {' '}
-        <span>{t('ai.plan.resumeBody', { goal: state.goal })}</span>
+        <span>{confirmEnd ? t('ai.plan.endWarning') : t('ai.plan.resumeBody', { goal: state.goal })}</span>
       </span>
-      {onResume ? (
+      {onEnd && (
+        <button
+          type="button"
+          data-testid="plan-banner-end-button"
+          disabled={disabled}
+          onClick={() => {
+            if (confirmEnd) onEnd();
+            setConfirmEnd(!confirmEnd);
+          }}
+          className="rounded border border-current/30 px-2 py-0.5 font-medium hover:bg-amber-500/20 disabled:opacity-50"
+        >
+          {t(confirmEnd ? 'ai.plan.endConfirm' : 'ai.plan.endButton')}
+        </button>
+      )}
+      {confirmEnd ? (
+        <button type="button" className="px-2 py-0.5" onClick={() => setConfirmEnd(false)}>
+          {t('common.cancel')}
+        </button>
+      ) : onResume ? (
         <button
           type="button"
           data-testid="plan-banner-resume-button"

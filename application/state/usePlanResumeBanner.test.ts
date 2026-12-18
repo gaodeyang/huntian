@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { derivePlanBannerState } from './usePlanResumeBanner';
+import { InMemoryPlanGrantStore } from '../../infrastructure/ai/harness/policy/permissionEngine';
+import { OpsPlanStore } from '../../infrastructure/ai/harness/policy/planStore';
+import { derivePlanBannerState, endPausedPlan } from './usePlanResumeBanner';
 import { INTERRUPTED_REASON } from '../../infrastructure/ai/harness/orchestration/planReconcile';
 import type { OpsPlan, PlanStep } from '../../infrastructure/ai/harness/policy/planStore';
 import type { PlanReconcileReport } from '../../infrastructure/ai/harness/orchestration/planReconcile';
@@ -130,4 +132,39 @@ test('owner-side execution (this window driving) renders nothing', () => {
     ownership: { state: 'owner' },
   });
   assert.equal(banner, null);
+});
+
+test('end only the paused plan, keep step evidence, release grants and stop active-plan reinjection', () => {
+  const store = new OpsPlanStore();
+  const grants = new InMemoryPlanGrantStore();
+  const old = plan([step('done', { status: 'done' }), step('bad', { status: 'failed', statusReason: 'exit 1' }), step('later')]);
+  store.set(old);
+  const grant = { planId: old.id, stepId: 'later', invocationHash: 'frozen' };
+  grants.add(grant);
+  grants.add({ ...grant, planId: 'plan-10' });
+  assert.equal(derivePlanBannerState({ plan: old })?.failedStepId, 'bad');
+  assert.equal(endPausedPlan('chat-1', old.id, false, store, grants), true);
+  assert.equal(store.get('chat-1')?.status, 'aborted');
+  assert.deepEqual(store.get('chat-1')?.steps, old.steps);
+  assert.equal(grants.has(grant), false);
+  assert.equal(grants.size, 1);
+  assert.equal(store.toReinjectionText('chat-1'), undefined);
+  assert.equal(derivePlanBannerState({ plan: store.get('chat-1') }), null);
+  assert.equal(endPausedPlan('chat-1', old.id, false, store, grants), false);
+});
+
+test('do not end stale, active, rollback or foreign plans', () => {
+  const store = new OpsPlanStore();
+  const grants = new InMemoryPlanGrantStore();
+  const old = plan([step('bad', { status: 'failed' })]);
+  store.set(old);
+  assert.equal(endPausedPlan('chat-1', 'stale', false, store, grants), false);
+  assert.equal(endPausedPlan('chat-1', old.id, true, store, grants), false);
+  assert.equal(endPausedPlan('chat-1', old.id, false, store, grants, { state: 'read-only' }), false);
+  assert.equal(endPausedPlan('chat-1', old.id, false, store, grants, undefined, report({ liveOwner: true })), false);
+  assert.equal(store.get('chat-1'), old);
+  store.set(plan([step('active', { status: 'running' })]));
+  assert.equal(endPausedPlan('chat-1', old.id, false, store, grants), false);
+  store.set({ ...old, status: 'rolling_back' });
+  assert.equal(endPausedPlan('chat-1', old.id, false, store, grants), false);
 });

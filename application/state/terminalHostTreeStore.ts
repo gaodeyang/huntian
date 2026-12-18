@@ -19,9 +19,7 @@ export function clampTerminalHostTreeWidth(width: number): number {
 function readIsOpen(): boolean {
   const stored = localStorageAdapter.readString(STORAGE_KEY_TERMINAL_HOST_TREE_COLLAPSED);
   // Legacy key stores "collapsed"; open is the inverse.
-  if (stored === 'true') return false;
-  if (stored === 'false') return true;
-  return false;
+  return stored !== 'true';
 }
 
 class TerminalHostTreeStore {

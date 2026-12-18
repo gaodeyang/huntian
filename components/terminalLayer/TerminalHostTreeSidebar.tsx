@@ -37,7 +37,7 @@ import {
   STORAGE_KEY_VAULT_HOSTS_TREE_EXPANDED,
 } from '../../infrastructure/config/storageKeys';
 import { themeFingerprint } from '../../application/state/useActiveChromeTheme';
-import { buildHostTreeThemeFromTerminalTheme } from '../../infrastructure/theme/terminalAppearanceTokens';
+import { workspaceChrome as theme } from '../../infrastructure/theme/boya';
 import { cn } from '../../lib/utils';
 import { matchesHostSearchQuery, matchesSearchQuery } from '../../lib/searchMatcher';
 import type { GroupConfig, GroupNode, Host, TerminalTheme } from '../../types';
@@ -52,7 +52,6 @@ import {
   ContextMenuTrigger,
 } from '../ui/context-menu';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '../ui/hover-card';
-import { TREE_ROW_HEIGHT } from '../sftp/SftpPaneTreeNode';
 import { FixedSizeVirtualList, type FixedSizeVirtualListHandle } from '../ui/FixedSizeVirtualList';
 import {
   TerminalHostTreeToolbar,
@@ -114,6 +113,9 @@ export function resolveTerminalHostTreeDragCapabilities(input: {
     canAcceptDrop: input.canReorder,
   };
 }
+
+// Keep host addresses readable without changing the SFTP tree row metrics.
+const TREE_ROW_HEIGHT = 44;
 
 interface TerminalHostTreeSidebarProps {
   enabled?: boolean;
@@ -439,8 +441,8 @@ const HostTreeFlatRowItem = memo<HostTreeFlatRowProps>(({
         }}
       >
         <span className="flex h-5 w-4 shrink-0 items-center" />
-        <span className="flex h-5 shrink-0 items-center justify-center">
-          <DistroAvatar host={row.host} size="xs" fallback={row.host.label.slice(0, 1).toUpperCase()} />
+        <span className="mr-1.5 flex shrink-0 items-center justify-center">
+          <DistroAvatar host={row.host} size="sm" fallback={row.host.label.slice(0, 1).toUpperCase()} />
         </span>
         {isInlineEditing && menuActions && inlineEditInitialName ? (
           <HostTreeGroupInlineRenameInput
@@ -451,11 +453,11 @@ const HostTreeFlatRowItem = memo<HostTreeFlatRowProps>(({
             style={{ color: theme.termFg }}
           />
         ) : (
-          <span
-            className="flex min-w-0 flex-1 items-center truncate leading-5"
-            style={{ color: theme.termFg }}
-          >
-            {row.host.label}
+          <span className="flex min-w-0 flex-1 flex-col justify-center leading-4">
+            <span className="truncate text-[13px] font-medium">{row.host.label || row.host.hostname}</span>
+            {row.host.hostname && row.host.label && row.host.hostname !== row.host.label && (
+              <span className="truncate text-[11px] text-muted-foreground">{row.host.hostname}</span>
+            )}
           </span>
         )}
         {row.host.protocol && row.host.protocol !== 'ssh' && (
@@ -665,7 +667,6 @@ const TerminalHostTreeSidebarInner: React.FC<TerminalHostTreeSidebarProps> = ({
   hosts,
   customGroups,
   groupConfigs = [],
-  resolvedPreviewTheme,
   activeHostId,
   onConnect,
   onNewHost,
@@ -696,11 +697,6 @@ const TerminalHostTreeSidebarInner: React.FC<TerminalHostTreeSidebarProps> = ({
   const inlineEdit = useHostTreeInlineGroupEdit();
   const inlineHostEdit = useHostTreeInlineHostEdit();
   const listRef = useRef<FixedSizeVirtualListHandle>(null);
-
-  const theme = useMemo(
-    () => buildHostTreeThemeFromTerminalTheme(resolvedPreviewTheme),
-    [resolvedPreviewTheme],
-  );
 
   const allTags = useMemo(() => {
     const tags = new Set<string>();
@@ -969,7 +965,6 @@ const TerminalHostTreeSidebarInner: React.FC<TerminalHostTreeSidebarProps> = ({
     onNewHost,
     onEditHost,
     treeExpandAll,
-    theme,
     togglePath,
   ]);
 
@@ -1143,6 +1138,7 @@ const TerminalHostTreeSidebarInner: React.FC<TerminalHostTreeSidebarProps> = ({
           />
         )}
 
+        <h2 className="workbench-heading shrink-0 truncate px-3 pt-2 pb-1 text-base font-semibold">{t('vault.nav.hosts')}</h2>
         <TerminalHostTreeToolbar
           theme={theme}
           expandedPanel={expandedPanel}

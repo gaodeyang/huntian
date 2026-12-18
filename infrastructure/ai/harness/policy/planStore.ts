@@ -509,7 +509,8 @@ export class OpsPlanStore {
    */
   toReinjectionText(chatSessionId: string): string | undefined {
     const plan = this.byChatSession.get(chatSessionId);
-    if (!plan || plan.status === 'completed' || plan.status === 'rejected') return undefined;
+    if (!plan || plan.status === 'completed' || plan.status === 'rejected'
+      || plan.status === 'aborted' || plan.status === 'rolled_back') return undefined;
     const lines = [`Active plan ${plan.id} (${plan.status}): ${plan.goal}`];
     for (const step of plan.steps) {
       const deps = step.dependsOn.length ? ` [depends on ${step.dependsOn.join(', ')}]` : '';

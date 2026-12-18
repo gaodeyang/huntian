@@ -210,13 +210,12 @@ const AgentSelector: React.FC<AgentSelectorProps> = ({
           disabled={disabled}
           className="group flex h-6 min-w-0 max-w-[170px] items-center gap-1.5 rounded-md px-1.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/28 disabled:pointer-events-none disabled:opacity-50"
         >
-          <AgentIconBadge
-            agent={currentAgent}
-            size="xs"
-            variant="plain"
-            className="h-3 w-3 opacity-78"
-          />
-          <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground/90">
+          {currentAgent.id === 'huntian' ? (
+            <img src="/brand/agent-teal.png" alt="" className="size-6 shrink-0 rounded-lg bg-accent object-cover" />
+          ) : (
+            <AgentIconBadge agent={currentAgent} size="xs" variant="plain" className="h-4 w-4" />
+          )}
+          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">
             {currentAgent.name}
           </span>
           <ChevronDown

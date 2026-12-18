@@ -1,15 +1,12 @@
 import { PluginThemePicker } from './PluginThemePicker';
-import { applyPluginThemeSelection, usePluginThemeRevision } from '../../../application/state/usePluginThemeRuntime';
-import { pluginThemeRegistry } from '../../../infrastructure/config/pluginThemeRegistry';
 import React, { memo, useCallback, useMemo, useState } from "react";
 import { applyCustomCssToDocument } from "../../../lib/customCss";
 import { DebouncedTextarea } from "../DebouncedTextarea";
-import { Check, HelpCircle, Monitor, Moon, Palette, Sun } from "lucide-react";
+import { Check, HelpCircle, Monitor, Moon, Sun } from "lucide-react";
 import { useI18n } from "../../../application/i18n/I18nProvider";
 import { useStoredBoolean } from "../../../application/state/useStoredBoolean";
 import { useStoredString } from "../../../application/state/useStoredString";
 import { useStoredNumber } from "../../../application/state/useStoredNumber";
-import { DARK_UI_THEMES, LIGHT_UI_THEMES } from "../../../infrastructure/config/uiThemes";
 import { useAvailableUIFonts } from "../../../application/state/uiFontStore";
 import { useAvailableFonts } from "../../../application/state/fontStore";
 import { SUPPORTED_UI_LOCALES } from "../../../infrastructure/config/i18n";
@@ -43,14 +40,8 @@ function SettingsAppearanceTab(props: {
   theme: "dark" | "light" | "system";
   resolvedTheme: "dark" | "light";
   setTheme: (theme: "dark" | "light" | "system") => void;
-  lightUiThemeId: string;
   setLightUiThemeId: (themeId: string) => void;
-  darkUiThemeId: string;
   setDarkUiThemeId: (themeId: string) => void;
-  accentMode: "theme" | "custom";
-  setAccentMode: (mode: "theme" | "custom") => void;
-  customAccent: string;
-  setCustomAccent: (color: string) => void;
   uiFontFamilyId: string;
   setUiFontFamilyId: (fontId: string) => void;
   uiLanguage: string;
@@ -75,8 +66,6 @@ function SettingsAppearanceTab(props: {
   setAppIconVariant: (variant: AppIconVariant) => void;
 }) {
   const { t } = useI18n();
-  usePluginThemeRevision();
-  const [pluginThemeError, setPluginThemeError] = useState('');
   const availableUIFonts = useAvailableUIFonts();
   // Note code fonts come from the monospace-only store (fontStore); the note
   // body font follows the UI font setting instead.
@@ -116,14 +105,8 @@ function SettingsAppearanceTab(props: {
     theme,
     resolvedTheme,
     setTheme,
-    lightUiThemeId,
     setLightUiThemeId,
-    darkUiThemeId,
     setDarkUiThemeId,
-    accentMode,
-    setAccentMode,
-    customAccent,
-    setCustomAccent,
     uiFontFamilyId,
     setUiFontFamilyId,
     uiLanguage,
@@ -156,97 +139,11 @@ function SettingsAppearanceTab(props: {
     { label: '70%', value: 0.7 },
   ] as const;
 
-  const getHslStyle = useCallback((hsl: string) => ({ backgroundColor: `hsl(${hsl})` }), []);
-
-  const hexToHsl = useCallback((hex: string) => {
-    const r = parseInt(hex.slice(1, 3), 16) / 255;
-    const g = parseInt(hex.slice(3, 5), 16) / 255;
-    const b = parseInt(hex.slice(5, 7), 16) / 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    let h = 0;
-    let s = 0;
-    const l = (max + min) / 2;
-    if (max !== min) {
-      const d = max - min;
-      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-      switch (max) {
-        case r:
-          h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
-          break;
-        case g:
-          h = ((b - r) / d + 2) / 6;
-          break;
-        case b:
-          h = ((r - g) / d + 4) / 6;
-          break;
-      }
-    }
-    return `${Math.round(h * 360)} ${Math.round(s * 100)}% ${Math.round(l * 100)}%`;
-  }, []);
-
-  const ACCENT_COLORS = [
-    { name: "Sky", value: "199 89% 48%" },
-    { name: "Blue", value: "221.2 83.2% 53.3%" },
-    { name: "Indigo", value: "234 89% 62%" },
-    { name: "Violet", value: "262.1 83.3% 57.8%" },
-    { name: "Purple", value: "271 81% 56%" },
-    { name: "Fuchsia", value: "292 84% 61%" },
-    { name: "Pink", value: "330 81% 60%" },
-    { name: "Rose", value: "346.8 77.2% 49.8%" },
-    { name: "Red", value: "0 84.2% 60.2%" },
-    { name: "Orange", value: "24.6 95% 53.1%" },
-    { name: "Amber", value: "38 92% 50%" },
-    { name: "Yellow", value: "48 96% 53%" },
-    { name: "Lime", value: "84 81% 44%" },
-    { name: "Green", value: "142.1 76.2% 36.3%" },
-    { name: "Emerald", value: "160 84% 39%" },
-    { name: "Teal", value: "173 80% 40%" },
-    { name: "Cyan", value: "189 94% 43%" },
-    { name: "Slate", value: "215 16% 47%" },
-  ];
-
   const THEME_OPTIONS: { value: "light" | "system" | "dark"; icon: React.ReactNode; label: string }[] = [
     { value: "light", icon: <Sun size={14} />, label: t("settings.appearance.theme.light") },
     { value: "system", icon: <Monitor size={14} />, label: t("settings.appearance.theme.system") },
     { value: "dark", icon: <Moon size={14} />, label: t("settings.appearance.theme.dark") },
   ];
-
-  const renderThemeSwatches = (
-    options: { id: string; name: string; tokens: { background: string } }[],
-    value: string,
-    onChange: (next: string) => void,
-  ) => (
-    <div className="flex min-w-0 flex-1 flex-wrap justify-end gap-2">
-      {options.map((preset) => (
-        <Tooltip key={preset.id}>
-          <TooltipTrigger asChild>
-            <button
-              onClick={() => onChange(preset.id)}
-              className={cn(
-                "w-6 h-6 rounded-full flex items-center justify-center transition-all shadow-sm border border-border/70",
-                value === preset.id
-                  ? "ring-2 ring-offset-2 ring-foreground scale-110"
-                  : "hover:scale-105",
-              )}
-              style={getHslStyle(preset.tokens.background)}
-            >
-              {value === preset.id && <Check className="text-white drop-shadow-md" size={10} />}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{preset.name}</TooltipContent>
-        </Tooltip>
-      ))}
-    </div>
-  );
-
-  const visibleUiThemes = resolvedTheme === "dark" ? DARK_UI_THEMES : LIGHT_UI_THEMES;
-  const visibleUiThemeId = pluginThemeRegistry.isActive(resolvedTheme) ? "" : resolvedTheme === "dark" ? darkUiThemeId : lightUiThemeId;
-  const setVisibleUiThemeId = (id: string) => {
-    void applyPluginThemeSelection(resolvedTheme, null).then(() => {
-      (resolvedTheme === "dark" ? setDarkUiThemeId : setLightUiThemeId)(id);setPluginThemeError('');
-    }).catch((error: unknown) => setPluginThemeError(error instanceof Error ? error.message : t('settings.plugins.themes.failed')));
-  };
 
   return (
     <SettingsTabContent value="appearance">
@@ -342,11 +239,13 @@ function SettingsAppearanceTab(props: {
             {THEME_OPTIONS.map((opt) => (
               <button
                 key={opt.value}
+                type="button"
+                aria-pressed={theme === opt.value}
                 onClick={() => setTheme(opt.value)}
                 className={cn(
                   "flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors",
                   theme === opt.value
-                    ? "bg-background text-foreground shadow-sm"
+                    ? "bg-card text-primary shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -356,81 +255,7 @@ function SettingsAppearanceTab(props: {
             ))}
           </div>
         </SettingRow>
-        <SettingsAnchor anchorId="appearance-theme-color">
-          <div className="flex items-start justify-between gap-4 py-3">
-            <div className="shrink-0 pt-0.5 text-sm font-medium">
-              {resolvedTheme === "dark"
-                ? t("settings.appearance.themeColor.dark")
-                : t("settings.appearance.themeColor.light")}
-            </div>
-            {renderThemeSwatches(visibleUiThemes, visibleUiThemeId, setVisibleUiThemeId)}
-          </div>
-        </SettingsAnchor>
         <PluginThemePicker mode={resolvedTheme} onRestore={() => (resolvedTheme === "dark" ? setDarkUiThemeId : setLightUiThemeId)(resolvedTheme === "dark" ? "midnight" : "snow")} />
-        {pluginThemeError && <p role="alert" className="text-xs text-destructive">{pluginThemeError}</p>}
-        <SettingRow
-          anchorId="appearance-accent-mode"
-          label={t("settings.appearance.accentColor.mode")}
-          description={t("settings.appearance.accentColor.mode.desc")}
-        >
-          <div className="flex items-center gap-2">
-            <Toggle
-              checked={accentMode === "custom"}
-              onChange={(checked) => setAccentMode(checked ? "custom" : "theme")}
-            />
-          </div>
-        </SettingRow>
-        {accentMode === "custom" && (
-          <div className="py-3 space-y-2">
-            <div className="text-sm font-medium">{t("settings.appearance.accentColor.custom")}</div>
-            <div className="flex flex-wrap gap-2">
-              {ACCENT_COLORS.map((c) => (
-                <Tooltip key={c.name}>
-                  <TooltipTrigger asChild>
-                    <button
-                      onClick={() => setCustomAccent(c.value)}
-                      className={cn(
-                        "w-6 h-6 rounded-full flex items-center justify-center transition-all shadow-sm",
-                        customAccent === c.value
-                          ? "ring-2 ring-offset-2 ring-foreground scale-110"
-                          : "hover:scale-105",
-                      )}
-                      style={getHslStyle(c.value)}
-                    >
-                      {customAccent === c.value && <Check className="text-white drop-shadow-md" size={10} />}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>{c.name}</TooltipContent>
-                </Tooltip>
-              ))}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label
-                    className={cn(
-                      "w-6 h-6 rounded-full flex items-center justify-center transition-all shadow-sm cursor-pointer",
-                      "bg-gradient-to-br from-pink-500 via-purple-500 to-blue-500",
-                      !ACCENT_COLORS.some((c) => c.value === customAccent)
-                        ? "ring-2 ring-offset-2 ring-foreground scale-110"
-                        : "hover:scale-105",
-                    )}
-                  >
-                    <input
-                      type="color"
-                      className="sr-only"
-                      onChange={(e) => setCustomAccent(hexToHsl(e.target.value))}
-                    />
-                    {!ACCENT_COLORS.some((c) => c.value === customAccent) ? (
-                      <Check className="text-white drop-shadow-md" size={10} />
-                    ) : (
-                      <Palette size={12} className="text-white drop-shadow-md" />
-                    )}
-                  </label>
-                </TooltipTrigger>
-                <TooltipContent>{t("settings.appearance.customColor")}</TooltipContent>
-              </Tooltip>
-            </div>
-          </div>
-        )}
       </div>
 
       <SectionHeader title={t("settings.appearance.appIcon")} />

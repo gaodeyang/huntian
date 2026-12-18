@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import * as aiStateSnapshots from './aiStateSnapshots';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
 import {
   STORAGE_KEY_AI_PROVIDERS,
@@ -545,6 +546,9 @@ export function useAIState() {
   }, []);
 
   // ── Cross-window sync via storage events ──
+  // Fast Refresh can replace the snapshot module while preserving this hook.
+  // Rebind the listener or it can overwrite new attachments with a stale draft.
+  const snapshotSource = aiStateSnapshots;
   // When the settings window updates localStorage, the main window picks up changes.
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
@@ -682,23 +686,23 @@ export function useAIState() {
       switch (key) {
         case STORAGE_KEY_AI_SESSIONS:
           setSessionsRaw(
-            latestAISessionsSnapshot
+            snapshotSource.latestAISessionsSnapshot
               ?? localStorageAdapter.read<AISession[]>(STORAGE_KEY_AI_SESSIONS)
               ?? [],
           );
           return;
         case STORAGE_KEY_AI_ACTIVE_SESSION_MAP:
           setActiveSessionIdMapRaw(
-            latestAIActiveSessionMapSnapshot
+            snapshotSource.latestAIActiveSessionMapSnapshot
               ?? localStorageAdapter.read<Record<string, string | null>>(STORAGE_KEY_AI_ACTIVE_SESSION_MAP)
               ?? {},
           );
           return;
         case AI_STATE_CHANGED_DRAFTS_BY_SCOPE:
-          setDraftsByScopeRaw(latestAIDraftsByScopeSnapshot ?? {});
+          setDraftsByScopeRaw(snapshotSource.latestAIDraftsByScopeSnapshot ?? {});
           return;
         case AI_STATE_CHANGED_PANEL_VIEW_BY_SCOPE:
-          setPanelViewByScopeRaw(latestAIPanelViewByScopeSnapshot ?? {});
+          setPanelViewByScopeRaw(snapshotSource.latestAIPanelViewByScopeSnapshot ?? {});
           return;
         default:
           handleStorage({ key } as StorageEvent);
@@ -709,7 +713,7 @@ export function useAIState() {
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener(AI_STATE_CHANGED_EVENT, handleLocalStateChanged);
     };
-  }, []);
+  }, [snapshotSource]);
 
   // ── Sync initial safety settings to MCP Server on mount ──
   useEffect(() => {

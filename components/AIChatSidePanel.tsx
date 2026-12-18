@@ -76,7 +76,7 @@ import { registerGrantPersister } from '../infrastructure/ai/shared/approvalGate
 import { stopAgentTurn } from '../infrastructure/ai/harness/agentStop';
 import { getAgentRuntime } from '../infrastructure/ai/harness/globalAgentRuntime';
 import { useAIPermissionGrantsState } from '../application/state/useAIPermissionGrantsState';
-import { usePlanResumeBanner } from '../application/state/usePlanResumeBanner';
+import { endPausedPlan, usePlanResumeBanner } from '../application/state/usePlanResumeBanner';
 import {
   abortFleetRollout,
   haltFleetRolloutForRollback,
@@ -1599,8 +1599,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       previewText: file.previewText,
       lineCount: file.lineCount,
     }));
-    const hasInlineTextAttachments = attachments.some(isInlineTextAttachment);
-    if ((!trimmed && !hasInlineTextAttachments) || isStreaming) return;
+    const hasSendableAttachments = attachments.some(file => file.base64Data || isInlineTextAttachment(file));
+    if ((!trimmed && !hasSendableAttachments) || isStreaming) return;
     // While undo-last-turn is creating the branch, the target is still the source; a
     // turn submitted now would run in the soon-hidden source session, so
     // block it until the branch settles.
@@ -1611,7 +1611,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
     const noteOnlyTitle = attachments.find(
       (attachment) => isVaultNoteAttachment(attachment) && attachment.vaultNoteTitle,
     )?.vaultNoteTitle ?? '';
-    const titleText = trimmed || noteOnlyTitle.trim();
+    const titleText = trimmed || noteOnlyTitle.trim() || attachments[0]?.filename || '';
     const sendAgentId = currentSessionView?.agentId ?? draft?.agentId ?? currentAgentId;
     const agentConfig = !isBuiltinAgentId(sendAgentId) ? findEnabledExternalAgent(externalAgents, sendAgentId) : undefined;
     if (!isBuiltinAgentId(sendAgentId) && !agentConfig) return;
@@ -1765,6 +1765,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       addMessageToSession(sessionId, {
         id: generateId(), role: 'user', content: trimmed,
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(!isExternalAgent && modelAttachments.length ? { attachmentProviderId: sendActiveProvider?.id } : {}),
         // Kept on the user message so undo last turn can restore the pills.
         ...(selectedSkillSlugs.length > 0 ? { selectedUserSkillSlugs: selectedSkillSlugs } : {}),
         timestamp: Date.now(),
@@ -2042,6 +2043,16 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   // Resume affordance for an interrupted plan (spec.md §3.1). Nothing runs
   // here: a canned user message asks the model to call `plan_resume`, which
   // re-arms every unfinished step through a fresh approval cycle.
+  const handleEndPausedPlan = useCallback(() => {
+    if (!activeSessionId || planBanner?.kind !== 'resume') return;
+    const busy = isSending || isAIChatSessionStreaming(activeSessionId);
+    if (endPausedPlan(activeSessionId, planBanner.planId, busy)) {
+      setPanelCommandNote(t('ai.plan.ended'));
+    } else {
+      toast.warning(t('ai.plan.endUnavailable'));
+    }
+  }, [activeSessionId, isSending, planBanner, t]);
+
   const handleResumePlan = useCallback(async () => {
     await sendCannedHuntianPrompt(t('ai.plan.resumePrompt'));
   }, [sendCannedHuntianPrompt, t]);
@@ -2087,8 +2098,8 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       previewText: file.previewText,
       lineCount: file.lineCount,
     }));
-    const hasInlineTextAttachments = attachments.some(isInlineTextAttachment);
-    if (!trimmed && !hasInlineTextAttachments) return;
+    const hasSendableAttachments = attachments.some(file => file.base64Data || isInlineTextAttachment(file));
+    if (!trimmed && !hasSendableAttachments) return;
 
     const userMessageId = generateId();
     const modelPrompt = buildPromptWithTerminalSelectionAttachments(trimmed, attachments);
@@ -2329,6 +2340,7 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         handleCompact={handleCompact}
         planBanner={planBanner}
         onResumePlan={handleResumePlan}
+        onEndPausedPlan={handleEndPausedPlan}
         fleetRollout={fleetRollout}
         onFleetControl={handleFleetRolloutControl}
         onRenameSession={handleRenameSession}

@@ -1066,7 +1066,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                 inert={isHostAsideOpen ? true : undefined}
               >
                 <Dropdown>
-                  <div className="flex items-center rounded-md bg-primary text-primary-foreground">
+                  <div className="flex items-center rounded-full bg-action text-action-foreground shadow-sm">
                     <Button
                       size="sm"
                       className="h-10 px-3 rounded-r-none bg-transparent hover:bg-white/10 shadow-none"

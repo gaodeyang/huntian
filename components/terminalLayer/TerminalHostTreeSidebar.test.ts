@@ -227,10 +227,14 @@ test('host tree hover card renders markdown notes and keeps host details out of 
   assert.doesNotMatch(source, /details\.lastConnected/);
 });
 
-test('host tree row icons, labels, and protocol badges share centered line boxes', () => {
+test('host tree centers avatar and protocol badges alongside a two-line label in a fixed virtual row', () => {
   const source = readFileSync(new URL('./TerminalHostTreeSidebar.tsx', import.meta.url), 'utf8');
 
-  assert.match(source, /flex h-5 shrink-0 items-center justify-center">\s*<DistroAvatar/);
+  assert.match(source, /flex shrink-0 items-center justify-center">\s*<DistroAvatar/);
+  assert.match(source, /const TREE_ROW_HEIGHT = 44;/);
+  assert.match(source, /itemHeight=\{TREE_ROW_HEIGHT\}/);
+  assert.match(source, /flex min-w-0 flex-1 flex-col justify-center leading-4/);
+  assert.match(source, /row\.host\.hostname !== row\.host\.label/);
   assert.match(source, /flex min-w-0 flex-1 items-center truncate leading-5/);
   assert.match(source, /flex shrink-0 items-center text-\[10px\] leading-4 uppercase/);
   assert.match(source, /flex h-5 w-4 shrink-0 items-center/);

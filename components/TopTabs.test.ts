@@ -43,7 +43,6 @@ const indexCss = readFileSync(new URL("../index.css", import.meta.url), "utf8");
 const topTabsSource = readFileSync(new URL("./TopTabs.tsx", import.meta.url), "utf8");
 const topTabItemsSource = readFileSync(new URL("./top-tabs/TopTabItems.tsx", import.meta.url), "utf8");
 const topTabsQuickControlsSource = readFileSync(new URL("./TopTabsQuickControls.tsx", import.meta.url), "utf8");
-const syncStatusButtonSource = readFileSync(new URL("./SyncStatusButton.tsx", import.meta.url), "utf8");
 const switchSource = readFileSync(new URL("./ui/switch.tsx", import.meta.url), "utf8");
 const appViewSource = readFileSync(new URL("../application/app/AppView.tsx", import.meta.url), "utf8");
 const appSource = [
@@ -123,11 +122,10 @@ test("quick switcher plus button exposes a custom CSS hook", () => {
   assert.match(topTabsSource, /data-section="top-tabs-quick-switcher-toggle"/);
 });
 
-test("top tabs keep cloud sync separate from quick controls", () => {
-  assert.match(topTabsSource, /SyncStatusButton/);
+test("top tabs offer local quick controls without cloud sync", () => {
+  assert.doesNotMatch(topTabsSource, /SyncStatusButton|onSyncNow=\{/);
+  assert.match(topTabsSource, /onClick=\{onOpenSettings\}/);
   assert.match(topTabsSource, /TopTabsQuickControls/);
-  assert.match(topTabsSource, /onOpenSettings=\{onOpenSettings\}/);
-  assert.match(topTabsSource, /onSyncNow=\{onSyncNow\}/);
   assert.match(topTabsSource, /theme=\{theme\}/);
   assert.match(topTabsSource, /themePreference=\{themePreference\}/);
   assert.match(topTabsSource, /onThemeChange=\{onThemeChange\}/);
@@ -136,11 +134,6 @@ test("top tabs keep cloud sync separate from quick controls", () => {
   assert.match(topTabsSource, /showExternalMcpToggle=\{showExternalMcpToggle\}/);
   assert.doesNotMatch(topTabsSource, /WindowOpacityButton/);
   assert.doesNotMatch(topTabsSource, /onToggleTheme/);
-  const syncButtonUsage = topTabsSource.match(/<SyncStatusButton[\s\S]*?\/>/);
-  assert.ok(syncButtonUsage, 'expected a SyncStatusButton usage');
-  assert.doesNotMatch(syncButtonUsage[0], /externalMcpEnabled=/);
-  assert.doesNotMatch(syncButtonUsage[0], /windowOpacity=/);
-  assert.doesNotMatch(syncButtonUsage[0], /onThemeChange=/);
   const quickControlsUsage = topTabsSource.match(/<TopTabsQuickControls[\s\S]*?\/>/);
   assert.ok(quickControlsUsage, 'expected a TopTabsQuickControls usage');
   assert.match(quickControlsUsage[0], /showExternalMcpToggle=\{showExternalMcpToggle\}/);
@@ -171,8 +164,6 @@ test("quick controls panel hosts External MCP, opacity, and theme", () => {
   assert.match(topTabsQuickControlsSource, /mt-1 border-t border-border\/60 pt-1/);
   assert.doesNotMatch(topTabsQuickControlsSource, /useCloudSync/);
   assert.doesNotMatch(topTabsQuickControlsSource, /border border-border\/60 bg-background\/70/);
-  assert.doesNotMatch(syncStatusButtonSource, /topTabs\.controlPanel/);
-  assert.doesNotMatch(syncStatusButtonSource, /externalMcpEnabled/);
   assert.match(switchSource, /aria-label=\{ariaLabel\}/);
   assert.match(switchSource, /role="switch"/);
 });

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./infrastructure/theme/boya.css";
 @import "./components/settings/tabs/plugin-marketplace.css";
 @import "@mdxeditor/editor/style.css";
 
@@ -74,6 +75,8 @@
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
 
+  --color-action: var(--boya-action);
+  --color-action-foreground: var(--boya-action-ink);
   --color-primary: hsl(var(--primary));
   --color-primary-foreground: hsl(var(--primary-foreground));
 
@@ -101,7 +104,7 @@
   --radius-sm: calc(var(--radius) - 4px);
 
   /* Fonts */
-  --font-sans: "Mona Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", monospace;
 
   /* Animations */
@@ -144,7 +147,7 @@
 /* Windows: bundled flag font ahead of Mona Sans so host
    labels render flag icons instead of ISO country codes (#1589, #1604). */
 html.platform-win32 {
-  --font-sans: "Noto Color Emoji Flags", "Mona Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
+  --font-sans: "Noto Color Emoji Flags", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
 }
 
 @keyframes top-tab-enter {

@@ -143,7 +143,7 @@ export const enCoreMessages: Messages = {
   'settings.tab.terminal': 'Terminal',
   'settings.tab.shortcuts': 'Shortcuts',
   'settings.tab.ai': 'AI',
-  'settings.tab.syncCloud': 'Sync & Cloud',
+  'settings.tab.syncCloud': 'Local backups',
   'settings.tab.system': 'System',
   'settings.search.open': 'Search settings',
   'settings.search.placeholder': 'Search settings…',

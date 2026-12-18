@@ -84,7 +84,7 @@ export function clearTopTabsChromeThemeVars(): void {
 }
 
 export function applyTopTabsChromeThemeVars(theme: TerminalTheme): void {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || document.documentElement?.dataset?.boya !== undefined) return;
   const tabsRoot = document.querySelector<HTMLElement>('[data-top-tabs-root]');
   if (!tabsRoot) return;
 

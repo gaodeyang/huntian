@@ -146,7 +146,7 @@ function createComposerHasTextStore(initial: boolean): ComposerHasTextStore {
 
 const ComposerSendUi = React.memo(function ComposerSendUi({
   hasTextStore,
-  hasTerminalSelectionAttachment,
+  hasSendableAttachment,
   composerDisabled,
   disabled,
   isStreaming,
@@ -158,7 +158,7 @@ const ComposerSendUi = React.memo(function ComposerSendUi({
   steerLabel,
 }: {
   hasTextStore: ComposerHasTextStore;
-  hasTerminalSelectionAttachment: boolean;
+  hasSendableAttachment: boolean;
   composerDisabled: boolean;
   disabled: boolean;
   isStreaming: boolean;
@@ -170,7 +170,7 @@ const ComposerSendUi = React.memo(function ComposerSendUi({
   steerLabel: string;
 }) {
   const hasComposerText = useSyncExternalStore(hasTextStore.subscribe, hasTextStore.get, hasTextStore.get);
-  const sendDisabled = (!hasComposerText && !hasTerminalSelectionAttachment) || disabled;
+  const sendDisabled = (!hasComposerText && !hasSendableAttachment) || disabled;
   if (isStreaming && canSteer) {
     return (
       <>
@@ -178,7 +178,7 @@ const ComposerSendUi = React.memo(function ComposerSendUi({
           <TooltipTrigger asChild>
             <button
               type="submit"
-              disabled={(!hasComposerText && !hasTerminalSelectionAttachment) || composerDisabled}
+              disabled={(!hasComposerText && !hasSendableAttachment) || composerDisabled}
               aria-label={isSteering ? steerSendingLabel : steerLabel}
               className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-foreground/20 bg-foreground text-background shadow-sm transition-colors hover:bg-foreground/90 disabled:border-border/80 disabled:bg-muted/52 disabled:text-foreground/72"
             >
@@ -339,7 +339,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   onRebindChat,
 }) => {
   const { t } = useI18n();
-  const hasTerminalSelectionAttachment = files.some((file) => file.terminalSelection || file.vaultNoteId);
+  const hasSendableAttachment = files.some((file) => file.base64Data || file.terminalSelection || file.vaultNoteId);
   const composerDisabled = disabled || isSteering;
   const composerTextRef = useRef(value);
   const hasTextStoreRef = useRef<ComposerHasTextStore | null>(null);
@@ -1172,9 +1172,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
       </div>
       <PromptInput
         onSubmit={handleSubmit}
-        allowEmptySubmit={hasTerminalSelectionAttachment}
+        allowEmptySubmit={hasSendableAttachment}
         className={composerHeight == null ? undefined : 'h-full'}
-        inputGroupClassName={composerHeight == null ? undefined : 'h-full'}
+        inputGroupClassName={composerHeight == null ? 'agent-composer' : 'agent-composer h-full'}
       >
         {/* File attachment chips */}
         {files.length > 0 && (
@@ -1192,7 +1192,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 ) : file.vaultNoteId ? (
                   <BookOpen size={11} className="text-muted-foreground/60 shrink-0" />
                 ) : file.mediaType.startsWith('image/') ? (
-                  <ImageIcon size={11} className="text-muted-foreground/60 shrink-0" />
+                  /^data:image\/(png|jpeg|webp|gif);base64,/i.test(file.dataUrl) ? (
+                    <img src={file.dataUrl} alt={file.filename} className="size-5 rounded object-cover" />
+                  ) : <ImageIcon size={11} className="text-muted-foreground/60 shrink-0" />
                 ) : (
                   <FileText size={11} className="text-muted-foreground/60 shrink-0" />
                 )}
@@ -1829,7 +1831,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
           <div className="flex items-center gap-1">
             <ComposerSendUi
               hasTextStore={hasTextStore}
-              hasTerminalSelectionAttachment={hasTerminalSelectionAttachment}
+              hasSendableAttachment={hasSendableAttachment}
               composerDisabled={composerDisabled}
               disabled={disabled}
               isStreaming={isStreaming}

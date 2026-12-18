@@ -103,7 +103,7 @@ import {
 } from '../../domain/customKeyBindings';
 import { resolveGlobalTerminalAppearance, idleThemeUserIntent } from '../../domain/terminalAppearanceRuntime';
 import { DEFAULT_FONT_SIZE, TERMINAL_FONT_AUTO } from '../../infrastructure/config/fonts';
-import { getUiThemeById } from '../../infrastructure/config/uiThemes';
+import { appPalette } from '../../infrastructure/theme/boya';
 import { DEFAULT_UI_FONT_ID, withWindowsEmojiFallback } from '../../infrastructure/config/uiFonts';
 import { uiFontStore, useUIFontsLoaded } from './uiFontStore';
 import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
@@ -292,13 +292,9 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
   const [followAppTerminalTheme, setFollowAppTerminalThemeState] = useState<boolean>(() => {
     const stored = localStorageAdapter.readString(STORAGE_KEY_TERM_FOLLOW_APP_THEME);
     if (stored !== null) return stored === 'true';
-    // First time seeing this key. For genuinely fresh installs (no existing
-    // terminal theme in storage) default ON so the terminal matches the app
-    // theme out of the box. For upgrades from an older version (existing
-    // terminal theme present) default OFF to avoid silently overriding the
-    // user's manual choice.
-    const isUpgrade = !!localStorageAdapter.readString(STORAGE_KEY_TERM_THEME);
-    return !isUpgrade;
+    // A new workspace starts with the independent dark terminal. Existing
+    // explicit follow preferences above always win.
+    return false;
   });
   const [terminalThemeDarkId, setTerminalThemeDarkId] = useState<string>(
     () => localStorageAdapter.readString(STORAGE_KEY_TERM_THEME_DARK) || TERMINAL_THEME_AUTO,
@@ -982,7 +978,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     setAccentMode(nextAccentMode);
 
     const effective = nextTheme === 'system' ? getSystemPreference() : nextTheme;
-    const tokens = getUiThemeById(effective, effective === 'dark' ? nextDarkId : nextLightId).tokens;
+    const tokens = appPalette(effective);
     runThemeTransition(() => {
       applyThemeTokens(nextTheme, effective, tokens, nextAccentMode, nextAccent);
     });
@@ -1159,7 +1155,7 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
     previousAppearanceRenderRef.current = appearanceRender;
     // Terminal leaves subscribe here so accent drag does not rebuild TerminalLayer.
     publishAppearanceChromeSnapshot({ accentMode, customAccent });
-    const tokens = getUiThemeById(resolvedTheme, resolvedTheme === 'dark' ? darkUiThemeId : lightUiThemeId).tokens;
+    const tokens = appPalette(resolvedTheme);
     const apply = () => applyThemeTokens(theme, resolvedTheme, tokens, accentMode, customAccent);
     const transitionMode = appearanceTransitionModeRef.current;
     appearanceTransitionModeRef.current = 'instant';
@@ -1994,9 +1990,9 @@ export const useSettingsState = (options: { enableSettingsSync?: boolean; enable
 
   const applyAppTheme = useCallback(() => {
     void pluginThemeRevision; // Invalidate the closure when host theme data changes.
-    const tokens = getUiThemeById(resolvedTheme, resolvedTheme === 'dark' ? darkUiThemeId : lightUiThemeId).tokens;
+    const tokens = appPalette(resolvedTheme);
     applyThemeTokens(theme, resolvedTheme, tokens, accentMode, customAccent);
-  }, [theme, resolvedTheme, lightUiThemeId, darkUiThemeId, accentMode, customAccent, pluginThemeRevision]);
+  }, [theme, resolvedTheme, accentMode, customAccent, pluginThemeRevision]);
 
   const setEditorWordWrap = useCallback((enabled: boolean) => {
     setEditorWordWrapState(enabled);

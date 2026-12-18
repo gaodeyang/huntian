@@ -89,3 +89,22 @@ test('the resume button is omitted when no callback is supplied', () => {
   );
   assert.doesNotMatch(markup, /plan-banner-resume-button/);
 });
+
+test('ending requires confirmation, can be cancelled and never calls Resume', async () => {
+  let ends = 0;
+  const renderer = await mount(
+    <I18nProvider locale="en">
+      <PlanResumeBanner state={{ ...resumeState, failedStepId: 's2' }} onEnd={() => { ends++; }} onResume={() => assert.fail('unexpected resume')} />
+    </I18nProvider>,
+  );
+  const end = () => renderer.root.findByProps({ 'data-testid': 'plan-banner-end-button' });
+  await act(async () => { end().props.onClick(); });
+  assert.equal(ends, 0);
+  assert.match(JSON.stringify(renderer.toJSON()), /will not be rolled back/);
+  await act(async () => { renderer.root.findAllByType('button')[1].props.onClick(); });
+  assert.equal(ends, 0);
+  await act(async () => { end().props.onClick(); });
+  await act(async () => { end().props.onClick(); });
+  assert.equal(ends, 1);
+  await act(async () => { renderer.unmount(); });
+});

@@ -417,7 +417,9 @@ test('a failed step pauses the plan and the scheduler summary reaches the model'
 
   assert.match(result, /paused after a step failure/);
   assert.match(result, /FAILED s1: systemctl: service not found/);
-  assert.match(result, /propose a repair/);
+  assert.match(result, /plan_resume/);
+  assert.match(result, /end the paused plan/);
+  assert.doesNotMatch(result, /propose a repair/);
   // Paused = still executing per spec.md §3.1; the repair cycle demotes it.
   assert.equal(store.get('chat-2')?.status, 'executing');
 });
@@ -952,4 +954,12 @@ test('a rollout that halted for rollback is closed out as rolling_back', async (
   assert.match(result, /halted for rollback/);
   assert.equal(rollouts.history()[0].status, 'rolling_back');
   assert.equal(rollouts.list()[0].live, false);
+});
+
+test('a new plan can be proposed after ending the old one, without carrying its approval', async () => {
+  const { store, requests, execute } = setup();
+  store.set({ id: 'plan_old', chatSessionId: 'chat-1', goal: 'old', steps: interruptedPlan(), status: 'aborted', createdAt: 1, updatedAt: 1 });
+  await execute(TWO_STEP_PLAN, { toolCallId: 'replacement' });
+  assert.equal(requests.length, 1);
+  assert.notEqual(store.get('chat-1')?.id, 'plan_old');
 });

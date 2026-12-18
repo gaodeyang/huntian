@@ -61,6 +61,7 @@ export function PluginThemePicker({
       setPending(false);
     }
   }
+  if (!applied && !entries.length) return null;
   return (
     <section
       className="space-y-3 py-3"

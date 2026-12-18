@@ -151,21 +151,6 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     keywords: ["dark", "light", "system", "主题"],
   },
   {
-    id: "appearance-theme-color",
-    tab: "appearance",
-    labelKey: "settings.appearance.uiTheme",
-    sectionKey: "settings.appearance.uiTheme",
-    keywords: ["color", "palette"],
-  },
-  {
-    id: "appearance-accent-mode",
-    tab: "appearance",
-    labelKey: "settings.appearance.accentColor.mode",
-    descriptionKey: "settings.appearance.accentColor.mode.desc",
-    sectionKey: "settings.appearance.uiTheme",
-    keywords: ["accent", "强调色"],
-  },
-  {
     id: "appearance-app-icon",
     tab: "appearance",
     labelKey: "settings.appearance.appIcon",
@@ -865,28 +850,7 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     sectionKey: "ai.safety.grants.title",
   },
 
-  // Sync
-  {
-    id: "sync-providers",
-    tab: "sync",
-    syncSubTab: "providers",
-    labelKey: "cloudSync.providers.title",
-    keywords: ["github", "webdav", "s3", "onedrive", "google", "同步"],
-  },
-  {
-    id: "sync-auto-sync",
-    tab: "sync",
-    syncSubTab: "status",
-    labelKey: "cloudSync.autoSync.title",
-    descriptionKey: "cloudSync.autoSync.desc",
-  },
-  {
-    id: "sync-strategy",
-    tab: "sync",
-    syncSubTab: "status",
-    labelKey: "cloudSync.strategy.title",
-    descriptionKey: "cloudSync.strategy.desc",
-  },
+  // Local backups (legacy tab ID).
   {
     id: "sync-local-backups",
     tab: "sync",
@@ -894,13 +858,6 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     labelKey: "cloudSync.localBackups.title",
     descriptionKey: "cloudSync.localBackups.desc",
     keywords: ["backup", "备份"],
-  },
-  {
-    id: "sync-clear-local",
-    tab: "sync",
-    syncSubTab: "status",
-    labelKey: "cloudSync.clearLocal.title",
-    descriptionKey: "cloudSync.clearLocal.desc",
   },
 
   // System

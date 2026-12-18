@@ -8,7 +8,7 @@ interface AppWordmarkProps {
 const WORDMARK_MASK = "url(/brand/wordmark-mask.png)";
 
 /**
- * 混天 wordmark cut from the brand lockup. The artwork ships as an alpha
+ * 浑天 wordmark cut from the brand lockup. The artwork ships as an alpha
  * silhouette that is masked onto the theme foreground colour, so it stays
  * legible in both the light and the dark theme.
  */
@@ -20,7 +20,7 @@ export const AppWordmark: React.FC<AppWordmarkProps> = ({ accessibleLabel, class
     className={className}
     fill="currentColor"
     focusable="false"
-    viewBox="0 0 600 402"
+    viewBox="0 0 207 91"
     xmlns="http://www.w3.org/2000/svg"
     style={{
       WebkitMaskImage: WORDMARK_MASK,
@@ -33,7 +33,7 @@ export const AppWordmark: React.FC<AppWordmarkProps> = ({ accessibleLabel, class
       maskSize: "contain",
     }}
   >
-    <rect x="0" y="0" width="600" height="402" />
+    <rect x="0" y="0" width="207" height="91" />
   </svg>
 );
 

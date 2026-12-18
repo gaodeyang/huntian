@@ -116,7 +116,7 @@ export const ruCoreMessages: Messages = {
   'settings.tab.terminal': 'Терминал',
   'settings.tab.shortcuts': 'Горячие клавиши',
   'settings.tab.ai': 'AI',
-  'settings.tab.syncCloud': 'Синхронизация и облако',
+  'settings.tab.syncCloud': 'Локальные копии',
   'settings.tab.system': 'Система',
   'settings.search.open': 'Поиск настроек',
   'settings.search.placeholder': 'Искать настройки…',

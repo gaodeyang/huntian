@@ -975,7 +975,7 @@ async function runPlan(
       + ' Nothing is left to propose.',
     );
   } else if (status === 'paused') {
-    lines.push('To recover, propose a repair: an edited step re-enters approval before it runs.');
+    lines.push('Do not retry or propose a replacement while paused. Explain the failure and ask the user to choose: resume with plan_resume for fresh approval of unfinished steps, or end the paused plan in the chat banner before proposing a new plan. Ending does not roll back changes.');
   }
   return {
     status,

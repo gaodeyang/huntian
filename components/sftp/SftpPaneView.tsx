@@ -554,6 +554,7 @@ const SftpPaneViewInner: React.FC<SftpPaneViewProps> = ({
     <div
       ref={paneContainerRef}
       data-section="terminal-sftp-pane"
+      data-pane-drag={isDragOverPane ? 'true' : 'false'}
       data-sftp-pane-side={side}
       data-sftp-view-mode={viewMode}
       className={cn(

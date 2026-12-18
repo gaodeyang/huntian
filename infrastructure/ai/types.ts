@@ -153,6 +153,8 @@ export type AIPanelView =
   | { mode: 'session'; sessionId: string };
 
 export interface ChatMessage {
+  /** Only replay attachment bytes to the original provider configuration. */
+  attachmentProviderId?: string;
   id: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;

@@ -37,6 +37,7 @@ import {
   stripAnthropicSignedReasoningParts,
 } from '../../anthropicThinkingBinding';
 import { getHuntianBridge, generateId, resolveUserSkillsContext } from '../../../aiChatStreamingSupport';
+import { prepareTurnMedia } from '../../../multimodal';
 import {
   buildAgentSdkMessages,
   collectOpenAIChatAssistantFieldsForMessages,
@@ -613,6 +614,14 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       activeModelId,
     );
 
+    const media = context.forceCompaction || delegated || context.unattended ? undefined : await prepareTurnMedia({
+      attachments,
+      history: currentSession?.messages.slice(currentSession.contextCompaction?.compactedMessageCount ?? 0) ?? [],
+      providerId: context.activeProvider.id,
+      text: modelUserText,
+      signal,
+      privacy: privacy?.enabled ?? false,
+    });
     const buildSdkMessages = (
       allMessages: import('../../../types').ChatMessage[],
       includeCurrentUserMessage: boolean,
@@ -622,6 +631,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       contextCompaction: sessionContextCompaction,
       includeCurrentUserMessage,
       trimmed: modelUserText,
+      media,
       attachments: includeCurrentUserMessage ? attachments : undefined,
       continuationContext,
       chatSessionId: sessionId,

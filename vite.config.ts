@@ -1,6 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { readdirSync, readFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 
 // Custom plugin to suppress monaco-editor source map warnings
@@ -128,7 +129,21 @@ export default defineConfig(() => {
           },
         },
       },
-      plugins: [suppressMonacoSourcemapWarning(), devContentSecurityPolicyPlugin(), warnOnOutdatedOptimizeDep(), tailwindcss(), react()],
+      plugins: [suppressMonacoSourcemapWarning(), devContentSecurityPolicyPlugin(), warnOnOutdatedOptimizeDep(), tailwindcss(), react(), {
+        name: 'local-pdf-resources',
+        apply: 'build',
+        generateBundle() {
+          for (const folder of ['cmaps', 'standard_fonts', 'wasm']) {
+            const root = path.resolve('node_modules/pdfjs-dist', folder);
+            for (const name of readdirSync(root, { withFileTypes: true })) {
+              if (name.isFile()) this.emitFile({
+                type: 'asset', fileName: `pdfjs/${folder}/${name.name}`,
+                source: readFileSync(path.join(root, name.name)),
+              });
+            }
+          }
+        },
+      }],
       optimizeDeps: {
         include: [
           // Keep the renderer alias pre-bundled so dev serves ESM instead of raw CommonJS.
