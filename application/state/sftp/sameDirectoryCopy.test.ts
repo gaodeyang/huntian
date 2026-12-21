@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import React from "react";
@@ -8,24 +9,37 @@ import { useSftpTransfers } from "./useSftpTransfers";
 import { createEmptyPane } from "./types";
 import { sftpTransferCenterStore } from "../sftpTransferCenterStore";
 
+const tempDirBridge = createRequire(import.meta.url)("../../../electron/bridges/tempDirBridge.cjs");
+
 for (const action of ["merge", "replace", "duplicate"] as const) {
-  test(`same-directory ${action} preserves source links through the real transfer hook`, async () => {
-    const dir = await fs.mkdtemp(path.join(process.cwd(), ".same-directory-copy-"));
+  test(`same-directory ${action} preserves source links through the real transfer hook`, async (t) => {
+    const dir = await fs.mkdtemp(`${tempDirBridge.getTempFilePath("same-directory-copy")}-`);
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const ownerId = `self-copy-${action}-${crypto.randomUUID()}`;
     const previousWindow = globalThis.window;
     const previousStorage = globalThis.localStorage;
     const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
     const previousAct = globals.IS_REACT_ACT_ENVIRONMENT;
-    globals.IS_REACT_ACT_ENVIRONMENT = true;
     let writes = 0;
     let listings = 0;
     let renderer: ReactTestRenderer | undefined;
     let ops!: ReturnType<typeof useSftpTransfers>;
     const names = ["one", "two"];
+    const linkTargets = new Map<string, string>();
     for (const name of names) {
       await fs.mkdir(path.join(dir, name));
       await fs.writeFile(path.join(dir, name, "file"), "original data");
-      await fs.symlink("file", path.join(dir, name, "link"));
+      const link = path.join(dir, name, "link");
+      try {
+        await fs.symlink("file", link);
+      } catch (error) {
+        if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        // Windows allows directory junctions without the file-symlink privilege.
+        const target = path.join(dir, `target-${name}`);
+        await fs.mkdir(target);
+        await fs.symlink(target, link, 'junction');
+      }
+      linkTargets.set(name, await fs.readlink(link));
     }
     const pane = createEmptyPane("self-copy-pane");
     pane.connection = { id: ownerId, isLocal: true, currentPath: dir, status: "connected" } as NonNullable<typeof pane.connection>;
@@ -33,6 +47,7 @@ for (const action of ["merge", "replace", "duplicate"] as const) {
       const stat = await fs.lstat(value);
       return { type: stat.isSymbolicLink() ? "symlink" : stat.isDirectory() ? "directory" : "file", size: stat.size, lastModified: stat.mtimeMs };
     };
+    globals.IS_REACT_ACT_ENVIRONMENT = true;
     (globalThis as { window?: unknown }).window = { requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout, huntian: {
       realpathLocal: fs.realpath, statLocal: statPath, lstatLocal: statPath,
       mkdirLocal: async (value: string) => { writes++; await fs.mkdir(value, { recursive: true }); },
@@ -40,7 +55,12 @@ for (const action of ["merge", "replace", "duplicate"] as const) {
       renameLocalFile: async (source: string, target: string) => { writes++; await fs.rename(source, target); },
       startStreamTransfer: async (options: { sourcePath: string; targetPath: string; transferId: string }) => {
         writes++;
-        await fs.copyFile(options.sourcePath, options.targetPath);
+        const source = await fs.lstat(options.sourcePath);
+        if (source.isSymbolicLink() && process.platform === 'win32' && (await fs.stat(options.sourcePath)).isDirectory()) {
+          await fs.symlink(await fs.readlink(options.sourcePath), options.targetPath, 'junction');
+        } else {
+          await fs.copyFile(options.sourcePath, options.targetPath);
+        }
         sftpTransferCenterStore.ingestBackgroundEvent({ type: "completed", transferId: options.transferId, transferred: 13, totalBytes: 13, lifecycleEpoch: 0 });
         return {};
       },
@@ -79,7 +99,7 @@ for (const action of ["merge", "replace", "duplicate"] as const) {
         }
       });
       for (const name of names) {
-        assert.equal(await fs.readlink(path.join(dir, name, "link")), "file");
+        assert.equal(await fs.readlink(path.join(dir, name, "link")), linkTargets.get(name));
         assert.equal(await fs.readFile(path.join(dir, name, "file"), "utf8"), "original data");
       }
       const roots = sftpTransferCenterStore.getOwnerTasks(ownerId).filter(row => !row.parentTaskId);
@@ -99,7 +119,6 @@ for (const action of ["merge", "replace", "duplicate"] as const) {
       (globalThis as { window?: unknown }).window = previousWindow;
       (globalThis as { localStorage?: unknown }).localStorage = previousStorage;
       globals.IS_REACT_ACT_ENVIRONMENT = previousAct;
-      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 }

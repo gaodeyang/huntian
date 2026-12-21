@@ -204,9 +204,10 @@ test("runtime companion handles retry a failed stop request", async () => {
   host.close();
 });
 
-test("runtime peer exposes contribution APIs and routes host UI events", async () => {
+test("runtime peer exposes contribution APIs and routes host UI events", { timeout: 10000 }, async (t) => {
   const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
   const { port1, port2 } = new MessageChannel();
+  t.after(() => { port1.close(); port2.close(); });
   const calls = [];
   const host = new PluginRpcRouter({
     pluginId: "com.example.ui",
@@ -232,6 +233,7 @@ test("runtime peer exposes contribution APIs and routes host UI events", async (
   });
   port1.on("message", (message) => host.accept(message));
   const events = [];
+  const viewReceived = Promise.withResolvers();
   let pluginContext;
   const peer = await startPluginRuntime({
     port: port2,
@@ -268,7 +270,10 @@ test("runtime peer exposes contribution APIs and routes host UI events", async (
               event.theme,
               event.themeTokens["--background"],
             ]));
-            context.views.onDidReceiveMessage("com.example.ui.view", (message) => events.push(["view", message]));
+            context.views.onDidReceiveMessage("com.example.ui.view", (message) => {
+              events.push(["view", message]);
+              viewReceived.resolve();
+            });
             context.commands.registerCommand("com.example.ui.hello", async (args, invocation) => ({ args, source: invocation.source }));
             context.commands.registerCommand("com.example.ui.void", async () => undefined);
             const staleDisposable = context.commands.registerCommand("com.example.ui.replaceable", async () => "old");
@@ -327,7 +332,7 @@ test("runtime peer exposes contribution APIs and routes host UI events", async (
     themeTokens: { "--background": "updated" },
   });
   host.notify("plugin.view.message", { viewId: "com.example.ui.view", message: { ping: true } });
-  await new Promise((resolve) => setImmediate(resolve));
+  await viewReceived.promise;
 
   assert.equal(pluginContext.environment.locale, "zh-CN");
   assert.equal(pluginContext.environment.reducedMotion, true);
@@ -348,9 +353,10 @@ test("runtime peer exposes contribution APIs and routes host UI events", async (
   host.close();
 });
 
-test("runtime peer registers provider handlers and routes immutable terminal lifecycle events", async () => {
+test("runtime peer registers provider handlers and routes immutable terminal lifecycle events", { timeout: 10000 }, async (t) => {
   const { startPluginRuntime } = await import("./runtime/runtimePeer.mjs");
   const { port1, port2 } = new MessageChannel();
+  t.after(() => { port1.close(); port2.close(); });
   const host = new PluginRpcRouter({
     pluginId: "com.example.provider",
     send(message) { port1.postMessage(message); },
@@ -358,6 +364,8 @@ test("runtime peer registers provider handlers and routes immutable terminal lif
   port1.on("message", (message) => host.accept(message));
   const invocations = [];
   const terminalEvents = [];
+  const terminalReceived = Promise.withResolvers();
+  const listeningForCancellation = Promise.withResolvers();
   let cancellationObservedResolve;
   const cancellationObserved = new Promise((resolve) => {
     cancellationObservedResolve = resolve;
@@ -375,7 +383,10 @@ test("runtime peer registers provider handlers and routes immutable terminal lif
       return {
         default: {
           async activate(context) {
-            context.terminals.onDidChange((event) => terminalEvents.push(event));
+            context.terminals.onDidChange((event) => {
+              terminalEvents.push(event);
+              terminalReceived.resolve();
+            });
             const staleDisposable = context.providers.register(
               "com.example.provider.completion",
               "terminal.completion",
@@ -393,6 +404,7 @@ test("runtime peer registers provider handlers and routes immutable terminal lif
                       cancellationObservedResolve();
                       resolve();
                     });
+                    listeningForCancellation.resolve();
                   });
                 }
                 return { items: [{ label: "status" }] };
@@ -451,7 +463,7 @@ test("runtime peer registers provider handlers and routes immutable terminal lif
     },
   };
   host.notify("plugin.terminal.event", event);
-  await new Promise((resolve) => setImmediate(resolve));
+  await terminalReceived.promise;
   assert.deepEqual(terminalEvents, [event]);
   assert.equal(Object.isFrozen(terminalEvents[0]), true);
   assert.equal(Object.isFrozen(terminalEvents[0].session), true);
@@ -463,7 +475,7 @@ test("runtime peer registers provider handlers and routes immutable terminal lif
     operation: "wait",
     requestId: "request-cancelled",
   }, { signal: controller.signal });
-  await new Promise((resolve) => setImmediate(resolve));
+  await listeningForCancellation.promise;
   controller.abort();
   await assert.rejects(cancelledRequest, (error) => error?.code === RPC_ERRORS.cancelled);
   await cancellationObserved;
