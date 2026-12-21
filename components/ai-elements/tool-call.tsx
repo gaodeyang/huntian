@@ -283,6 +283,8 @@ export interface ToolCallProps extends HTMLAttributes<HTMLDivElement> {
   approvalStatus?: 'pending' | 'approved' | 'denied';
   /** Pending approval id used to cancel the auto-deny timer on review. */
   approvalId?: string;
+  /** A standalone request stays visible and must not steal focus from the composer. */
+  pinnedApproval?: boolean;
   /** Called when user approves this tool call. */
   onApprove?: () => void;
   /** Called when user rejects this tool call. */
@@ -324,7 +326,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export const ToolCall = ({
   name, args, result, isError, isLoading, isInterrupted, approvalTarget,
-  approvalStatus, approvalId, onApprove, onReject, onApproveOnce, onAlwaysAllow, alwaysAllowLabel, alwaysAllowTitle,
+  approvalStatus, approvalId, pinnedApproval = false, onApprove, onReject, onApproveOnce, onAlwaysAllow, alwaysAllowLabel, alwaysAllowTitle,
   className, ...props
 }: ToolCallProps) => {
   const { t } = useI18n();
@@ -413,12 +415,12 @@ export const ToolCall = ({
   // Auto-focus and auto-scroll when approval is pending.
   // Do not treat this programmatic expand/focus as user review (timeout stays armed).
   useEffect(() => {
-    if (!isPendingApproval || !cardRef.current) return;
+    if (pinnedApproval || !isPendingApproval || !cardRef.current) return;
     cardRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
     setExpanded(true);
     const focusTimer = setTimeout(() => approveBtnRef.current?.focus(), 100);
     return () => clearTimeout(focusTimer);
-  }, [isPendingApproval]);
+  }, [isPendingApproval, pinnedApproval]);
 
   // Freeze the reviewable command for the life of this pending approval.
   // Do not reset review/timeout state when args identity churns while still pending.
@@ -466,6 +468,7 @@ export const ToolCall = ({
   ) : null;
 
   const headerCommand = reviewCommand ?? liveDisplayCommand;
+  const pinned = pinnedApproval && isPendingApproval;
 
   return (
     <div
@@ -476,6 +479,13 @@ export const ToolCall = ({
       className={cn('min-w-0 rounded-md border overflow-hidden text-[12px] outline-none', borderClass, className)}
       {...props}
     >
+      {pinned ? (
+        <div className="flex items-center gap-2 px-3 py-2 font-medium">
+          {statusIcon}
+          <span className="min-w-0 truncate font-mono">{name}</span>
+          <span className="ml-auto shrink-0 text-muted-foreground">{t('ai.chat.notExecuted')}</span>
+        </div>
+      ) : (
       <button
         type="button"
         onClick={() => {
@@ -521,6 +531,7 @@ export const ToolCall = ({
         )}
         {statusIcon}
       </button>
+      )}
 
       {isPendingApproval && approvalTarget && !showApprovalCommand && (
         <div className="min-w-0 break-words border-t border-border/20 px-3 py-1.5 text-xs font-medium">
@@ -531,7 +542,7 @@ export const ToolCall = ({
         </div>
       )}
 
-      {expanded && (
+      {(pinned || expanded) && (
         <div className="border-t border-border/20">
           {showApprovalCommand && reviewCommand && (
             <div className="px-3 py-2 space-y-1.5">

@@ -130,6 +130,15 @@ test('a turn that was stopped reports it', async () => {
   assert.match(result.error ?? '', /stopped/);
 });
 
+test('partial output before a model failure is not a successful machine report', async () => {
+  const result = await runArchitectureTurn(INPUT, deps(async turn => {
+    await answeringTurn('checking logs')(turn);
+    return { turnId: 'turn-1', reason: 'error' };
+  }));
+  assert.equal(result.ok, false);
+  assert.equal(result.message, 'checking logs');
+});
+
 test('a turn that said nothing about the machine is a failure', async () => {
   const result = await runArchitectureTurn(INPUT, deps(answeringTurn('   ')));
 

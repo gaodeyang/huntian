@@ -60,6 +60,8 @@ import {
   type CodebuddyElicitationAction,
 } from '../../infrastructure/ai/shared/codebuddyElicitations';
 import {
+  getPendingInteractionRequests,
+  getPendingInteractionStartedAt,
   onInteractionRequested,
   onInteractionsCleared,
   replayPendingInteractions,
@@ -86,6 +88,8 @@ import {
   resolveTailCountForJumpTarget,
 } from '../../domain/chatJumpNav';
 import ChatJumpNav from './ChatJumpNav';
+import { AgentPhaseBanner, AgentWaitingBanner } from './AgentWaitingBanner';
+import { getAgentWaitingState, useAgentLivePhase } from '../../application/state/agentWaitingState';
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -197,11 +201,8 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   onOpenVaultSnippet,
   onOpenVaultSection,
 }) => {
-  // One pending registry for everything "the agent needs something from the
-  // user" — approvals, Codex user-input, CodeBuddy elicitations (and later
-  // ask_user / plan-approval). The gate is the source of truth; the three
-  // legacy card families are derived views below (interactions.md §3.2).
-  const [pendingInteractions, setPendingInteractions] = useState<Map<string, InteractionRequest>>(new Map());
+  // The gate owns the lifecycle, including approvals that predate this mount.
+  const [pendingInteractions, setPendingInteractions] = useState(getPendingInteractionRequests);
   const [resolvedApprovals, setResolvedApprovals] = useState<Map<string, boolean>>(new Map());
 
   useEffect(() => {
@@ -209,43 +210,45 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
   }, [activeSessionId, messages]);
 
   useEffect(() => {
-    const handler = (request: InteractionRequest) => {
-      setPendingInteractions(prev => new Map(prev).set(request.interactionId, request));
+    const refresh = () => setPendingInteractions(getPendingInteractionRequests());
+    const unsubscribe = onInteractionRequested(refresh);
+    const unsubscribeClear = onInteractionsCleared(refresh);
+    // Import mirrored requests and replace the initial snapshot, including
+    // requests that were retired between render and subscription.
+    const snapshot: InteractionRequest[] = [];
+    replayPendingInteractions(request => snapshot.push(request));
+    setPendingInteractions(snapshot);
+    return () => {
+      unsubscribe();
+      unsubscribeClear();
     };
-    const unsub = onInteractionRequested(handler);
-    // Replay anything that fired while this component was unmounted.
-    replayPendingInteractions(handler);
-    return unsub;
   }, []);
 
-  // Fired on answer, timeout, cancellation, and session stop — every path
-  // that retires a card.
-  useEffect(() => {
-    return onInteractionsCleared((interactionIds) => {
-      setPendingInteractions(prev => {
-        const next = new Map(prev);
-        for (const id of interactionIds) next.delete(id);
-        return next;
-      });
-    });
-  }, []);
+  const waiting = useMemo(
+    () => getAgentWaitingState(activeSessionId, pendingInteractions),
+    [activeSessionId, pendingInteractions],
+  );
+  const phase = useAgentLivePhase(isStreaming ? activeSessionId : null);
+  const waitingCard = useRef<HTMLDivElement>(null);
 
-  // Keyed by toolCallId (interactionId === toolCallId for confirm entries),
-  // preserving the O(1) lookup in renderPendingToolCallCards.
+  // Native approvals use the session-scoped gate snapshot. SDK and MCP
+  // approvals keep their own card placement and response handlers.
   const pendingApprovals = useMemo(() => {
-    const approvals = new Map<string, ApprovalRequest>();
-    for (const request of pendingInteractions.values()) {
+    const approvals = new Map<string, ApprovalRequest>(waiting?.approvals);
+    for (const request of pendingInteractions) {
       if (request.kind !== 'confirm') continue;
+      if (request.source === 'huntian' && request.backend !== 'external-sdk') continue;
+      if (request.source === 'huntian' && request.chatSessionId !== activeSessionId) continue;
       const approval = request.metadata?.approval;
       if (!approval || typeof approval !== 'object') continue;
       approvals.set(request.interactionId, approval as ApprovalRequest);
     }
     return approvals;
-  }, [pendingInteractions]);
+  }, [activeSessionId, pendingInteractions, waiting]);
 
   const pendingCodexInteractions = useMemo(() => {
     const interactions = new Map<string, CodexAppServerInteraction>();
-    for (const request of pendingInteractions.values()) {
+    for (const request of pendingInteractions) {
       // Codex approvals are confirm-kind entries owned by pendingApprovals.
       if (request.source !== 'codex-app-server' || request.kind === 'confirm') continue;
       const codex = request.metadata?.codex;
@@ -257,7 +260,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
   const pendingCodebuddyElicitations = useMemo(() => {
     const elicitations = new Map<string, CodebuddyElicitation>();
-    for (const request of pendingInteractions.values()) {
+    for (const request of pendingInteractions) {
       if (request.source !== 'codebuddy') continue;
       const elicitation = request.metadata?.codebuddy;
       if (!elicitation || typeof elicitation !== 'object') continue;
@@ -266,16 +269,8 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     return elicitations;
   }, [pendingInteractions]);
 
-  // Huntian-native interactions (ask_user and future harness gates). Confirm
-  // entries render inside their tool-call card, not here.
-  const pendingHuntianInteractions = useMemo(() => {
-    const interactions: InteractionRequest[] = [];
-    for (const request of pendingInteractions.values()) {
-      if (request.source !== 'huntian' || request.kind === 'confirm') continue;
-      interactions.push(request);
-    }
-    return interactions;
-  }, [pendingInteractions]);
+  // Native requests are rendered in a single, non-collapsible section below.
+  // SDK questions retain their existing adapter and response handling.
 
   const handleApproveOnce = useCallback((toolCallId: string) => {
     const request = pendingApprovals.get(toolCallId);
@@ -518,7 +513,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     }
   }
 
-  if (visibleMessages.length === 0 && !isStreaming) {
+  if (visibleMessages.length === 0 && !isStreaming && !waiting) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6">
         <p className="max-w-[32ch] text-[13px] leading-relaxed text-muted-foreground text-center">
@@ -532,7 +527,13 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     );
   }
 
-  const lastAssistantMessage = displayedMessages.findLast(m => m.role === 'assistant');
+  let lastAssistantMessage: ChatMessage | undefined;
+  for (let i = displayedMessages.length - 1; i >= 0; i--) {
+    if (displayedMessages[i].role === 'assistant') {
+      lastAssistantMessage = displayedMessages[i];
+      break;
+    }
+  }
   const showCompactionStatus = Boolean(
     activeCompaction
     && activeSessionId
@@ -598,8 +599,27 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
     )];
   };
 
+  const showToolInTranscript = (tc: AgentToolCall) =>
+    !resolvedToolCallIds.has(tc.id) && !waiting?.approvals.has(tc.id);
   const conversation = (
     <>
+    {!waiting && phase && !showCompactionStatus && (
+      <AgentPhaseBanner phase={phase} target={phase.hostId ? hosts.find(host => host.id === phase.hostId)?.label : undefined} />
+    )}
+    {waiting && (
+      <AgentWaitingBanner
+        key={waiting.requests[0].interactionId}
+        kind={waiting.kind}
+        count={waiting.requests.length}
+        startedAt={getPendingInteractionStartedAt(waiting.requests[0].interactionId)}
+        onLocate={() => {
+          handleReleaseJumpPin();
+          // Focus only the neutral wrapper. Enter must never approve a request here.
+          waitingCard.current?.scrollIntoView({ block: 'start' });
+          waitingCard.current?.focus({ preventScroll: true });
+        }}
+      />
+    )}
     <Conversation className="flex-1">
       <ConversationContent className="gap-1.5 px-4 py-2">
         {hiddenMessageCount > 0 && (
@@ -711,7 +731,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 
           const isUser = message.role === 'user';
           const isLastAssistant = message === lastAssistantMessage;
-          const isThisStreaming = isStreaming && isLastAssistant;
+          const isThisStreaming = isStreaming && isLastAssistant && !waiting;
 
           return (
             <Message
@@ -821,7 +841,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 {(() => {
                   if (hideToolCalls) return null;
                   if (message === lastAssistantMessage && message.executionStatus !== "cancelled") return null;
-                  const unresolvedTcs = message.toolCalls?.filter((tc) => !resolvedToolCallIds.has(tc.id)) ?? [];
+                  const unresolvedTcs = message.toolCalls?.filter(showToolInTranscript) ?? [];
                   if (unresolvedTcs.length === 0) return null;
                   const approvalCardCount = unresolvedTcs.reduce(
                     (count, toolCall) => count + Math.max(1, codexApprovalsByItemId.get(toolCall.id)?.length ?? 0),
@@ -837,7 +857,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 })()}
 
                 {/* Status text with shimmer */}
-                {message.statusText && (
+                {message.statusText && !(waiting && isLastAssistant) && (
                   <div className="py-1">
                     <span className="thinking-shimmer text-xs">
                       {resolveCompactionStatusText(message.statusText, t)}
@@ -885,11 +905,11 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
 {(() => {
           if (hideToolCalls) return null;
           const pendingTcs = lastAssistantMessage?.toolCalls?.filter((tc) =>
-            !resolvedToolCallIds.has(tc.id) && lastAssistantMessage.executionStatus !== "cancelled",
+            showToolInTranscript(tc) && lastAssistantMessage.executionStatus !== "cancelled",
           ) ?? [];
           if (pendingTcs.length === 0) return null;
-          const isActive = lastAssistantMessage.executionStatus !== "error";
-          const isToolRunning = !!(isStreaming && lastAssistantMessage.executionStatus === "running");
+          const isActive = lastAssistantMessage.executionStatus !== "failed";
+          const isToolRunning = !!(isStreaming && !waiting && lastAssistantMessage.executionStatus === "running");
           const approvalCardCount = pendingTcs.reduce(
             (count, toolCall) => count + Math.max(1, codexApprovalsByItemId.get(toolCall.id)?.length ?? 0),
             0,
@@ -898,7 +918,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
             <ToolCallGroup count={approvalCardCount} defaultExpanded={isActive}>
               {pendingTcs.flatMap((toolCall) => renderPendingToolCallCards(toolCall, {
                 historical: false,
-                isToolRunning,
+                isToolRunning: isToolRunning && (!phase || phase.toolCallId === toolCall.id),
               }))}
             </ToolCallGroup>
           );
@@ -907,7 +927,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
         {/* Standalone MCP/SDK approval requests (not tied to SDK tool calls) */}
         {!hideToolCalls && Array.from(pendingApprovals.entries())
           .filter(([id, req]) => {
-            if (!id.startsWith('mcp_approval_')) return false;
+            if (!id.startsWith('mcp_approval_') || waiting?.approvals.has(id)) return false;
             // External MCP approvals render in ExternalMcpApprovalsHost so they
             // remain visible even when the AI panel is closed.
             if (req.chatSessionId === '__external_mcp__') return false;
@@ -979,20 +999,37 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
                 handleCodebuddyElicitation(elicitation.elicitationId, action, content)}
             />
           ))}
-        {pendingHuntianInteractions
-          .filter((request) => !activeSessionId || request.chatSessionId === activeSessionId)
-          .map((request) => (
-            <InteractionCard
-              key={request.interactionId}
-              request={request}
-              allowNote
-              onSubmit={(payload) => handleInteractionSubmit(request.interactionId, payload)}
-              onSkip={() => handleInteractionSkip(request.interactionId)}
-              onDefer={request.allowDefer
-                ? () => handleInteractionDefer(request.interactionId)
-                : undefined}
-            />
-          ))}
+        {waiting?.requests.map((request, index) => {
+          const id = request.interactionId;
+          const approval = waiting.approvals.get(id);
+          return (
+            <div key={id} tabIndex={-1} ref={index === 0 ? waitingCard : undefined}
+              className="rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
+              {approval ? (
+                <ToolCall
+                  name={approval.toolName}
+                  args={approval.args}
+                  approvalTarget={approval.target}
+                  pinnedApproval
+                  approvalStatus="pending"
+                  approvalId={id}
+                  isLoading={false}
+                  onApproveOnce={() => handleApproveOnce(id)}
+                  onAlwaysAllow={approval.allowSession === false ? undefined : () => handleAlwaysAllow(id, approval)}
+                  onReject={() => handleReject(id)}
+                />
+              ) : (
+                <InteractionCard
+                  request={request}
+                  allowNote
+                  onSubmit={(payload) => handleInteractionSubmit(id, payload)}
+                  onSkip={() => handleInteractionSkip(id)}
+                  onDefer={request.allowDefer ? () => handleInteractionDefer(id) : undefined}
+                />
+              )}
+            </div>
+          );
+        })}
         {/* The release being composed, if there is one. It reads the draft
             store itself, so it follows the operator's edits wherever they are
             made — including edits the agent makes. */}
@@ -1007,7 +1044,7 @@ const ChatMessageList: React.FC<ChatMessageListProps> = ({
         )}
 
         {/* Streaming indicator — only when no content and no thinking yet */}
-        {isStreaming && !lastAssistantMessage?.content && !lastAssistantMessage?.thinking && (
+        {isStreaming && !waiting && !phase && !lastAssistantMessage?.content && !lastAssistantMessage?.thinking && (
           <div className="flex items-center gap-1 py-2">
             <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/30 animate-bounce [animation-delay:0ms]" />
             <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/30 animate-bounce [animation-delay:150ms]" />

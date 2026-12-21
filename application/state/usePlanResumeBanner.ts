@@ -3,11 +3,8 @@
  *
  * Nothing auto-runs at boot — the banner is the explicit affordance:
  * - `resume`    — an `executing` plan with no step in flight and unfinished
- *                 steps left (boot reconcile marked the interrupted ones
- *                 `failed (interrupted)`, or a step failure paused the run).
- *                 The button sends a canned message; the model answers it
- *                 with `plan_resume`, which re-arms every unfinished step
- *                 through a fresh approval cycle.
+ *                 steps left. An unknown result blocks resume. A failed probe
+ *                 requires separate approval before continuing the rollout.
  * - `read-only` — another window holds a live ownership claim (boot
  *                 reconcile report or a lost claim race). This window only
  *                 renders the plan; a stale claim is taken over at the next
@@ -15,6 +12,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { getPlanRecovery, type PlanRecovery } from '../../infrastructure/ai/harness/orchestration/planRecovery';
 import { getGlobalAuditLog } from '../../infrastructure/ai/harness/policy/auditLog';
 
 import {
@@ -41,6 +39,7 @@ export interface PlanBannerState {
   interrupted: string[];
   ownerWindowId?: number;
   failedStepId?: string;
+  recovery?: PlanRecovery;
 }
 
 export interface DerivePlanBannerInput {
@@ -91,6 +90,7 @@ export function derivePlanBannerState(input: DerivePlanBannerInput): PlanBannerS
     planId: plan.id,
     goal: plan.goal,
     failedStepId: plan.steps.find(step => step.status === 'failed')?.id,
+    recovery: getPlanRecovery(plan),
     interrupted: plan.steps
       .filter(step => step.status === 'failed'
         && (step.statusReason ?? '').includes(INTERRUPTED_REASON))

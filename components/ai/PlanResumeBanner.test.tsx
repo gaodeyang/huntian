@@ -55,6 +55,31 @@ test('read-only variant renders the notice and no Resume button', () => {
   assert.doesNotMatch(markup, /plan-banner-resume-button/);
 });
 
+test('unknown effects require a human check and never present a normal resume button', () => {
+  const markup = renderToStaticMarkup(
+    <I18nProvider locale="en">
+      <PlanResumeBanner state={{ ...resumeState, recovery: { kind: 'unknown', stepId: 's2', targets: ['web-a'] } }}
+        onResume={() => assert.fail('no replay')} onEnd={() => {}} />
+    </I18nProvider>,
+  );
+  assert.match(markup, /unknown/i);
+  assert.match(markup, /web-a/);
+  assert.match(markup, /plan-banner-end-button/);
+  assert.doesNotMatch(markup, /plan-banner-resume-button/);
+});
+
+test('a recorded file target offers metadata inspection, not retry', () => {
+  const markup = renderToStaticMarkup(
+    <I18nProvider locale="zh-CN">
+      <PlanResumeBanner state={{ ...resumeState, recovery: { kind: 'unknown', stepId: 's2', targets: ['web-a'],
+        inspection: { path: '/example', targets: [{ host: 'web-a', hostId: 'h1', hostname: 'example.test' }] },
+      } }} onResume={() => {}} />
+    </I18nProvider>,
+  );
+  assert.match(markup, /核对文件状态/);
+  assert.doesNotMatch(markup, />恢复</);
+});
+
 test('clicking Resume invokes the callback', async () => {
   let clicks = 0;
   const renderer = await mount(

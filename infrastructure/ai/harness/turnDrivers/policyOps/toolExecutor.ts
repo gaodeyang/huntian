@@ -60,6 +60,7 @@ export interface RunnerToolsBundle {
 
 export interface ToolRunnerDeps {
   chain: MiddlewareChain;
+  onExecution?: (phase: 'start' | 'end', call: Pick<RunnerToolCall, 'toolCallId' | 'toolName'>, hostId?: string) => void;
   toolsBundle: RunnerToolsBundle;
   signal: AbortSignal;
   chatSessionId: string;
@@ -140,6 +141,19 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
       return { output: { type: 'error-text', value: preview }, isError: true, preview };
     }
 
+    // Validation can yield after approval. Never dispatch a stopped turn's call.
+    if (signal.aborted) {
+      const reason = 'Tool call cancelled.';
+      return { output: { type: 'execution-denied', reason }, isError: true, preview: reason };
+    }
+
+    // Meta tools such as ask_user and plan_propose can contain entire approval
+    // cycles. Time only concrete catalog invocations, after validation and ASK.
+    const started = specByToolName.has(call.toolName) ? Date.now() : undefined;
+    const timing = () => started == null ? {} : { executionMs: Math.max(0, Date.now() - started) };
+    const execution = started != null && deps.onExecution
+      ? { toolName: call.toolName, toolCallId: call.toolCallId } : undefined;
+    if (execution) deps.onExecution?.('start', execution, deps.resolveTarget?.(call.args).hostId);
     try {
       let result = await (toolEntry.execute as (
         args: Record<string, unknown>,
@@ -159,14 +173,12 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
       const output: LanguageModelV4ToolResultOutput = typeof result === 'string'
         ? { type: isError ? 'error-text' : 'text', value: result }
         : { type: isError ? 'error-json' : 'json', value: result as JSONValue };
-      return { output, isError, preview: previewToolResult(result) };
+      return { ...timing(), output, isError, preview: previewToolResult(result) };
     } catch (err) {
-      if (signal.aborted) {
-        const preview = 'Tool call cancelled.';
-        return { output: { type: 'error-text', value: preview }, isError: true, preview };
-      }
-      const preview = formatToolErrorContent(err);
-      return { output: { type: 'error-text', value: preview }, isError: true, preview };
+      const preview = signal.aborted ? 'Tool call cancelled.' : formatToolErrorContent(err);
+      return { ...timing(), output: { type: 'error-text', value: preview }, isError: true, preview };
+    } finally {
+      if (execution) deps.onExecution?.('end', execution);
     }
   };
 

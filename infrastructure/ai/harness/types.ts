@@ -15,6 +15,8 @@ export type AgentEventType =
   | 'model_delta'
   | 'reasoning_delta'
   | 'tool_call'
+  | 'tool_execution'
+  | 'turn_stopping'
   | 'tool_result'
   | 'file_change'
   | 'web_search'
@@ -82,6 +84,8 @@ export interface ToolResultEvent extends AgentEventBase {
   toolName?: string;
   result: string;
   isError?: boolean;
+  /** Catalog invocation only; excludes the permission gate. Absent if not executed. */
+  executionMs?: number;
 }
 
 export interface FileChangeEvent extends AgentEventBase {
@@ -198,6 +202,8 @@ export interface StepEndEvent extends AgentEventBase {
   type: 'step_end';
   callId: string;
   stepNumber: number;
+  /** Time from model dispatch until its stream closes, before local tools run. */
+  modelMs?: number;
   modelId?: string;
   finishReason?: string;
   promptTokens: number;
@@ -231,6 +237,8 @@ export interface InteractionResolvedEvent extends AgentEventBase {
   interactionId: string;
   kind: InteractionKind;
   status: InteractionStatus;
+  /** Elapsed user response time, including time the panel was unmounted. */
+  waitMs?: number;
   toolCallId?: string;
 }
 
@@ -255,6 +263,8 @@ export type AgentEvent =
   | ModelDeltaEvent
   | ReasoningDeltaEvent
   | ToolCallEvent
+  | (AgentEventBase & { type: 'tool_execution'; phase: 'start' | 'end'; toolCallId: string; toolName: string; hostId?: string })
+  | (AgentEventBase & { type: 'turn_stopping' })
   | ToolResultEvent
   | FileChangeEvent
   | WebSearchEvent

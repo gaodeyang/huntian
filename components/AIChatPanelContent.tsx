@@ -1,7 +1,7 @@
 import React, { type Dispatch, type SetStateAction } from 'react';
 import { History, Plus, Undo2 } from 'lucide-react';
 import type { AIPermissionMode, AISession, ChatMessage, DiscoveredAgent, ExternalAgentConfig, AgentModelPreset, ProviderConfig, UploadedFile } from '../infrastructure/ai/types';
-import type { Host, VaultNote } from '../types';
+import type { Host, Snippet, VaultNote } from '../types';
 import type { UserSkillOption } from './ai/userSkillsState';
 import type { AIQuickMessage } from '../infrastructure/ai/quickMessages';
 import { isBuiltinAgentId } from '../infrastructure/ai/harness/backendRegistry';
@@ -121,6 +121,8 @@ interface AIChatPanelContentProps {
   setGlobalPermissionMode?: (mode: AIPermissionMode) => void;
   notes?: VaultNote[];
   hosts?: Host[];
+  snippets?: Snippet[];
+  onOpenVaultSnippet?: (snippetId: string) => void;
   /** Mention Note: attach a Vault → Notes entry as inline context. */
   onMentionNote?: (note: VaultNote) => void;
   onOpenVaultNote?: (noteId: string) => void;
@@ -218,6 +220,8 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   setGlobalPermissionMode,
   notes = [],
   hosts = [],
+  snippets = [],
+  onOpenVaultSnippet,
   onMentionNote,
   onOpenVaultNote,
   onOpenVaultHost,
@@ -370,6 +374,8 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 onForkFromMessage={onForkFromMessage}
                 notes={notes}
                 hosts={hosts}
+                snippets={snippets}
+                onOpenVaultSnippet={onOpenVaultSnippet}
                 onOpenVaultNote={onOpenVaultNote}
                 onOpenVaultHost={onOpenVaultHost}
                 onOpenVaultSection={onOpenVaultSection}

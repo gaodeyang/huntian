@@ -5,6 +5,7 @@ import {
   resolveSessionQueueKeyForTests,
   withAgentToolContext,
 } from './capabilityTools';
+import { reserveSessionSlot } from '../shared/sessionExecutionQueue';
 import { ToolOutputStore } from './toolOutputStore';
 import { buildTerminalWriteFingerprint, ToolResultDedup } from './toolResultDedup';
 import { collectPreservedTerminalWriteFingerprints } from './turnDrivers/messageBuilder';
@@ -29,6 +30,30 @@ describe('capabilityTools session queue keys', () => {
       'chat-1',
     );
     assert.equal(key, null);
+  });
+
+  it('cancellation while queued prevents bridge dispatch and releases the next slot', async () => {
+    const calls: string[] = [];
+    const { tools, toolsContext } = createAgentToolsFromCatalog({
+      aiExec: async (_id, command) => {
+        calls.push(command);
+        return { ok: true, exitCode: 0, stdout: '', stderr: '' };
+      },
+    }, { sessions: [{ sessionId: 's', hostId: 'h1', hostname: 'test', label: 'test', connected: true }] }, [], 'auto', undefined, 'queue-test');
+    const execute = tools.terminal_execute.execute as (args: { sessionId: string; command: string }, options: {
+      abortSignal?: AbortSignal; toolCallId: string; messages: []; context: typeof toolsContext.terminal_execute;
+    }) => Promise<unknown>;
+    const run = (command: string, abortSignal?: AbortSignal) => execute({ sessionId: 's', command }, {
+      abortSignal, toolCallId: command, messages: [], context: toolsContext.terminal_execute,
+    });
+    const slot = reserveSessionSlot('queue-test:s');
+    const controller = new AbortController();
+    const pending = run('first', controller.signal);
+    controller.abort();
+    slot.release();
+    await pending;
+    await run('next');
+    assert.deepEqual(calls, ['next']);
   });
 
   it('still serializes terminal.execute on the same session', () => {

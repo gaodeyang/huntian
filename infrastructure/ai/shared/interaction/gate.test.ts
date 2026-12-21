@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { globalTraceStore } from '../../harness/traceStore';
 import {
   STORAGE_KEY_AI_INTERACTION_OUTCOMES,
   STORAGE_KEY_AI_INTERACTION_REQUESTS,
@@ -9,6 +10,7 @@ import {
   clearAllInteractions,
   clearInteractionIds,
   getPendingInteractionRequests,
+  getPendingInteractionStartedAt,
   hasPendingInteraction,
   onInteractionRequested,
   onInteractionResolved,
@@ -104,6 +106,26 @@ test('requestInteraction resolves with the sanitized answer and fills latency', 
   assert.ok((answer.latencyMs as number) >= 0);
   assert.equal(hasPendingInteraction(request.interactionId), false);
   clearAllInteractions();
+});
+
+test('waiting start survives a duplicate join and replay, and clears on cancellation and timeout', async () => {
+  const request = selectRequest();
+  const first = requestInteraction(request);
+  const start = getPendingInteractionStartedAt(request.interactionId);
+  assert.equal(typeof start, 'number');
+  const duplicate = requestInteraction(request);
+  const replayed: string[] = [];
+  replayPendingInteractions(item => replayed.push(item.interactionId));
+  assert.ok(replayed.includes(request.interactionId));
+  assert.equal(getPendingInteractionStartedAt(request.interactionId), start);
+  clearInteractionIds([request.interactionId]);
+  assert.equal((await first).status, 'cancelled');
+  assert.equal((await duplicate).status, 'cancelled');
+  assert.equal(getPendingInteractionStartedAt(request.interactionId), undefined);
+
+  const timed = selectRequest({ timeoutMs: 0 });
+  assert.equal((await requestInteraction(timed)).status, 'timeout');
+  assert.equal(getPendingInteractionStartedAt(timed.interactionId), undefined);
 });
 
 test('a duplicate requestInteraction joins the existing waiters', async () => {
@@ -327,8 +349,9 @@ test('requests mirrored by another window are imported and answerable locally', 
   clearAllInteractions();
   const remoteRequest = selectRequest({ chatSessionId: 'chat-remote' });
   const staleRequest = selectRequest({ chatSessionId: 'chat-remote' });
+  const originalStart = Date.now() - 75_000;
   writeMirrorRaw(STORAGE_KEY_AI_INTERACTION_REQUESTS, [
-    { request: remoteRequest, at: Date.now() },
+    { request: remoteRequest, at: originalStart },
     // Older than the 2h TTL — must not be imported.
     { request: staleRequest, at: Date.now() - 3 * 60 * 60 * 1000 },
   ]);
@@ -341,9 +364,17 @@ test('requests mirrored by another window are imported and answerable locally', 
   assert.equal(seen[0].interactionId, remoteRequest.interactionId);
   assert.equal(hasPendingInteraction(remoteRequest.interactionId), true);
   assert.equal(hasPendingInteraction(staleRequest.interactionId), false);
+  assert.equal(getPendingInteractionStartedAt(remoteRequest.interactionId), originalStart);
+  assert.equal(getPendingInteractionStartedAt(staleRequest.interactionId), undefined);
 
   // Answering the remote entry writes the outcome for the owning window.
   resolveInteraction(answered(remoteRequest.interactionId, 'svc:web'));
+  assert.equal(getPendingInteractionStartedAt(remoteRequest.interactionId), undefined);
+  const trace = globalTraceStore.getEvents('chat-remote').find(event =>
+    event.type === 'interaction_resolved' && event.interactionId === remoteRequest.interactionId);
+  assert.ok(trace?.type === 'interaction_resolved');
+  assert.ok((trace.waitMs ?? 0) >= 75_000);
+  assert.equal('value' in trace, false);
   const outcomes = readMirror<{ interactionId: string }>(STORAGE_KEY_AI_INTERACTION_OUTCOMES);
   assert.ok(outcomes.some(entry => entry.interactionId === remoteRequest.interactionId));
   unsub();

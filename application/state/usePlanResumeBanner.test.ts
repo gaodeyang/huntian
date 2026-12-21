@@ -71,6 +71,7 @@ test('an interrupted plan offers resume and lists the interrupted steps', () => 
   ]);
   const banner = derivePlanBannerState({ plan: interrupted });
   assert.equal(banner?.kind, 'resume');
+  assert.equal(banner?.recovery?.kind, 'unknown');
   assert.equal(banner?.planId, 'plan-1');
   assert.equal(banner?.goal, 'Rolling restart');
   // Only the reconcile-marked step counts as interrupted; s3 is merely unfinished.

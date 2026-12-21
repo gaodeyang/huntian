@@ -149,7 +149,7 @@ test('each replay carries the one-shot grant key hashed from the frozen invocati
 
   const call = recording.calls[0];
   assert.equal(call.toolName, 'terminal_execute');
-  assert.equal(call.toolCallId, 'planstep-plan-1-s1');
+  assert.match(call.toolCallId, /^planstep-plan-1-s1:[\da-f-]+$/);
   const expected: PlanGrantKey = {
     planId: 'plan-1',
     stepId: 's1',
@@ -189,7 +189,7 @@ test('a fanned-out step issues one host-bound grant per machine', async () => {
   // Batch 0 runs h1+h2 concurrently, batch 1 runs h3.
   assert.deepEqual(recording.calls.map(call => call.plan), [expected[0], expected[1], expected[2]]);
   assert.deepEqual(
-    recording.calls.map(call => call.toolCallId),
+    recording.calls.map(call => call.toolCallId.split(':')[0]),
     ['planstep-plan-1-s1-b0h0', 'planstep-plan-1-s1-b0h1', 'planstep-plan-1-s1-b1h0'],
   );
 });
@@ -206,6 +206,16 @@ test('the resolved session is injected into the invocation args', async () => {
   const result = await executePlan('plan-1', deps);
   assert.equal(result.status, 'completed');
   assert.deepEqual(recording.calls[0].args, { command: 'echo s1', sessionId: 'sess-10.0.0.1' });
+});
+
+test('a stale explicit session cannot override the approved host resolution', async () => {
+  const { runner, recording } = fakeRunner();
+  const { deps } = setup(planOf([makeStep('s1', {
+    invocation: { capabilityId: 'terminal.execute', args: { sessionId: 'old-session', command: 'check' } },
+  })]), { runner, resolveSession: async () => ({ sessionId: 'new-session' }) });
+  const result = await executePlan('plan-1', deps);
+  assert.equal(result.status, 'paused');
+  assert.equal(recording.calls.length, 0);
 });
 
 test('session acquisition failure is a step failure, never a plan abort', async () => {
@@ -466,6 +476,18 @@ test('the canary runs alone first and a failing gate holds the fleet back', asyn
   assert.equal(store.getById('plan-1')?.status, 'executing');
 });
 
+test('a probe without an exit code cannot release untouched hosts', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => call.args.command === 'probe' ? okOutcome() : execOutcome(0),
+  });
+  const { deps } = setup(planOf([fleetStep({
+    rollout: { strategy: 'batch', batchSize: 1, healthCheck: { kind: 'command', command: 'probe' }, onFailure: 'pause' },
+  })]), { runner, resolveSession: hostSessions });
+  const result = await executePlan('plan-1', deps);
+  assert.equal(result.status, 'paused');
+  assert.deepEqual(recording.calls.map(hostOf), ['h1', 'h1']);
+});
+
 test('a passing gate releases the next batch and the concurrency cap holds', async () => {
   const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0), delayMs: 5 });
   const { deps } = setup(planOf([
@@ -600,13 +622,21 @@ test('an ask gate the user approves releases the next batch', async () => {
 });
 
 test('gate and host events carry the batch layout', async () => {
-  const { runner } = fakeRunner({ outcomeFor: () => execOutcome(0) });
+  let releaseFirst!: () => void;
+  const secondFinished = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const { runner } = fakeRunner({ outcomeFor: async call => {
+    if (hostOf(call) === 'h1') await secondFinished;
+    return execOutcome(0);
+  } });
   const stepEvents: WaveStepEvent[] = [];
   const { deps } = setup(planOf([
     fleetStep({
       rollout: { strategy: 'batch', batchSize: 2, onFailure: 'pause', healthCheck: { kind: 'exit-code' } },
     }),
-  ]), { runner, resolveSession: hostSessions, onStepEvent: event => stepEvents.push(event) });
+  ]), { runner, resolveSession: hostSessions, onStepEvent: event => {
+    stepEvents.push(event);
+    if (event.type === 'host-end' && event.host === 'h2') releaseFirst();
+  } });
 
   await executePlan('plan-1', deps);
 
@@ -614,7 +644,15 @@ test('gate and host events carry the batch layout', async () => {
   // The last batch is not probed — there is nothing left to release.
   assert.deepEqual(gates.map(event => `${event.batch}:${event.kind}:${event.passed}`), ['0:exit-code:true']);
   const hosts = stepEvents.filter((event): event is WaveHostEvent => event.type === 'host-end');
-  assert.deepEqual(hosts.map(event => `${event.host}:b${event.batch}`), ['h1:b0', 'h2:b0', 'h3:b1', 'h4:b1']);
+  assert.equal(hosts[0].host, 'h2');
+  assert.deepEqual(hosts.map(event => `${event.host}:b${event.batch}`).sort(), ['h1:b0', 'h2:b0', 'h3:b1', 'h4:b1']);
+  const gateIndex = stepEvents.indexOf(gates[0]);
+  for (const event of hosts) {
+    const start = stepEvents.findIndex(item => item.type === 'host-start' && item.host === event.host);
+    const finish = stepEvents.indexOf(event);
+    assert.ok(start >= 0 && start < finish);
+    assert.ok(event.batch === 0 ? finish < gateIndex : start > gateIndex);
+  }
   // Every machine is announced before its outcome, so a card can show it running.
   const starts = stepEvents.filter((event): event is WaveHostStartEvent => event.type === 'host-start');
   assert.deepEqual(starts.map(event => `${event.host}:b${event.batch}`), ['h1:b0', 'h2:b0', 'h3:b1', 'h4:b1']);
@@ -695,6 +733,31 @@ function restoreStep(overrides: Partial<PlanStep> = {}): PlanStep {
     ...overrides,
   });
 }
+
+test('a missing terminal receipt is not a successful change or a reason to restore', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => call.args.command === BACKUP ? execOutcome(0) : execOutcome(-1),
+  });
+  const { deps, store } = setup(planOf([restoreStep({ hosts: ['h1'] })]), { runner, resolveSession: hostSessions });
+  const result = await executePlan('plan-1', deps);
+  assert.equal(result.status, 'paused');
+  assert.equal(store.get('chat-1')?.steps[0].recovery?.kind, 'unknown');
+  assert.deepEqual(recording.calls.map(call => call.args.command), [BACKUP, 'systemctl restart nginx']);
+});
+
+test('a lost receipt after dispatch blocks further batches and automatic restore', async () => {
+  const { runner, recording } = fakeRunner({
+    outcomeFor: call => call.args.command === BACKUP ? execOutcome(0) : errOutcome('connection lost'),
+  });
+  const { deps, store } = setup(planOf([restoreStep({
+    rollout: { strategy: 'batch', batchSize: 1, onFailure: 'continue' },
+  })]), { runner, resolveSession: hostSessions });
+  const result = await executePlan('plan-1', deps);
+  assert.equal(result.status, 'paused');
+  assert.equal(store.get('chat-1')?.steps[0].recovery?.kind, 'unknown');
+  assert.deepEqual(recording.calls.map(call => call.args.command), [BACKUP, 'systemctl restart nginx']);
+  assert.match(result.summary, /unknown/i);
+});
 
 test('the backup runs before the change on every machine', async () => {
   const { runner, recording } = fakeRunner({ outcomeFor: () => execOutcome(0) });

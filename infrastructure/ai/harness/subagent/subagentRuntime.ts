@@ -451,6 +451,8 @@ export async function runSubagent(input: SubagentRunInput): Promise<SubagentRunR
       },
     });
 
+    if (loop.reason === 'error') throw new Error('Subagent model stream failed.');
+    if (loop.reason === 'aborted') throw new Error('Subagent cancelled.');
     const result = extractSubagentResult(loop.messages);
     const finalText = result || `The subagent "${spec.name}" finished without a report.`;
     input.eventBus.emit({

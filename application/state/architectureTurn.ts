@@ -313,8 +313,8 @@ export async function runArchitectureTurn(
     if (result.reason === 'aborted') {
       return { ok: false, message: '', error: 'The run was stopped before this machine was configured.' };
     }
-    if (transcript.error) {
-      return { ok: false, message: transcript.report, error: transcript.error };
+    if (transcript.error || result.reason === 'error') {
+      return { ok: false, message: transcript.report, error: transcript.error || 'The agent failed before verification completed.' };
     }
     const report = transcript.report;
     if (result.stepLimitReached) {

@@ -115,7 +115,8 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   const [edits, setEdits] = useState<Record<string, Partial<PlanStepView>>>({});
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [draft, setDraft] = useState<EditDraft | null>(null);
-  const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() => new Set());
+  const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() =>
+    new Set(request.metadata?.probeOnly === true ? steps.map(step => step.id) : []));
   const [noteText, setNoteText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -480,7 +481,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={submitting || cascadeSource !== undefined}
+                    disabled={submitting || cascadeSource !== undefined || request.metadata?.probeOnly === true}
                     className={decisionClass('edit', decision === 'edited')}
                     onClick={() => beginEdit(step)}
                   >

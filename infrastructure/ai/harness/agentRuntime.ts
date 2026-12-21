@@ -255,9 +255,11 @@ export class AgentRuntime {
       });
       if (input.signal.aborted) {
         reason = 'aborted';
+      } else if (outcome.failed) {
+        reason = 'error';
       }
     } catch (err) {
-      reason = 'error';
+      reason = input.signal.aborted ? 'aborted' : 'error';
       emit({
         id: `turn-error-${turnId}`,
         type: 'error',

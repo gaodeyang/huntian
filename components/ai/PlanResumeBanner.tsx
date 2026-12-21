@@ -22,6 +22,10 @@ interface PlanResumeBannerProps {
 export function PlanResumeBanner({ state, onResume, onEnd, disabled }: PlanResumeBannerProps) {
   const { t } = useI18n();
   const [confirmEnd, setConfirmEnd] = React.useState(false);
+  const recovery = state.recovery;
+  const unknown = recovery?.kind === 'unknown';
+  const inspect = recovery?.kind === 'unknown' && !!recovery.inspection;
+  const verify = recovery?.kind === 'verify';
 
   if (state.kind === 'read-only') {
     return (
@@ -47,11 +51,17 @@ export function PlanResumeBanner({ state, onResume, onEnd, disabled }: PlanResum
       className="mx-3 mb-1.5 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-4 text-amber-600 dark:text-amber-400"
     >
       <span className="min-w-0 basis-full break-words">
-        <span className="font-medium">{state.failedStepId
-          ? t('ai.plan.failedStep', { step: state.failedStepId })
-          : t('ai.plan.resumeTitle')}</span>
+        <span className="font-medium">{recovery
+          ? t(unknown ? 'ai.plan.unknownTitle' : 'ai.plan.verifyTitle', { step: recovery.stepId })
+          : state.failedStepId ? t('ai.plan.failedStep', { step: state.failedStepId }) : t('ai.plan.resumeTitle')}</span>
         {' '}
-        <span>{confirmEnd ? t('ai.plan.endWarning') : t('ai.plan.resumeBody', { goal: state.goal })}</span>
+        <span>{confirmEnd ? t('ai.plan.endWarning') : recovery
+          ? t(unknown ? 'ai.plan.unknownBody' : 'ai.plan.verifyBody')
+          : t('ai.plan.resumeBody', { goal: state.goal })}</span>
+        {inspect && !confirmEnd && <span className="block">{t('ai.plan.inspectHint')}</span>}
+        {recovery && recovery.targets.length > 0 && (
+          <span className="block max-h-20 overflow-auto break-all">{t('ai.plan.hostsLabel')}: {recovery.targets.join(', ')}</span>
+        )}
       </span>
       {onEnd && (
         <button
@@ -71,7 +81,7 @@ export function PlanResumeBanner({ state, onResume, onEnd, disabled }: PlanResum
         <button type="button" className="px-2 py-0.5" onClick={() => setConfirmEnd(false)}>
           {t('common.cancel')}
         </button>
-      ) : onResume ? (
+      ) : onResume && (!unknown || inspect) ? (
         <button
           type="button"
           data-testid="plan-banner-resume-button"
@@ -79,7 +89,7 @@ export function PlanResumeBanner({ state, onResume, onEnd, disabled }: PlanResum
           onClick={onResume}
           className="shrink-0 rounded border border-amber-500/40 px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-amber-500/20 cursor-pointer disabled:pointer-events-none disabled:opacity-50"
         >
-          {t('ai.plan.resumeButton')}
+          {t(inspect ? 'ai.plan.inspectButton' : verify ? 'ai.plan.verifyButton' : 'ai.plan.resumeButton')}
         </button>
       ) : null}
     </div>

@@ -135,7 +135,7 @@ export function buildPlanApprovalRequest(
   return {
     // A re-approval after edits is a NEW interaction: the gate mirror resolves
     // already-answered ids instantly (gate.ts findMirroredOutcome).
-    interactionId: options.interactionId ?? `plan-approval_${plan.id}_${Date.now()}`,
+    interactionId: options.interactionId ?? `plan-approval_${plan.id}_${crypto.randomUUID()}`,
     kind: 'plan-approval',
     source: options.source ?? 'huntian',
     backend: 'policy-ops',
@@ -143,7 +143,7 @@ export function buildPlanApprovalRequest(
     ...(options.turnId ? { turnId: options.turnId } : {}),
     title: plan.goal,
     planId: plan.id,
-    steps: toPlanStepViews(plan),
+    steps: toPlanStepViews({ ...plan, steps: plan.steps.filter(step => step.status !== 'done' && step.status !== 'rejected') }),
     ...(options.scope ? { scope: options.scope } : {}),
     // The card must outlive the turn — approval can come after a restart.
     persistence: 'session',
@@ -200,6 +200,7 @@ function summarize(plan: OpsPlan): string {
     else if (step.status === 'done') counts.done += 1;
     else counts.pending += 1;
   }
+  if (plan.status === 'aborted') return 'The remaining steps were rejected. Completed work was not rolled back.';
   if (plan.status === 'rejected') {
     return 'The user rejected the plan. Do not execute any of its steps; propose a revised plan if the goal still stands.';
   }
@@ -264,8 +265,9 @@ export async function applyPlanAnswer(
     const patches: Record<string, Partial<Omit<PlanStep, 'id' | 'status'>>> = {};
     for (const [stepId, patch] of Object.entries(answer.edits)) {
       const step = plan.steps.find(candidate => candidate.id === stepId);
+      if (!step || step.status === 'done' || step.status === 'rejected') continue;
       const stepPatch = toStepPatch(patch);
-      if (step && changesFrozenExecution(step, stepPatch)) {
+      if (changesFrozenExecution(step, stepPatch)) {
         for (const invocation of stepInvocations(step)) {
           grants.revoke({
             planId,
@@ -291,17 +293,21 @@ export async function applyPlanAnswer(
   //    target host (plus the health probe the card showed), each bound to that
   //    machine by the hash. A grant never covers a host the user did not see.
   const updated = store.getById(planId);
-  if (updated) {
+  if (updated?.status === 'approved') {
+    const keys = [];
     for (const step of updated.steps) {
       if (step.status !== 'approved') continue;
       for (const invocation of stepInvocations(step)) {
-        grants.add({
-          planId,
-          stepId: step.id,
-          invocationHash: await invocationHash(invocation),
-        });
+        keys.push({ planId, stepId: step.id, invocationHash: await invocationHash(invocation) });
       }
     }
+    if (store.getById(planId) !== updated) {
+      return { status: 'cancelled', contradictions: [], summary: 'Plan changed before grants were issued.' };
+    }
+    grants.revokePlan(planId);
+    for (const key of keys) grants.add(key);
+  } else {
+    grants.revokePlan(planId);
   }
 
   const summary = updated ? summarize(updated) : `Plan ${planId} was removed during approval.`;
@@ -336,5 +342,8 @@ export async function requestPlanApproval(
   }
   const request = buildPlanApprovalRequest(plan, options);
   const answer = await requestInteraction(request);
+  if (answer.interactionId !== request.interactionId || store.getById(planId) !== plan) {
+    return { status: 'cancelled', contradictions: [], summary: 'The plan changed while awaiting approval. No decision was applied.' };
+  }
   return applyPlanAnswer(planId, answer, deps);
 }

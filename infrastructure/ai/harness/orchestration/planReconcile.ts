@@ -10,11 +10,9 @@
  *   and may only take over once the claim goes stale.
  * - A stale or absent claim means the previous run died mid-step. Steps
  *   still `running` become `failed (interrupted)`, `reconciledAt` is
- *   persisted, and the plan is reported resumable.
+ *   persisted, and replay is blocked until the actual effects are checked.
  *
- * Nothing auto-runs at boot: resume is an explicit affordance — the
- * `plan_resume` tool re-arms failed/skipped steps through a fresh approval
- * cycle, and only user approval restarts the scheduler.
+ * Nothing auto-runs at boot. Known failures need fresh approval.
  */
 
 import {
@@ -25,8 +23,8 @@ import type { AuditSink } from '../policy/auditLog';
 import { getGlobalAuditLog, initGlobalAuditLog } from '../policy/auditLog';
 import type { PersistedPlanRecord, PlanPersistenceBridge } from '../policy/planPersistence';
 
-/** Step failure reason written by the boot reconcile (spec.md §3.1). */
-export const INTERRUPTED_REASON = '(interrupted)';
+import { getPlanRecovery, INTERRUPTED_REASON } from './planRecovery';
+export { INTERRUPTED_REASON } from './planRecovery';
 
 /** Mirrors the main-process OWNERSHIP_STALE_MS (sessionStore.cjs). */
 export const OWNERSHIP_STALE_MS = 15000;
@@ -107,7 +105,8 @@ export async function reconcilePlans(deps: PlanReconcileDeps): Promise<PlanRecon
     const interrupted: string[] = [];
     for (const step of plan.steps) {
       if (step.status !== 'running') continue;
-      store.setStepStatus(plan.id, step.id, 'failed', INTERRUPTED_REASON);
+      store.setStepStatus(plan.id, step.id, 'failed', INTERRUPTED_REASON,
+        step.recovery?.kind === 'unknown' ? step.recovery : { kind: 'unknown' });
       interrupted.push(step.id);
     }
 
@@ -125,7 +124,7 @@ export async function reconcilePlans(deps: PlanReconcileDeps): Promise<PlanRecon
       planId: plan.id,
       status: updated.status,
       message: interrupted.length
-        ? `Boot reconcile: marked ${interrupted.length} interrupted step(s) failed (${interrupted.join(', ')}). Resume requires re-approval; nothing runs automatically.`
+        ? `Boot reconcile: interrupted step(s) ${interrupted.join(', ')} have unknown outcomes. Check actual state before any further changes.`
         : `Boot reconcile: plan was paused at shutdown. Resume requires re-approval; nothing runs automatically.`,
     });
 
@@ -135,7 +134,7 @@ export async function reconcilePlans(deps: PlanReconcileDeps): Promise<PlanRecon
       goal: plan.goal,
       liveOwner: false,
       interrupted,
-      resumable: isResumable(updated),
+      resumable: isResumable(updated) && getPlanRecovery(updated)?.kind !== 'unknown',
     };
   }
 }

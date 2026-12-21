@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import {
   _resetFleetPanelControllerForTests,
   getFleetPanelRolloutState,
+  inspectFleetPanelRollout,
   reapproveFleetPanelRollout,
   startFleetPanelRollout,
   type FleetPanelRolloutDeps,
@@ -107,7 +108,7 @@ function fakeScope(): FleetSessionScope {
     dialedSessions: () => [],
     resolve: async (host: string) => {
       const match = SESSIONS.find(session => session.hostId === host);
-      return match ? { sessionId: match.sessionId } : { error: `no session for ${host}` };
+      return match ? { sessionId: match.sessionId, hostId: match.hostId, hostname: match.hostname } : { error: `no session for ${host}` };
     },
     releaseAll: async () => {},
   };
@@ -342,6 +343,93 @@ test('a failed step pauses the release and the rest can be approved again', asyn
   // Two rounds of two machines: the failed round ran, the repaired one ran too.
   assert.equal(executions.length, 4);
 
+  _resetFleetPanelControllerForTests();
+});
+
+test('the panel rechecks a failed canary probe without repeating the change', async () => {
+  _resetFleetPanelControllerForTests();
+  const executions: Array<{ sessionId: string; command: string }> = [];
+  const cards = cardChannel([APPROVE_ALL, APPROVE_ALL, APPROVE_ALL]);
+  let probes = 0;
+  await startFleetPanelRollout(draft({ steps: [{
+    ...draft().steps[0], batchSize: 1, gateKind: 'command', gateCommand: 'probe',
+  }] }), {
+    targets: TARGETS, requestInteraction: cards.requestInteraction, registry: fakeRegistry(),
+    bridge: fakeBridge(executions, command => command === 'probe' && ++probes === 1 ? 1 : 0),
+    audit: fakeAudit(), createScope: () => fakeScope(),
+  });
+  assert.equal(getFleetPanelRolloutState().recovery, 'verify');
+  await reapproveFleetPanelRollout();
+  assert.deepEqual(executions.map(call => call.command), [COMMAND, 'probe', 'probe']);
+  assert.deepEqual(cards.raised[1].steps?.[0].hosts, ['h1']);
+  assert.equal(cards.raised[1].source, 'fleet-panel');
+  await reapproveFleetPanelRollout();
+  assert.deepEqual(cards.raised[2].steps?.[0].hosts, ['h2']);
+  assert.deepEqual(executions.filter(call => call.command === COMMAND).map(call => call.sessionId), ['session-h1', 'session-h2']);
+  assert.equal(getFleetPanelRolloutState().phase, 'succeeded');
+  _resetFleetPanelControllerForTests();
+});
+
+test('bridge disconnect without a receipt never triggers a restore or full retry', async () => {
+  _resetFleetPanelControllerForTests();
+  const actions: string[] = [];
+  const cards = cardChannel([APPROVE_ALL, APPROVE_ALL]);
+  const bridge = { aiExec: async (_session: string, command: string) => {
+    actions.push(command);
+    return command === 'backup' ? { ok: true, exitCode: 0 } : { ok: false, error: 'connection lost' };
+  } } as unknown as HuntianBridge;
+  await startFleetPanelRollout(draft({ steps: [{ ...draft().steps[0], batchSize: 1,
+    restore: { backupCommand: 'backup', restoreCommand: 'restore', autoRestore: true },
+  }] }), { targets: TARGETS, bridge, requestInteraction: cards.requestInteraction,
+    registry: fakeRegistry(), audit: fakeAudit(), createScope: () => fakeScope() });
+  await reapproveFleetPanelRollout();
+  assert.deepEqual(actions, ['backup', COMMAND]);
+  assert.equal(getFleetPanelRolloutState().recovery, 'unknown');
+  assert.equal(getFleetPanelRolloutState().resumable, false);
+  _resetFleetPanelControllerForTests();
+});
+
+test('unknown upload checks only the attempted host via stat, never an upload or automatic approval', async () => {
+  _resetFleetPanelControllerForTests();
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const cards = cardChannel([APPROVE_ALL, APPROVE_ALL]);
+  const bridge = { aiCapability: async (method: string, args: Record<string, unknown>) => {
+    calls.push([method, args]);
+    if (method === 'huntian/sftp/upload') return { ok: false, error: 'lost receipt' };
+    return { ok: true, stat: { type: 'file', sizeKnown: true, size: 123 } };
+  } } as unknown as HuntianBridge;
+  await startFleetPanelRollout(draft({ steps: [{ ...draft().steps[0], batchSize: 1, kind: 'upload',
+    upload: { localPath: 'release.txt', remotePath: '/srv/release.txt', mode: '' },
+  }] }), { targets: TARGETS, bridge, requestInteraction: cards.requestInteraction, registry: fakeRegistry(),
+    audit: fakeAudit(), createScope: () => fakeScope() });
+  assert.equal(getFleetPanelRolloutState().resumable, false);
+  assert.equal(getFleetPanelRolloutState().canInspect, true);
+  await reapproveFleetPanelRollout();
+  assert.equal(calls.length, 1);
+  await inspectFleetPanelRollout();
+  assert.deepEqual(calls.map(c => c[0]), ['huntian/sftp/upload', 'huntian/sftp/stat']);
+  assert.deepEqual(calls[1][1], { sessionId: 'session-h1', path: '/srv/release.txt' });
+  assert.equal(cards.raised[1].source, 'fleet-panel');
+  assert.deepEqual(cards.raised[1].steps?.[0].hosts, ['h1']);
+  assert.equal(getFleetPanelRolloutState().resumable, false);
+  assert.equal(getFleetPanelRolloutState().inspection?.[0].size, 123);
+  assert.equal(getFleetPanelRolloutState().phase, 'failed');
+  _resetFleetPanelControllerForTests();
+});
+
+test('the panel blocks full-step replay after a partial change', async () => {
+  _resetFleetPanelControllerForTests();
+  const executions: Array<{ sessionId: string; command: string }> = [];
+  const cards = cardChannel([APPROVE_ALL, APPROVE_ALL]);
+  await startFleetPanelRollout(draft(), {
+    targets: TARGETS, requestInteraction: cards.requestInteraction, registry: fakeRegistry(),
+    bridge: fakeBridge(executions, () => executions.length === 1 ? 0 : 1),
+    audit: fakeAudit(), createScope: () => fakeScope(),
+  });
+  assert.equal(getFleetPanelRolloutState().resumable, false);
+  await reapproveFleetPanelRollout();
+  assert.equal(cards.raised.length, 1);
+  assert.equal(executions.length, 2);
   _resetFleetPanelControllerForTests();
 });
 

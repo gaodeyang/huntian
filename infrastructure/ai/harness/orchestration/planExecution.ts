@@ -56,6 +56,7 @@ export function beginFleetRollout(
   const hosts: RolloutHostInit[] = [];
   let groupPath: string | undefined;
   for (const step of plan.steps) {
+    if (step.status === 'done' || step.status === 'rejected') continue;
     if (groupPath === undefined && step.group) groupPath = step.group;
     for (const host of step.hosts) {
       hosts.push({
@@ -191,6 +192,7 @@ export interface FleetPlanExecutionDeps {
   /** Closes the ephemeral fleet sessions on every scheduler exit path. */
   releaseSessions?: () => Promise<void>;
   maxConcurrency?: number;
+  requireExitCode?: boolean;
   onStepEvent?: (event: WaveStepEvent) => void;
 }
 
@@ -267,6 +269,7 @@ export async function executeFleetPlan(
       permissionMode: deps.permissionMode,
       signal,
       planStore: deps.store,
+      requireExitCode: deps.requireExitCode,
       ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
       ...(deps.maxConcurrency !== undefined ? { maxConcurrency: deps.maxConcurrency } : {}),
       ...(deps.requestGateApproval ? { requestGateApproval: deps.requestGateApproval } : {}),

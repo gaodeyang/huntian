@@ -38,6 +38,7 @@ import type { MiddlewareBase } from '../../middleware/types';
 import { buildCallOptions, mapV4Usage, type FlatUsage } from './modelAdapter';
 import type { PolicyOpsToolsBundle } from './opsTools';
 import { createToolRunner, type ToolRunner } from './toolExecutor';
+import { createProgressGuard } from './progressGuard';
 
 export interface PolicyOpsLoopInput {
   model: LanguageModelV4;
@@ -92,11 +93,12 @@ export interface PolicyOpsLoopInput {
   /** Set when this loop runs a subagent (spec.md §7); tags the audit records. */
   subagentId?: string;
   emit: TurnDriverContext['emit'];
-  ui: Pick<TurnUiCallbacks, 'addMessageToSession' | 'updateMessageById'>;
+  progressGuard?: ReturnType<typeof createProgressGuard>;
+  ui: Pick<TurnUiCallbacks, 'addMessageToSession' | 'updateMessageById' | 'translate'>;
 }
 
 export interface PolicyOpsLoopResult {
-  reason: 'completed' | 'aborted';
+  reason: 'completed' | 'aborted' | 'error';
   messages: ModelMessage[];
   usage?: FlatUsage;
   performance?: {
@@ -224,8 +226,9 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
   let firstOutputAt: number | undefined;
   let hadToolProgress = false;
   let reason: PolicyOpsLoopResult['reason'] = 'completed';
-  // The model ends a turn by stopping to ask for tools. Only that ending is
-  // the work being done; every other way out of the loop is the budget.
+  const progress = input.progressGuard ?? createProgressGuard(toolsBundle);
+  // A middleware stop is deliberate, not exhaustion of the model step budget.
+  let stoppedByMiddleware = false;
   let modelFinished = false;
 
   const totals = { promptTokens: 0, cachedPromptTokens: 0, completionTokens: 0, reasoningTokens: 0 };
@@ -356,6 +359,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
         abortSignal: signal,
       });
       if ('veto' in reasoning) {
+        stoppedByMiddleware = true;
         // A middleware veto ends the turn without a model call; the synthetic
         // assistant text keeps the transcript coherent.
         const vetoText = reasoning.veto.text;
@@ -389,6 +393,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
         providerId,
       } as AgentEvent);
 
+      const modelStartedAt = Date.now();
       const { stream } = await model.doStream(buildCallOptions({
         systemInstructions: input.systemInstructions,
         messages: callMessages,
@@ -515,6 +520,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
               } catch {
                 malformed = true;
               }
+              if (pendingCalls.some(call => call.toolCallId === part.toolCallId)) break;
               pendingCalls.push({
                 toolCallId: part.toolCallId,
                 toolName: part.toolName,
@@ -558,6 +564,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
             case 'tool-result': {
               // Provider-executed tools stream their own results.
               const isError = part.isError === true;
+              if (providerToolResults.some(result => result.toolCallId === part.toolCallId)) break;
               providerToolResults.push({
                 toolCallId: part.toolCallId,
                 toolName: part.toolName,
@@ -642,6 +649,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
                 timestamp: Date.now(),
               });
               streamErrored = true;
+              void reader.cancel().catch(() => {});
               break;
             }
             default:
@@ -649,6 +657,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
               // complete tool-call parts make input deltas redundant.
               break;
           }
+          if (streamErrored) break;
         }
       } catch (readErr) {
         if (signal.aborted && !isRequestTooLargeError(readErr)) {
@@ -679,7 +688,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       flushText();
 
       if (streamErrored || signal.aborted) {
-        if (signal.aborted) reason = 'aborted';
+        reason = signal.aborted ? 'aborted' : 'error';
         break;
       }
 
@@ -695,6 +704,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       emit({
         id: `step-end-${callId}-${stepNumber}`,
         type: 'step_end',
+        modelMs: Math.max(0, Date.now() - modelStartedAt),
         callId,
         stepNumber,
         modelId: stepModelId,
@@ -755,9 +765,22 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
           output: providerResult.output,
         });
       }
+      let stalled = false;
+      const paired = new Set(providerToolResults.map(result => result.toolCallId));
       // Sequential on purpose: same-host SSH writes must stay ordered.
       for (const call of pendingCalls) {
-        const { output, isError, preview } = await runner.runToolCall(call, stepMessages, stepNumber);
+        if (paired.has(call.toolCallId)) continue;
+        paired.add(call.toolCallId);
+        const missing = 'Provider execution result missing. The tool was not replayed locally.';
+        const skipped = 'Not executed: this turn stopped because tool calls made no progress.';
+        if (!call.providerExecuted && progress.blocks(call)) stalled = true;
+        const outcome = call.providerExecuted
+          ? { output: { type: 'error-text' as const, value: missing }, isError: true, preview: missing, executionMs: undefined }
+          : stalled
+            ? { output: { type: 'execution-denied' as const, reason: skipped }, isError: true, preview: skipped, executionMs: undefined }
+            : await runner.runToolCall(call, stepMessages, stepNumber);
+        if (!stalled && !call.providerExecuted) stalled = progress.observe(call, outcome);
+        const { output, isError, preview, executionMs } = outcome;
         toolResultParts.push({
           type: 'tool-result',
           toolCallId: call.toolCallId,
@@ -783,6 +806,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
           toolName: call.toolName,
           result: preview,
           isError,
+          ...(executionMs != null ? { executionMs } : {}),
         } as AgentEvent);
       }
       // Pairing invariant: every tool-call part gets a tool-result in the
@@ -791,6 +815,15 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
 
       if (signal.aborted) {
         reason = 'aborted';
+        break;
+      }
+      if (stalled) {
+        reason = 'error';
+        const text = ui.translate?.('ai.phase.noProgress')
+          ?? 'Stopped: repeated tool calls made no progress. Check the last result and target before trying again.';
+        ui.updateMessageById(chatSessionId, ensureAssistantMessage(), msg => ({ ...msg, content: text, executionStatus: 'failed' }));
+        messages = [...messages, { role: 'assistant', content: [{ type: 'text', text }] }];
+        emit({ id: `no-progress-${turnId}-${stepNumber}`, type: 'error', code: 'NO_PROGRESS', message: text, recoverable: false } as AgentEvent);
         break;
       }
     }
@@ -855,7 +888,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
     usage: totalUsage,
     performance,
     hadToolProgress,
-    stepLimitReached: reason === 'completed' && !modelFinished,
+    stepLimitReached: reason === 'completed' && !modelFinished && !stoppedByMiddleware,
   };
 }
 

@@ -63,7 +63,7 @@ function fakeGate(answer: InteractionAnswer) {
     requests,
     requestInteraction: async (request: InteractionRequest) => {
       requests.push(request);
-      return answer;
+      return { ...answer, interactionId: request.interactionId };
     },
   };
 }
@@ -103,7 +103,6 @@ test('the restore pair reaches the card, so the operator sees the undo before ap
       restore: {
         backupCommand: 'cp nginx.conf nginx.conf.bak',
         restoreCommand: 'cp nginx.conf.bak nginx.conf',
-        autoRestore: true,
       },
     }),
   ]);
@@ -114,7 +113,6 @@ test('the restore pair reaches the card, so the operator sees the undo before ap
   assert.deepEqual(request.steps?.[0].restore, {
     backupCommand: 'cp nginx.conf nginx.conf.bak',
     restoreCommand: 'cp nginx.conf.bak nginx.conf',
-    autoRestore: true,
   });
   assert.deepEqual(request.steps?.[0].invocation, {
     capabilityId: 'terminal.execute',
@@ -122,7 +120,8 @@ test('the restore pair reaches the card, so the operator sees the undo before ap
   });
 });
 
-test('generated interaction ids differ per attempt so re-approval is not mirror-resolved', () => {
+test('generated interaction ids differ per attempt so re-approval is not mirror-resolved', context => {
+  context.mock.method(Date, 'now', () => 123);
   const { plan } = setup([makeStep('s1')]);
   const seen = new Set<string>();
   for (let i = 0; i < 3; i += 1) {
@@ -130,8 +129,19 @@ test('generated interaction ids differ per attempt so re-approval is not mirror-
     assert.match(id, /^plan-approval_plan-1_/);
     seen.add(id);
   }
-  // Timestamp-based; a same-ms collision is acceptable (Set may be < 3).
-  assert.ok(seen.size >= 1);
+  assert.equal(seen.size, 3);
+});
+
+test('a repair cannot edit or grant a step already completed', async () => {
+  const done = makeStep('s1', { status: 'done' });
+  const { plan, store, grants } = setup([done, makeStep('s2')]);
+  assert.deepEqual(buildPlanApprovalRequest(plan).steps?.map(step => step.id), ['s2']);
+  await applyPlanAnswer(plan.id, answered('r', {
+    edits: { s1: { invocation: { capabilityId: 'terminal.execute', args: { command: 'changed' } } } },
+    decisions: { s1: 'approved', s2: 'approved' },
+  }), { planStore: store, grants });
+  assert.deepEqual(store.getById(plan.id)?.steps[0], done);
+  assert.equal(grants.size, 1);
 });
 
 // --- happy path ----------------------------------------------------------------
@@ -368,6 +378,21 @@ test('requestPlanApproval raises the card and applies the answer', async () => {
   assert.equal(gate.requests[0].turnId, 'turn-9');
   assert.equal(outcome.plan?.status, 'approved');
   assert.equal(grants.size, 1);
+});
+
+test('a stale approval cannot grant a new or altered plan', async () => {
+  for (const changed of [false, true]) {
+    const { store, grants, plan } = setup([makeStep('s1')]);
+    const result = await requestPlanApproval(plan.id, { planStore: store, grants,
+      requestInteraction: async request => {
+        if (changed) store.set({ ...plan, goal: 'changed' });
+        return answered(changed ? request.interactionId : 'old-card', { decisions: { s1: 'approved' } });
+      },
+    });
+    assert.equal(result.status, 'cancelled');
+    assert.equal(grants.size, 0);
+    assert.equal(store.getById(plan.id)?.status, 'awaiting_approval');
+  }
 });
 
 test('requestPlanApproval for a missing plan never raises a card', async () => {

@@ -113,7 +113,20 @@ export interface RolloutPolicy {
   onFailure: RolloutFailurePolicy;
 }
 
+export interface InspectionTarget {
+  host: string;
+  hostId: string;
+  hostname: string;
+}
+
+export type StepRecovery =
+  | { kind: 'retry' }
+  | { kind: 'unknown'; attempted?: InspectionTarget[] }
+  | { kind: 'verify'; batch: number };
+
 export interface PlanStep {
+  /** Written by the scheduler only, never supplied by an approval edit. */
+  recovery?: StepRecovery;
   id: string;
   title: string;
   detail?: string;
@@ -350,13 +363,14 @@ export class OpsPlanStore {
     stepId: string,
     status: PlanStepStatus,
     statusReason?: string,
+    recovery?: StepRecovery,
   ): OpsPlan | undefined {
     const plan = this.getById(planId);
     if (!plan) return undefined;
     return this.touch({
       ...plan,
       steps: plan.steps.map(step => (step.id === stepId
-        ? { ...step, status, ...(statusReason ? { statusReason } : { statusReason: undefined }) }
+        ? { ...step, status, statusReason, recovery }
         : step)),
     });
   }
@@ -425,6 +439,9 @@ export class OpsPlanStore {
     }
     const nextSteps = [...steps.values()];
     const allRejected = nextSteps.every(step => step.status === 'rejected');
+    if (!allRejected && nextSteps.every(step => step.status === 'done' || step.status === 'rejected')) {
+      return this.touch({ ...plan, steps: nextSteps, status: 'aborted' });
+    }
     const anyApproved = nextSteps.some(step => step.status === 'approved');
     // An edited step returns to `pending` — the plan is executable only once
     // every surviving step has been through approval (spec.md §3.1).
@@ -454,11 +471,11 @@ export class OpsPlanStore {
     let invocationChangedAny = false;
     const nextSteps = plan.steps.map((step) => {
       const patch = edits[step.id];
-      if (!patch) return step;
+      if (!patch || step.status === 'done' || step.status === 'rejected') return step;
       touched = true;
       const invocationChanged = changesFrozenExecution(step, patch);
       if (invocationChanged) invocationChangedAny = true;
-      const next: PlanStep = { ...step, ...patch, id: step.id, status: step.status };
+      const next: PlanStep = { ...step, ...patch, id: step.id, status: step.status, recovery: step.recovery };
       if (invocationChanged) {
         next.status = 'pending';
         next.statusReason = undefined;

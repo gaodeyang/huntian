@@ -86,6 +86,8 @@ export function createPermissionMiddleware(options: PermissionMiddlewareOptions)
   return {
     name: 'permission',
     async onActing(ctx, next) {
+      // Stop drains existing cards only. A queued call must not open a new one.
+      if (ctx.abortSignal.aborted) return denial('Tool call cancelled.');
       const mode = toPermissionMode(ctx.permissionMode ?? options.permissionMode);
       const decision = engine.evaluate({
         toolName: ctx.call.toolName,
@@ -138,6 +140,7 @@ export function createPermissionMiddleware(options: PermissionMiddlewareOptions)
           ...(decision.source === 'self-check' ? [{ skipGrantCheck: true } as const] : []),
         );
         options.onDecision?.(ctx, { decision, approval: approved ? 'approved' : 'denied' });
+        if (ctx.abortSignal.aborted) return denial('Tool call cancelled.');
         if (!approved) return denial('User denied tool execution.');
         return next();
       }

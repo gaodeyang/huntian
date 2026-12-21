@@ -434,9 +434,11 @@ function createCatalogTool(spec: AgentToolSpec) {
         }
 
         await slot?.ready;
+        if (abortSignal?.aborted) return { error: 'Tool call cancelled before it could start.' };
         // SDK approval precedes execute; the policy can change while the user
         // decides or while this call waits behind another terminal operation.
         await assertModelPrivacySession(deps.bridge as ModelPrivacyBridge, deps.chatSessionId);
+        if (abortSignal?.aborted) return { error: 'Tool call cancelled before it could start.' };
 
         if (spec.capabilityId === 'terminal.execute') {
           const { sessionId: sid, command } = args as { sessionId: string; command: string };

@@ -41,11 +41,13 @@ import type { ModelMessage } from 'ai';
 
 import type { AIPermissionMode } from '../../types';
 import type { AgentEvent } from '../types';
+import { getPlanRecovery, inspectionPath, recoveryGuidance } from './planRecovery';
 import type { ActingOutcome } from '../middleware/types';
 import {
   globalOpsPlanStore,
   healthCheckInvocation,
   invocationHash,
+  type InspectionTarget,
   type OpsPlan,
   type OpsPlanStore,
   type PlanStep,
@@ -148,6 +150,8 @@ export interface WaveSchedulerDeps {
   permissionMode: AIPermissionMode;
   signal: AbortSignal;
   planStore?: OpsPlanStore;
+  /** A recheck must have a positive receipt, not merely a missing error. */
+  requireExitCode?: boolean;
   /**
    * Acquires a terminal session for a host: reuse an open session, else start
    * one from vault credentials (driver-provided, spec.md §3.1).
@@ -254,11 +258,13 @@ function truncate(text: string, max = 200): string {
 
 /** The exit code a `terminal.execute` result carries, when it reports one. */
 function toolResultExitCode(outcome: ActingOutcome): number | undefined {
-  if (outcome.output.type !== 'json') return undefined;
+  if (outcome.output.type !== 'json' && outcome.output.type !== 'error-json') return undefined;
   const value = outcome.output.value;
   if (!value || typeof value !== 'object') return undefined;
+  if ('replayedCompletedResult' in value && value.replayedCompletedResult === true) return undefined;
   const code = (value as Record<string, unknown>).exitCode;
-  return typeof code === 'number' ? code : undefined;
+  // The terminal bridge uses -1 for a missing receipt, not a command exit.
+  return typeof code === 'number' && Number.isInteger(code) && code >= 0 ? code : undefined;
 }
 
 function describeFailure(failure: WaveHostFailure): string {
@@ -271,6 +277,7 @@ interface HostTaskResult {
   status: 'done' | 'failed';
   /** What the machine is recorded as. */
   outcome: WaveHostOutcome;
+  unknown?: boolean;
   reason?: string;
 }
 
@@ -283,7 +290,7 @@ interface ProbeResult {
 type StepRunOutcome =
   | { status: 'done' }
   | { status: 'degraded'; failures: WaveHostFailure[] }
-  | { status: 'failed'; reason: string; host?: string }
+  | { status: 'failed'; reason: string; host?: string; recovery?: PlanStep['recovery'] }
   | { status: 'rollback'; reason: string; hosts: string[] }
   | { status: 'rolled-back'; reason: string; hosts: string[] }
   | { status: 'aborted' };
@@ -404,9 +411,12 @@ async function runPlan(
     reason: string,
     host?: string,
     halt: 'pause' | 'rollback' | 'rolled-back' = 'pause',
+    recovery?: PlanStep['recovery'],
   ) => {
     failed.push(host === undefined ? { stepId, reason } : { stepId, host, reason });
-    store.setStepStatus(planId, stepId, 'failed', reason);
+    const recorded = store.getById(planId)?.steps.find(item => item.id === stepId)?.recovery;
+    const checkpoint = recovery?.kind === 'unknown' && recorded?.kind === 'unknown' ? recorded : recovery;
+    store.setStepStatus(planId, stepId, 'failed', reason, checkpoint);
     endStep(stepId, 'failed', reason);
     cascadeSkips(stepId);
     emitUpdate(stepId, 'completed');
@@ -424,23 +434,40 @@ async function runPlan(
   ): Promise<{ outcome: ActingOutcome } | { error: string }> => {
     // Session acquisition — reuse an open session for the host, else the
     // driver starts one; failure here is a host failure, never a plan abort.
+    if (deps.signal.aborted) return { error: 'Stopped before session acquisition.' };
     const host = invocation.host;
     let sessionId: string | undefined;
+    let identity: InspectionTarget | undefined;
     if (deps.resolveSession && host) {
       const resolution = await deps.resolveSession(host, live);
       if (resolution.error) {
         return { error: `Session acquisition failed for ${host}: ${resolution.error}` };
       }
       sessionId = resolution.sessionId;
+      if (!sessionId) return { error: 'Session acquisition returned no session.' };
+      if (resolution.hostId && resolution.hostname && inspectionPath(live) && invocation.capabilityId === live.invocation?.capabilityId) {
+        identity = { host, hostId: resolution.hostId, hostname: resolution.hostname };
+      }
     }
 
     const args: Record<string, unknown> = { ...invocation.args };
-    if (sessionId !== undefined && args.sessionId === undefined) args.sessionId = sessionId;
+    if (sessionId !== undefined && args.sessionId !== undefined && args.sessionId !== sessionId) {
+      return { error: 'The approved session no longer matches the resolved host. Check the target before retrying.' };
+    }
+    if (sessionId !== undefined) args.sessionId = sessionId;
     // The grant key must hash the FROZEN invocation (pre-injection), matching
     // what approval issued — runtime args enrichment never changes the key.
     const hash = await invocationHash(invocation);
+    if (deps.signal.aborted) return { error: 'Stopped before dispatch.' };
+    if (identity) {
+      const current = store.getById(planId)?.steps.find(item => item.id === live.id);
+      if (current?.status !== 'running') return { error: 'Plan changed before dispatch.' };
+      const attempted = current.recovery?.kind === 'unknown' ? current.recovery.attempted ?? [] : [];
+      store.setStepStatus(planId, live.id, 'running', undefined, { kind: 'unknown', attempted: [...attempted, identity] });
+    }
     const outcome = await deps.runner.runToolCall({
-      toolCallId,
+      // Retries must not consume a previous attempt's mirrored approval.
+      toolCallId: `${toolCallId}:${crypto.randomUUID()}`,
       toolName,
       args,
       plan: { planId, stepId: live.id, invocationHash: hash },
@@ -485,7 +512,8 @@ async function runPlan(
       const { outcome } = ran;
       if (outcome.isError) return { ok: false, reason: denialReason(outcome) };
       const code = toolResultExitCode(outcome);
-      if (typeof code === 'number' && code !== 0) {
+      if (code === undefined) return { ok: false, reason: 'Command outcome unknown: missing exit code.' };
+      if (code !== 0) {
         return { ok: false, reason: `Command exited with code ${code}.` };
       }
       return { ok: true };
@@ -558,7 +586,7 @@ async function runPlan(
         ? `planstep-${planId}-${live.id}-b${batch.index}h${slot}-restore`
         : `planstep-${planId}-${live.id}-restore`;
       const result = await runShellOn(live, undo, host, restoreId);
-      return result.ok
+      return result.ok === true
         ? report('restored', `${reason} The machine was put back.`)
         : report('restore-failed', `${reason} The restore failed: ${result.reason}`);
     };
@@ -571,7 +599,7 @@ async function runPlan(
         ? `planstep-${planId}-${live.id}-b${batch.index}h${slot}-backup`
         : `planstep-${planId}-${live.id}-backup`;
       const result = await runShellOn(live, backup, host, backupId);
-      if (!result.ok) return report('failed', `The backup failed: ${result.reason}`);
+      if (result.ok === false) return report('failed', `The backup failed: ${result.reason}`);
     }
 
     try {
@@ -580,15 +608,21 @@ async function runPlan(
       // nothing to put back.
       if ('error' in ran) return report('failed', ran.error);
       const { outcome } = ran;
-      // A refused call never ran either. Any other error might have run half
-      // of the command, so it is put back.
+      // An error without a command receipt does not prove the change failed.
       if (outcome.isError) {
-        return wasDenied(outcome)
-          ? report('failed', denialReason(outcome))
-          : putBack(denialReason(outcome));
+        const reason = denialReason(outcome);
+        if (wasDenied(outcome)) return report('failed', reason);
+        if (toolResultExitCode(outcome) !== undefined) return putBack(reason);
+        return { ...report('failed', reason), unknown: true };
+      }
+      const code = toolResultExitCode(outcome);
+      if (invocation.capabilityId === 'terminal.execute' && code === undefined
+        && outcome.output.type === 'json' && outcome.output.value && typeof outcome.output.value === 'object'
+        && ('exitCode' in outcome.output.value || 'replayedCompletedResult' in outcome.output.value)) {
+        return { ...report('failed', 'No fresh command exit code received.'), unknown: true };
       }
       if (live.rollout) {
-        const code = toolResultExitCode(outcome);
+        if (deps.requireExitCode && code === undefined) return report('failed', 'No exit code received.');
         if (typeof code === 'number' && code !== 0) {
           return putBack(`Command exited with code ${code}.`);
         }
@@ -596,7 +630,7 @@ async function runPlan(
       return report('done');
     } catch (error) {
       // One machine throwing must not take the batch down with it.
-      return putBack(error instanceof Error ? error.message : String(error));
+      return { ...report('failed', error instanceof Error ? error.message : String(error)), unknown: true };
     }
   };
 
@@ -622,7 +656,7 @@ async function runPlan(
         entry.host,
         `planstep-${planId}-${live.id}-rollback-h${slot}`,
       );
-      const reason = result.ok
+      const reason = result.ok === true
         ? 'The machine was put back.'
         : `The restore failed: ${result.reason}`;
       deps.onStepEvent?.({
@@ -704,10 +738,11 @@ async function runPlan(
         if (outcome.isError) {
           return { passed: false, reason: denialReason(outcome), ...(host !== undefined ? { host } : {}) };
         }
-        // A session that cannot report an exit code (a vendor CLI) is not
-        // unhealthy — the gate only blocks on a signal it actually got.
         const code = toolResultExitCode(outcome);
-        return code !== undefined && code !== 0
+        if (code === undefined) {
+          return { passed: false, reason: 'No exit code received for the health probe.', ...(host ? { host } : {}) };
+        }
+        return code !== 0
           ? { passed: false, reason: `Health probe exited with code ${code}.`, ...(host !== undefined ? { host } : {}) }
           : { passed: true, ...(host !== undefined ? { host } : {}) };
       } catch (error) {
@@ -770,6 +805,11 @@ async function runPlan(
       }
       if (deps.signal.aborted) return { status: 'aborted' };
 
+      const uncertain = results.find(result => result.unknown);
+      if (uncertain) {
+        return { status: 'failed', reason: uncertain.reason ?? 'Outcome unknown.', recovery: { kind: 'unknown' },
+          ...(fanOut && uncertain.host ? { host: uncertain.host } : {}) };
+      }
       const failures = results.filter(result => result.status === 'failed');
       if (failures.length > 0 && onFailure !== 'continue') {
         const reason = failures[0].reason ?? 'A host task failed.';
@@ -787,6 +827,8 @@ async function runPlan(
         return {
           status: 'failed',
           reason,
+          recovery: changed.length || results.some(item => item.outcome === 'restore-failed')
+            ? { kind: 'unknown' } : { kind: 'retry' },
           // Only a fanned-out step has per-host failures to name; otherwise the
           // step itself is the unit that failed.
           ...(failures[0].host !== undefined && fanOut ? { host: failures[0].host } : {}),
@@ -820,7 +862,8 @@ async function runPlan(
         }
         return { status: 'rollback', reason, hosts: touched };
       }
-      return { status: 'failed', reason };
+      return { status: 'failed', reason, recovery: live.rollout.healthCheck.kind === 'command'
+        ? { kind: 'verify', batch: batch.index } : { kind: 'unknown' } };
     }
 
     const failures = hostResults.filter(result => result.status === 'failed');
@@ -896,7 +939,7 @@ async function runPlan(
       break;
     }
     if (outcome.status === 'failed') {
-      markFailed(live.id, outcome.reason, outcome.host);
+      markFailed(live.id, outcome.reason, outcome.host, 'pause', outcome.recovery);
       break;
     }
     if (outcome.status === 'degraded') {
@@ -975,7 +1018,8 @@ async function runPlan(
       + ' Nothing is left to propose.',
     );
   } else if (status === 'paused') {
-    lines.push('Do not retry or propose a replacement while paused. Explain the failure and ask the user to choose: resume with plan_resume for fresh approval of unfinished steps, or end the paused plan in the chat banner before proposing a new plan. Ending does not roll back changes.');
+    const recovery = getPlanRecovery(store.getById(planId) ?? initial);
+    lines.push(recovery ? recoveryGuidance(recovery) : 'Do not retry or propose a replacement while paused. Explain the failure and ask the user to choose: resume with plan_resume for fresh approval of unfinished steps, or end the paused plan in the chat banner before proposing a new plan. Ending does not roll back changes.');
   }
   return {
     status,

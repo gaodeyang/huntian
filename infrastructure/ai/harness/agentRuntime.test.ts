@@ -30,8 +30,9 @@ test('AgentRuntime clearChatSession releases its trace history', () => {
     type: 'turn_start',
     sessionId: 'chat-clear',
     turnId: 'turn-clear',
-    startedAt: Date.now(),
-  } as import('./types').AgentEvent);
+    timestamp: Date.now(),
+    backend: 'policy-ops',
+  });
 
   runtime.clearChatSession('chat-clear');
   assert.equal(traceStore.getEvents('chat-clear').length, 0);
@@ -78,6 +79,20 @@ test('AgentRuntime runTurn emits turn lifecycle and records trace', async () => 
   assert.equal(traceStore.getEvents('chat-1').length, 3);
 });
 
+test('a handled driver failure ends the turn with error, not completion', async () => {
+  const traceStore = new TraceStore();
+  const runtime = new AgentRuntime({ traceStore, drivers: [{
+    backend: 'policy-ops',
+    async run(_input, ctx) { ctx.outcome!.failed = true; },
+  }] });
+  const result = await runtime.runTurn({
+    backend: 'policy-ops', chatSessionId: 'failed', userText: 'hello', signal: new AbortController().signal,
+  } as TurnInput);
+  assert.equal(result.reason, 'error');
+  const end = traceStore.getEvents('failed').at(-1);
+  assert.ok(end?.type === 'turn_end' && end.reason === 'error');
+});
+
 test('AgentRuntime records session state from tool call and result events', async () => {
   class ToolTurnDriver implements TurnDriver {
     readonly backend = 'policy-ops' as const;
@@ -85,6 +100,7 @@ test('AgentRuntime records session state from tool call and result events', asyn
       ctx.emit({
         id: 'secret-call',
         type: 'tool_call',
+        backend: ctx.backend, sessionId: ctx.chatSessionId, timestamp: Date.now(),
         toolCallId: 'call-secret',
         toolName: 'terminal_execute',
         args: { sessionId: 'sess-1', command: 'curl -H "Authorization: Bearer secret_token_123456" https://example.test --password swordfish' },
@@ -92,6 +108,7 @@ test('AgentRuntime records session state from tool call and result events', asyn
       ctx.emit({
         id: 'tool-call-1',
         type: 'tool_call',
+        backend: ctx.backend, sessionId: ctx.chatSessionId, timestamp: Date.now(),
         toolCallId: 'call-1',
         toolName: 'terminal_execute',
         args: { sessionId: 'sess-1', command: 'uptime' },
@@ -150,6 +167,7 @@ test('AgentRuntime keeps terminal output when session close reports failure', as
       ctx.emit({
         id: 'close-call',
         type: 'tool_call',
+        backend: ctx.backend, sessionId: ctx.chatSessionId, timestamp: Date.now(),
         toolCallId: 'close-1',
         toolName: 'session_close',
         args: { sessionId: 'terminal-still-open' },
@@ -176,20 +194,12 @@ test('AgentRuntime keeps terminal output when session close reports failure', as
   await runtime.runTurn({
     backend: 'external-sdk',
     chatSessionId: 'chat-close-failed',
-    sendScopeKey: 'chat-close-failed',
+    agentConfig: { id: 'test', name: 'Test', command: 'test', enabled: true },
+    attachedImages: [],
     userText: 'close it',
     signal: new AbortController().signal,
-    currentSession: undefined,
     assistantMsgId: 'assistant-close-failed',
-    context: {
-      activeProvider: undefined,
-      activeModelId: '',
-      scopeType: 'terminal',
-      globalPermissionMode: 'confirm',
-      terminalSessions: [],
-      autoTitleSession: () => {},
-    },
-    maxIterations: 5,
+    context: { terminalSessions: [], providers: [], toolIntegrationMode: 'mcp', permissionMode: 'confirm' },
     ui: {
       addMessageToSession: () => {},
       updateLastMessage: () => {},
@@ -225,6 +235,7 @@ test('AgentRuntime redacts secrets before trace and listener fan-out', async () 
     backend: 'policy-ops',
     chatSessionId: 'chat-secret',
     sendScopeKey: 'chat-secret',
+    currentSession: undefined,
     userText: 'check',
     signal: new AbortController().signal,
     assistantMsgId: 'assistant-1',

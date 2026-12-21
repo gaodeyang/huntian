@@ -11,11 +11,8 @@
  * The scheduler's summary becomes the tool result, so a failure returns to
  * the model as an ordinary observation and it can propose a repair.
  *
- * `plan_resume` is the restart affordance (spec.md §3.1 "Reconcile"): after a
- * boot reconcile marked interrupted steps `failed (interrupted)`, resume
- * re-arms the unfinished steps through a FRESH approval cycle — nothing ever
- * re-runs on the strength of a pre-restart approval, because the one-shot
- * grants died with the old process.
+ * `plan_resume` offers fresh approval for known failures. Interrupted writes
+ * require reconciliation, and failed health checks are re-approved separately.
  */
 
 import { jsonSchema, tool } from 'ai';
@@ -31,8 +28,9 @@ import type { AgentEvent } from '../../../types';
 import type { AgentToolsBundle } from '../../../capabilityTools';
 import {
   globalOpsPlanStore,
-  type OpsPlan,
+  sharedPlanGrantStore,
   type OpsPlanStore,
+  type OpsPlan,
   type PlanStep,
   type RolloutPolicy,
 } from '../../../policy/planStore';
@@ -46,6 +44,11 @@ import {
   validateRolloutShape,
   validateRolloutTargets,
 } from '../../../orchestration/rollout';
+import { inspectUnknownStep } from '../../../orchestration/planInspection';
+import { recheckBatch, type RecheckOptions } from '../../../orchestration/planRecheck';
+import { getPlanRecovery, preparePlanReview, recoveryGuidance } from '../../../orchestration/planRecovery';
+import { getPlanReconcileReports } from '../../../orchestration/planReconcile';
+import { getGlobalPlanPersistence } from '../../../policy/planPersistence';
 import { executeFleetPlan } from '../../../orchestration/planExecution';
 import {
   planItems,
@@ -239,6 +242,8 @@ export function validatePlanInput(input: PlanProposeInput): string[] {
 
 /** Everything the driver provides for proposal → approval → scheduled execution. */
 export interface PlanExecutionDeps {
+  inspectTitle?: string;
+  probeTitle?: string;
   /** The shared ToolRunner; resolved lazily because the runner needs the bundle this tool ships in. */
   getRunner: () => ToolRunner | undefined;
   emit: (event: AgentEvent) => void;
@@ -364,8 +369,9 @@ async function approveAndExecute(
     outcome = await requestPlanApproval(planId, approvalDeps, approvalOptions);
   }
 
+  if (outcome.status === 'cancelled' || toolOptions.abortSignal?.aborted) return outcome.summary;
   const final = store.getById(planId);
-  if (!final) return outcome.summary;
+  if (!final || final !== outcome.plan) return outcome.summary;
 
   if (final.status === 'approved') {
     // The runner check passed at validation; re-read because turns differ.
@@ -395,6 +401,10 @@ async function approveAndExecute(
     return `${outcome.summary}\n\n${result.summary}`;
   }
 
+  if (final.status === 'aborted') {
+    (deps.grants ?? sharedPlanGrantStore).revokePlan(planId);
+    return 'The remaining steps were rejected. The plan ended without repeating or undoing completed work.';
+  }
   if (final.status === 'rejected') {
     deps.pushUserNotice?.('The user rejected the plan; do not execute it. Propose a revised plan only if the goal still stands.');
     return outcome.summary;
@@ -461,6 +471,8 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
         if (trulyRunning) {
           return `Plan ${existing.id} is currently executing. Wait for it to finish, fail, or be stopped before proposing a new plan.`;
         }
+        const recovery = getPlanRecovery(existing);
+        if (recovery) return recoveryGuidance(recovery);
         return `Plan ${existing.id} is paused after a step failure. Do not retry or propose a replacement while paused. Explain the failure and ask the user to choose: resume with plan_resume for fresh approval of unfinished steps, or end the paused plan in the chat banner before proposing a new plan. Ending does not roll back changes.`;
       }
       // A halted rollback is finished by the NEW plan the model proposes; the
@@ -541,11 +553,11 @@ const PLAN_RESUME_INPUT_SCHEMA: JSONSchema7 = {
 };
 
 const PLAN_RESUME_DESCRIPTION =
-  'Resume the session\'s paused or interrupted plan. Use this after a restart (the boot reconcile marks interrupted steps failed) or after a step failure paused the plan. Failed and skipped steps return to pending and EVERY unfinished step re-enters user approval — pre-restart approvals and grants do not carry over, and nothing runs without a fresh approval. Already-completed steps are kept and never re-run.';
+  'Resume a paused plan only at the user\'s request. Every unfinished step re-enters user approval. Completed steps are never repeated. Unknown outcomes block replay; for eligible file operations only a separately approved metadata inspection is available. A failed command health gate offers only the probe; ask separately before continuing remaining batches.';
 
-/** True when the plan died mid-run and its unfinished work can be re-armed. */
-export function resumableSteps(plan: OpsPlan): PlanStep[] {
-  return plan.steps.filter(step => step.status === 'failed' || step.status === 'skipped');
+function foreignOwner(plan: OpsPlan): boolean {
+  return getGlobalPlanPersistence()?.getOwnership(plan.chatSessionId).state === 'read-only'
+    || getPlanReconcileReports().some(report => report.liveOwner && report.planId === plan.id && report.chatSessionId === plan.chatSessionId);
 }
 
 export function createPlanResumeTool(deps: CreatePlanToolDeps): AgentToolsBundle['tools'][string] {
@@ -575,25 +587,47 @@ export function createPlanResumeTool(deps: CreatePlanToolDeps): AgentToolsBundle
         return `Plan ${plan.id} has no unfinished steps — nothing to resume.`;
       }
 
-      // Re-arm: failed/skipped steps go back to pending; approved steps keep
-      // their status but their one-shot grants died with the old process, so
-      // the fresh approval round below re-issues grants for ALL approved
-      // steps (applyPlanAnswer stage 3). Nothing executes before the user
-      // re-approves — resume is an affordance, never an auto-run.
-      const reArmed = resumableSteps(plan);
-      for (const step of reArmed) {
-        store.setStepStatus(plan.id, step.id, 'pending');
+      if (foreignOwner(plan)) return 'Another window owns this plan. This window is read-only.';
+      if (options.abortSignal?.aborted) return 'Turn stopped. No steps were resumed.';
+      const recovery = getPlanRecovery(plan);
+      const grants = deps.grants ?? sharedPlanGrantStore;
+      grants.revokePlan(plan.id);
+      if (recovery?.kind === 'unknown' && !recovery.inspection) return recoveryGuidance(recovery);
+      if (recovery) {
+        const runner = deps.getRunner();
+        const capability = recovery.kind === 'verify' ? 'terminal.execute' : 'sftp.stat';
+        if (!runner?.toolNameForCapability(capability)) return 'Check unavailable. No changes executed.';
+        const signal = options.abortSignal ?? new AbortController().signal;
+        const check: Omit<RecheckOptions, 'recovery'> = {
+          plan, store, grants, audit: deps.audit,
+          canProceed: () => !signal.aborted && !foreignOwner(plan),
+          request: deps.requestInteraction, approval: { turnId: deps.turnId, scope: deps.scope },
+          execution: async () => ({
+            runner, chatSessionId: deps.chatSessionId, turnId: deps.turnId ?? '', signal,
+            permissionMode: deps.permissionMode, registry: deps.rollouts, resolveSession: deps.resolveSession,
+            releaseSessions: deps.releaseSessions, maxConcurrency: deps.maxConcurrency,
+            audit: deps.audit, auditTurnId: deps.turnId, stepMessages: options.messages as ModelMessage[],
+          }),
+        };
+        if (recovery.kind === 'unknown') {
+          const evidence = await inspectUnknownStep({ ...check, recovery, title: deps.inspectTitle });
+          const observations = evidence.map(item => ({
+            hostId: item.hostId, observed: item.kind === 'directory' ? 'directory present' : item.kind, size: item.size,
+          }));
+          return `Original outcome unknown. This check did not repeat the write. Do not retry or resume. Metadata only: ${JSON.stringify(observations)}`;
+        }
+        const result = await recheckBatch({ ...check, recovery, title: deps.probeTitle });
+        return result.summary;
       }
-      store.setPlanStatus(plan.id, 'awaiting_approval');
+
+      store.set(preparePlanReview(plan));
       const current = store.getById(plan.id);
       if (current) emitPlanSnapshot(deps, current, 'running');
       auditRecord({
         kind: 'plan',
         planId: plan.id,
         status: 'awaiting_approval',
-        message: reArmed.length
-          ? `Plan resume: ${reArmed.length} step(s) re-enter approval (${reArmed.map(step => step.id).join(', ')}).`
-          : 'Plan resume: unfinished steps re-enter approval.',
+        message: `Plan resume: ${unfinished.length} step(s) re-enter approval (${unfinished.map(step => step.id).join(', ')}).`,
       });
 
       return approveAndExecute(plan.id, deps, store, {

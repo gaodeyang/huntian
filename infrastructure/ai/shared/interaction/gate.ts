@@ -39,7 +39,7 @@ import {
   resolveInteractionDeadlines,
   type InteractionTimeoutHandle,
 } from './timeout';
-import type { InteractionAnswer, InteractionRequest, InteractionStatus } from './types';
+import type { InteractionAnswer, InteractionRequest } from './types';
 
 export type { InteractionAnswer, InteractionRequest, InteractionStatus } from './types';
 export type {
@@ -103,7 +103,7 @@ function backendForSource(source: InteractionRequest['source']): AgentBackend {
 function emitInteractionTrace(
   type: 'interaction_requested' | 'interaction_resolved',
   request: InteractionRequest,
-  status?: InteractionStatus,
+  resolution?: Pick<InteractionAnswer, 'status' | 'latencyMs'>,
 ): void {
   const base = {
     sessionId: request.chatSessionId,
@@ -132,7 +132,9 @@ function emitInteractionTrace(
     type,
     interactionId: request.interactionId,
     kind: request.kind,
-    status: status ?? 'answered',
+    status: resolution?.status ?? 'answered',
+    ...(resolution?.latencyMs != null && Number.isFinite(resolution.latencyMs)
+      ? { waitMs: Math.max(0, resolution.latencyMs) } : {}),
   });
 }
 
@@ -313,7 +315,7 @@ function consumeRemoteOutcomes(): void {
     pending.delete(entry.interactionId);
     local.timeout?.cancel();
     appendInteractionAudit(buildInteractionAuditRecord(local.request, entry.answer));
-    emitInteractionTrace('interaction_resolved', local.request, entry.answer.status);
+    emitInteractionTrace('interaction_resolved', local.request, entry.answer);
     for (const waiter of local.waiters) {
       try { waiter(entry.answer); } catch { /* ignore */ }
     }
@@ -382,7 +384,7 @@ function dispatchResolution(
     removeRequestMirror(answer.interactionId);
     writeOutcomeMirror(sanitized);
   }
-  emitInteractionTrace('interaction_resolved', request, answer.status);
+  emitInteractionTrace('interaction_resolved', request, answer);
 
   for (const waiter of entry?.waiters ?? []) {
     try { waiter(sanitized); } catch { /* ignore */ }
@@ -543,6 +545,11 @@ export function onInteractionResolved(listener: ResolvedListener): () => void {
   return () => { resolvedListeners.delete(listener); };
 }
 
+/** Use the original wait start even after a window switch or a card remount. */
+export function getPendingInteractionStartedAt(interactionId: string): number | undefined {
+  return pending.get(interactionId)?.createdAt;
+}
+
 /** Snapshot of every still-pending request, for adapter-side lookups. */
 export function getPendingInteractionRequests(): InteractionRequest[] {
   return Array.from(pending.values(), entry => entry.request);
@@ -595,7 +602,7 @@ export function clearAllInteractions(chatSessionId?: string): void {
       appendInteractionAudit(buildInteractionAuditRecord(entry.request, answer));
       removeRequestMirror(id);
       writeOutcomeMirror(answer);
-      emitInteractionTrace('interaction_resolved', entry.request, 'cancelled');
+      emitInteractionTrace('interaction_resolved', entry.request, answer);
     }
     clearedIds.push(id);
   }
@@ -617,7 +624,10 @@ export function clearInteractionIds(interactionIds: string[]): void {
     entry.timeout?.cancel();
 
     const answeredAt = Date.now();
-    const answer: InteractionAnswer = { interactionId: id, status: 'cancelled', answeredAt };
+    const answer: InteractionAnswer = {
+      interactionId: id, status: 'cancelled', answeredAt, latencyMs: answeredAt - entry.createdAt,
+    };
+    emitInteractionTrace('interaction_resolved', entry.request, answer);
     for (const waiter of entry.waiters) {
       try { waiter(answer); } catch { /* ignore */ }
     }

@@ -64,6 +64,16 @@ test('a machine by label, hostname, host id or session id finds the open session
   }
 });
 
+test('ambiguous labels cannot silently select a target; exact IDs take priority', async () => {
+  const scope = createFleetSessionScope({
+    openSessions: () => [openSession({ label: 'host-2' }), openSession({ sessionId: 'tab-2', hostId: 'host-2', label: 'host-2' })],
+    pool: () => undefined, signal: new AbortController().signal,
+  });
+  assert.equal((await scope.resolve('host-2')).sessionId, 'tab-2');
+  assert.match((await scope.resolve('10.0.0.1')).error ?? '', /ambiguous/i);
+  assert.equal((await scope.resolve('tab-2')).hostId, 'host-2');
+});
+
 test('a disconnected session is a host failure, not a silent dial', async () => {
   const { provider, state } = fakePool();
   const scope = createFleetSessionScope({

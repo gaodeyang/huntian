@@ -37,6 +37,7 @@ import { Radar } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import {
   cancelFleetPanelRollout,
+  inspectFleetPanelRollout,
   reapproveFleetPanelRollout,
   startFleetPanelRollout,
   useFleetPanelRollout,
@@ -592,8 +593,10 @@ export function FleetPanel({
    * operator's approval arrives as its own card, not as a return value here.
    */
   const handleSubmit = useCallback(() => {
-    void startFleetPanelRollout(rolloutDraft, { targets, gateLabels });
-  }, [rolloutDraft, targets, gateLabels]);
+    void startFleetPanelRollout(rolloutDraft, {
+      targets, gateLabels, probeTitle: t('ai.plan.verifyButton'), inspectTitle: t('ai.plan.inspectButton'),
+    });
+  }, [rolloutDraft, targets, gateLabels, t]);
 
   /** What the release is doing, in the operator's language. */
   const rolloutBusy = rollout.phase === 'awaiting-approval' || rollout.phase === 'running';
@@ -609,8 +612,10 @@ export function FleetPanel({
     if (rollout.errorCodes.length > 0) {
       return rollout.errorCodes.map(code => t(`vault.fleet.error.${code}`)).join(' ');
     }
+    if (rollout.recovery === 'unknown') return t('ai.plan.unknownBody');
+    if (rollout.recovery === 'verify') return t('ai.plan.verifyBody');
     return rollout.error ?? '';
-  }, [rollout.error, rollout.errorCodes, t]);
+  }, [rollout.error, rollout.errorCodes, rollout.recovery, t]);
 
   const handleExport = async (chatSessionId: string): Promise<void> => {
     setExporting(chatSessionId);
@@ -662,11 +667,17 @@ export function FleetPanel({
             {t(`vault.fleet.rollout.phase.${rollout.phase}`)}
           </span>
           {rolloutError ? (
-            <span className="min-w-0 flex-1 truncate text-red-600" data-testid="fleet-rollout-error">
+            <span className="min-w-0 flex-1 truncate text-red-600" title={rollout.error ?? rolloutError} data-testid="fleet-rollout-error">
               {rolloutError}
             </span>
           ) : (
             <span className="flex-1" />
+          )}
+          {rollout.canInspect && (
+            <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]"
+              onClick={() => { void inspectFleetPanelRollout(); }} data-testid="fleet-inspect">
+              {t('ai.plan.inspectButton')}
+            </Button>
           )}
           {rollout.resumable ? (
             <Button
@@ -676,7 +687,7 @@ export function FleetPanel({
               onClick={() => { void reapproveFleetPanelRollout(); }}
               data-testid="fleet-reapprove"
             >
-              {t('vault.fleet.rollout.reapprove')}
+              {t(rollout.recovery === 'verify' ? 'ai.plan.verifyButton' : 'vault.fleet.rollout.reapprove')}
             </Button>
           ) : null}
           {rollout.phase === 'running' ? (
@@ -693,6 +704,17 @@ export function FleetPanel({
         </div>
       ) : null}
 
+      {rollout.inspection && (
+        <div role="status" className="max-h-28 overflow-auto border-b border-border/60 px-3 py-2 text-xs">
+          <p>{t('ai.plan.inspectHint')}</p>
+          {!rollout.inspection.length && <p>{t('ai.plan.inspection.unconfirmed')}</p>}
+          {rollout.inspection.map(item => (
+            <p key={item.hostId} className="break-all">{item.hostId} · {t(`ai.plan.inspection.${item.kind}`)}
+              {item.size !== undefined ? ` · ${item.size} B` : ''}
+            </p>
+          ))}
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
         {mode === 'architecture' ? (
           <div className="min-h-0 flex-1 overflow-hidden" data-testid="fleet-architecture-panel">

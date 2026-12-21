@@ -74,6 +74,8 @@ export interface ActingContext {
 
 /** The normalized tool-result the loop writes into the role:'tool' message. */
 export interface ActingOutcome {
+  /** Captured inside the permission gate, never inferred from total turn duration. */
+  executionMs?: number;
   output: LanguageModelV4ToolResultOutput;
   isError: boolean;
   preview: string;

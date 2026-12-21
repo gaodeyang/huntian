@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { jsonSchema } from '@ai-sdk/provider-utils';
 import { createToolRunner } from './toolExecutor';
 import type { PolicyOpsToolsBundle } from './opsTools';
 import { MiddlewareChain } from '../../middleware/chain';
@@ -72,6 +73,28 @@ test('model calls without a plan key leave the acting context plan-free', async 
   assert.equal(seen[0].stepNumber, 3);
 });
 
+test('catalog timing starts after approval and excludes the human wait', async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+  const phases: Array<[string, number]> = [];
+  const runner = createToolRunner({
+    onExecution: (phase, call) => phases.push([`${phase}:${call.toolName}`, Date.now()]),
+    chain: new MiddlewareChain([{
+      name: 'fake-approval',
+      async onActing(_context, next) {
+        now += 75_000;
+        return next();
+      },
+    }]),
+    toolsBundle: bundleWith(async () => { now += 25; return 'ok'; }),
+    signal: new AbortController().signal,
+    chatSessionId: 'chat-1', turnId: 'turn-1', permissionMode: 'confirm',
+  });
+  const outcome = await runner.runToolCall({ toolCallId: 'call-1', toolName: 'terminal_execute', args: {} }, [], 1);
+  assert.equal(outcome.executionMs, 25);
+  assert.deepEqual(phases, [['start:terminal_execute', 76_000], ['end:terminal_execute', 76_025]]);
+});
+
 test('malformed calls never reach the chain', async () => {
   const { runner, seen } = setup();
   const outcome = await runner.runToolCall(
@@ -99,6 +122,28 @@ test('tool throws are normalized into error results', async () => {
   const outcome = await runner.runToolCall({ toolCallId: 'call-1', toolName: 'terminal_execute', args: {} }, [], 1);
   assert.equal(outcome.isError, true);
   assert.match(outcome.preview, /ssh handshake failed/);
+});
+
+test('cancellation during async validation prevents dispatch even without permission middleware', async () => {
+  const controller = new AbortController();
+  let executed = 0;
+  const execute = async () => { executed += 1; return 'done'; };
+  const inputSchema = jsonSchema({ type: 'object' }, {
+    validate: async value => {
+      controller.abort();
+      return { success: true as const, value };
+    },
+  });
+  const runner = createToolRunner({
+    chain: new MiddlewareChain(),
+    toolsBundle: { ...bundleWith(execute), buildTools: () => ({ terminal_execute: { execute, inputSchema } }) },
+    signal: controller.signal,
+    chatSessionId: 'chat-1', turnId: 'turn-1', permissionMode: 'confirm',
+  });
+  const outcome = await runner.runToolCall({ toolCallId: 'call-1', toolName: 'terminal_execute', args: {} }, [], 1);
+  assert.equal(executed, 0);
+  assert.equal(outcome.output.type, 'execution-denied');
+  assert.equal(outcome.executionMs, undefined);
 });
 
 test('an aborted signal turns a throw into a cancellation', async () => {

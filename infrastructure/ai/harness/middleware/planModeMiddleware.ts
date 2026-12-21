@@ -10,9 +10,11 @@
 
 import {
   globalOpsPlanStore,
+  type OpsPlan,
   type OpsPlanStore,
   type PlanStatus,
 } from '../policy/planStore';
+import { getPlanRecovery, recoveryGuidance } from '../orchestration/planRecovery';
 import type { ActingContext, ActingOutcome, MiddlewareBase } from './types';
 
 /**
@@ -69,16 +71,39 @@ export interface PlanModeMiddlewareOptions {
   planStore?: OpsPlanStore;
   /** Audit hook: fires whenever a direct write is gated by a live plan. */
   onDenial?: (ctx: ActingContext, reason: string) => void;
+  /** Only the interactive chat driver has a recovery banner and can end its turn here. */
+  pausedPlanNotice?: (recovery?: 'unknown' | 'verify') => string;
 }
 
 export function createPlanModeMiddleware(options: PlanModeMiddlewareOptions = {}): MiddlewareBase {
   const store = options.planStore ?? globalOpsPlanStore;
+  // The store replaces plan objects on mutation. Identity therefore distinguishes
+  // an unchanged pause from a fresh attempt, even within the same clock tick.
+  let blocked: { plan: OpsPlan; turnId: string; repeated: boolean } | undefined;
   return {
     name: 'plan-mode',
+    onReasoning(ctx) {
+      if (!blocked?.repeated || !options.pausedPlanNotice || ctx.abortSignal.aborted) return;
+      if (blocked.turnId !== ctx.turnId || store.get(ctx.chatSessionId) !== blocked.plan) return;
+      return { veto: { text: options.pausedPlanNotice(getPlanRecovery(blocked.plan)?.kind) } };
+    },
     async onActing(ctx, next) {
       // Scheduler-driven replays carry the plan grant key — they ARE the
       // approved plan steps and must not be gated a second time.
       if (ctx.call.plan) return next();
+      if (options.pausedPlanNotice && ctx.call.toolName === 'plan_propose' && !ctx.call.external && !ctx.subagentId) {
+        const current = store.get(ctx.chatSessionId);
+        if (current?.status === 'executing' && current.steps.some(step => step.status === 'failed')
+          && !current.steps.some(step => step.status === 'running')) {
+          const repeated = blocked?.plan === current && blocked.turnId === ctx.turnId;
+          blocked = { plan: current, turnId: ctx.turnId, repeated };
+          const recovery = getPlanRecovery(current);
+          const reason = recovery ? recoveryGuidance(recovery) : 'The current plan is paused after a step failure. Do not call plan_propose again. '
+            + 'Explain the failure and wait for the user to resume with fresh approval or end the old plan.';
+          options.onDenial?.(ctx, reason);
+          return denial(reason);
+        }
+      }
       // Reads always pass: the model needs them to build and repair plans.
       if (!ctx.call.policy?.write) return next();
       if (PLAN_MODE_EXEMPT_TOOLS.has(ctx.call.toolName)) return next();

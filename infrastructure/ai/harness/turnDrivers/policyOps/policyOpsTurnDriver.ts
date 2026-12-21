@@ -103,6 +103,7 @@ import {
 import { runPolicyOpsLoop } from './policyOpsLoop';
 import { createActivityRecorder } from './activityRecorder';
 import { createToolRunner, type ToolRunner } from './toolExecutor';
+import { createProgressGuard } from './progressGuard';
 import type { AgentEvent } from '../../types';
 import type { PolicyOpsTurnInput, TurnDriver, TurnDriverContext } from '../types';
 
@@ -388,6 +389,8 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       }
       : {}),
     planExecution: {
+      inspectTitle: ui.translate?.('ai.plan.inspectButton'),
+      probeTitle: ui.translate?.('ai.plan.verifyButton'),
       getRunner: () => planExec.runner,
       emit: event => emitTurnEvent(event),
       permissionMode: effectivePermissionMode,
@@ -404,7 +407,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       },
       requestGateApproval: async (request: RolloutGateRequest): Promise<boolean> => {
         const answer = await requestInteraction({
-          interactionId: `rollout-gate_${request.planId}_${request.stepId}_b${request.batch}`,
+          interactionId: `rollout-gate_${request.planId}_${request.stepId}_b${request.batch}_${generateId()}`,
           // `select`, not `confirm`: a huntian `confirm` is only rendered inside
           // its tool-call card (it carries `metadata.approval`), so a bare one
           // would never reach the user and the gate would hang.
@@ -527,6 +530,12 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     // Outside the permission middleware in onActing: the plan-mode denial must
     // short-circuit before the permission engine spends grants or raises cards.
     ...(delegated ? [] : [createPlanModeMiddleware({
+      ...(!context.unattended ? {
+        pausedPlanNotice: recovery => recovery
+          ? ui.translate?.(recovery === 'unknown' ? 'ai.plan.unknownBody' : 'ai.plan.verifyBody') ?? 'Check the paused plan before proceeding.'
+          : ui.translate?.('ai.plan.repeatedProposal')
+          ?? 'The old plan is paused. No replacement was created. Resume it for fresh approval or end it before proposing another plan. Ending does not roll back changes.',
+      } : {}),
       ...(auditLog
         ? {
           onDenial: (ctx, reason) => {
@@ -554,7 +563,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   const resolveTarget = (args: Record<string, unknown>) => {
     const targetSessionId = typeof args.sessionId === 'string' ? args.sessionId : undefined;
     const info = targetSessionId
-      ? context.terminalSessions.find(session => session.sessionId === targetSessionId)
+      ? getExecutorContext().sessions.find(session => session.sessionId === targetSessionId)
       : undefined;
     return {
       sessionId: targetSessionId,
@@ -572,6 +581,10 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     turnId: ctx.turnId,
     permissionMode: effectivePermissionMode,
     resolveTarget,
+    onExecution: (phase, call, hostId) => emitTurnEvent({
+      id: `execution-${phase}-${generateId()}`, type: 'tool_execution', phase,
+      ...call, ...(hostId ? { hostId } : {}),
+    } as AgentEvent),
   });
 
   const systemPrompt = await middlewareChain.runOnSystemPrompt(buildHuntianSystemPrompt({
@@ -592,6 +605,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   }));
 
   if (!context.activeProvider) {
+    if (ctx.outcome) ctx.outcome.failed = !signal.aborted;
     ui.reportStreamError(sessionId, signal, 'No AI provider configured. Please configure a provider in Settings → AI.');
     return;
   }
@@ -677,6 +691,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       console.error('[huntian-AI] Model creation failed:', e);
       // The snapshot still describes the request that was attempted.
       emitTurnContextSnapshot();
+      if (ctx.outcome) ctx.outcome.failed = !signal.aborted;
       ui.reportStreamError(sessionId, signal, `Model creation failed: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
@@ -918,7 +933,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
     const promptCache = createAgentPromptCache(systemPrompt, model.provider, endpoint);
 
     const advancedParams = context.activeProvider?.advancedParams;
+    const progressGuard = createProgressGuard(toolsBundle);
     const runLoop = (streamMessages: ModelMessage[], streamAssistantMsgId: string) => runPolicyOpsLoop({
+        progressGuard,
         model,
         systemInstructions: promptCache.instructions,
         toolsBundle,
@@ -995,6 +1012,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       resolveTarget,
       emit: event => emitTurnEvent(event),
       ui: {
+        translate: ui.translate,
         addMessageToSession: ui.addMessageToSession,
         updateMessageById: ui.updateMessageById,
       },
@@ -1002,8 +1020,9 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
 
     // The loop's outcome is what tells a finished turn from one that ran out
     // of budget, so it is handed to the runtime as the turn proceeds.
-    const reportLoopOutcome = (result: { stepLimitReached: boolean }) => {
+    const reportLoopOutcome = (result: { stepLimitReached: boolean; reason: string }) => {
       if (!ctx.outcome) return;
+      ctx.outcome.failed = result.reason === 'error';
       ctx.outcome.stepLimitReached = result.stepLimitReached;
     };
 
@@ -1117,6 +1136,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
       isError: true,
       message: err instanceof Error ? err.message : String(err),
     });
+    if (ctx.outcome) ctx.outcome.failed = !signal.aborted;
     ui.reportStreamError(sessionId, signal, err);
   } finally {
     ui.updateLastMessage(sessionId, msg => msg.statusText ? { ...msg, statusText: '' } : msg);

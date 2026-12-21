@@ -42,7 +42,6 @@ import {
   OpsPlanStore,
   sharedPlanGrantStore,
   type OpsPlan,
-  type PlanStep,
 } from '../../infrastructure/ai/harness/policy/planStore';
 import {
   createFleetSessionScope,
@@ -53,6 +52,9 @@ import {
   type PanelPlanRunnerOptions,
 } from '../../infrastructure/ai/harness/orchestration/panelRunner';
 import { executeFleetPlan } from '../../infrastructure/ai/harness/orchestration/planExecution';
+import { getPlanRecovery, preparePlanReview, type PlanRecovery } from '../../infrastructure/ai/harness/orchestration/planRecovery';
+import { inspectUnknownStep, type InspectionEvidence } from '../../infrastructure/ai/harness/orchestration/planInspection';
+import { recheckBatch } from '../../infrastructure/ai/harness/orchestration/planRecheck';
 import type { RolloutGateRequest } from '../../infrastructure/ai/harness/orchestration/waveScheduler';
 import type { ToolRunner } from '../../infrastructure/ai/harness/turnDrivers/policyOps/toolExecutor';
 import {
@@ -93,6 +95,9 @@ export interface FleetPanelRolloutState {
   errorCodes: string[];
   /** True when the last run left steps that can be approved again. */
   resumable: boolean;
+  recovery?: PlanRecovery['kind'];
+  canInspect?: boolean;
+  inspection?: InspectionEvidence[];
 }
 
 /** The words the health gate card carries. */
@@ -103,6 +108,8 @@ export interface FleetPanelGateLabels {
 }
 
 export interface FleetPanelRolloutDeps {
+  inspectTitle?: string;
+  probeTitle?: string;
   /** The machines the release is aimed at, resolved against the vault. */
   targets: readonly FleetTarget[];
   /** Injected in tests; the app reads the global bridge. */
@@ -182,11 +189,6 @@ function currentPlan(): OpsPlan | undefined {
   return state.planId ? store.getById(state.planId) : undefined;
 }
 
-/** The steps a re-approval can put back in front of the operator. */
-function resumableSteps(plan: OpsPlan): PlanStep[] {
-  return plan.steps.filter(step => step.status === 'failed' || step.status === 'skipped');
-}
-
 /**
  * True when the plan can be approved again.
  *
@@ -196,7 +198,7 @@ function resumableSteps(plan: OpsPlan): PlanStep[] {
  * and one whose approval was deferred.
  */
 function isResumable(plan: OpsPlan | undefined): boolean {
-  if (!plan) return false;
+  if (!plan || plan.steps.some(step => step.status === 'running') || getPlanRecovery(plan)?.kind === 'unknown') return false;
   if (plan.status === 'rolling_back' || plan.status === 'rolled_back') return false;
   if (plan.status === 'completed' || plan.status === 'rejected' || plan.status === 'aborted') return false;
   return plan.steps.some(step => step.status !== 'done' && step.status !== 'rejected');
@@ -283,6 +285,11 @@ async function approveAndRun(
       resumable: false,
     });
     const answer = await requestInteraction(request);
+    if (currentPlan() !== current) return;
+    if (answer.interactionId !== request.interactionId) {
+      publish({ ...state, request: null, resumable: true });
+      return;
+    }
     publish({
       phase: 'awaiting-approval',
       planId: plan.id,
@@ -337,9 +344,10 @@ async function approveAndRun(
 
   const final = store.getById(plan.id);
   if (!final) return;
-  if (final.status === 'rejected') {
+  if (final.status === 'rejected' || final.status === 'aborted') {
+    sharedPlanGrantStore.revokePlan(plan.id);
     publish({
-      phase: 'rejected',
+      phase: final.status,
       planId: plan.id,
       request: null,
       error: null,
@@ -369,6 +377,7 @@ async function runApprovedPlan(
   chatSessionId: string,
   deps: FleetPanelRolloutDeps,
 ): Promise<void> {
+  const recovery = getPlanRecovery(plan);
   const audit = deps.audit ?? getGlobalAuditLog();
   const bridge = deps.bridge ?? getHuntianBridge();
   if (!bridge) {
@@ -387,52 +396,54 @@ async function runApprovedPlan(
   active = { planId: plan.id, abort };
   const turnId = `fleet-panel-${plan.id}`;
   runCounter += 1;
-  publish({
-    phase: 'running',
-    planId: plan.id,
-    request: null,
-    error: null,
-    errorCodes: [],
-    resumable: false,
-  });
-
-  const scope = deps.createScope
-    ? deps.createScope(abort.signal)
-    : createFleetSessionScope({
-      // The panel has no tab of its own: the fleet pool finds the machine's
-      // open session by host id and dials one when there is none.
-      openSessions: () => [],
-      pool: () => createFleetSessions(),
-      signal: abort.signal,
+  let scope: FleetSessionScope | undefined;
+  const execution = async () => {
+    publish({ phase: 'running', planId: plan.id, request: null, error: null, errorCodes: [], resumable: false });
+    const sessions = deps.createScope?.(abort.signal) ?? createFleetSessionScope({
+      openSessions: () => [], pool: () => createFleetSessions(), signal: abort.signal,
     });
-
+    scope = sessions;
+    const runner = await (deps.createRunner ?? createPanelPlanRunner)({
+      bridge, chatSessionId, turnId, sessions: () => sessions.sessions(), signal: abort.signal,
+      planStore: store, ...(audit ? { audit } : {}),
+    });
+    return {
+      runner, chatSessionId, turnId, permissionMode: 'confirm' as const, signal: abort.signal,
+      registry: deps.registry ?? getFleetRolloutRegistry(), ...(audit ? { audit, auditTurnId: turnId } : {}),
+      resolveSession: (host: string) => sessions.resolve(host),
+      requestGateApproval: (request: RolloutGateRequest) => askGate(request, chatSessionId, turnId, deps),
+      releaseSessions: () => sessions.releaseAll(),
+    };
+  };
   try {
-    const createRunner = deps.createRunner ?? createPanelPlanRunner;
-    const runner = await createRunner({
-      bridge,
-      chatSessionId,
-      turnId,
-      sessions: () => scope.sessions(),
-      signal: abort.signal,
-      planStore: store,
-      ...(audit ? { audit } : {}),
-    });
-    const { result } = await executeFleetPlan(plan, {
-      runner,
-      store,
-      chatSessionId,
-      turnId,
-      // The panel does not inherit the chat's mode: the card the operator
-      // answered is the panel's authority, and a stray write must fail closed
-      // rather than fall through to a mode default.
-      permissionMode: 'confirm',
-      signal: abort.signal,
-      registry: deps.registry ?? getFleetRolloutRegistry(),
-      ...(audit ? { audit, auditTurnId: turnId } : {}),
-      resolveSession: host => scope.resolve(host),
-      requestGateApproval: request => askGate(request, chatSessionId, turnId, deps),
-      releaseSessions: () => scope.releaseAll(),
-    });
+    if (recovery) {
+      const check = {
+        plan, store, execution, audit,
+        approval: { source: 'fleet-panel' as const, turnId },
+        canProceed: () => !abort.signal.aborted && currentPlan() === plan,
+        request: async (request: InteractionRequest) => {
+          publish({ phase: 'awaiting-approval', planId: plan.id, request, error: null, errorCodes: [], resumable: false });
+          return (deps.requestInteraction ?? defaultRequestInteraction)(request);
+        },
+      };
+      if (recovery.kind === 'unknown') {
+        const inspection = await inspectUnknownStep({ ...check, recovery, title: deps.inspectTitle });
+        if (currentPlan() === plan) publish({
+          phase: 'failed', request: null, planId: plan.id, error: null, errorCodes: [], resumable: false,
+          recovery: 'unknown', canInspect: !!recovery.inspection, inspection,
+        });
+        return;
+      }
+      const result = await recheckBatch({ ...check, recovery, title: deps.probeTitle });
+      publish({ phase: result.passed ? 'awaiting-approval' : 'failed', planId: plan.id,
+        request: null, error: result.passed ? null : result.summary, errorCodes: [], resumable: true,
+        ...(result.passed ? {} : { recovery: 'verify' as const }),
+      });
+      return;
+    }
+    const { result } = await executeFleetPlan(plan, { ...await execution(), store });
+    const updated = store.getById(plan.id);
+    const paused = updated ? getPlanRecovery(updated) : undefined;
     const clean = result.status === 'completed' && result.degraded.length === 0;
     publish({
       phase: clean ? 'succeeded' : 'failed',
@@ -440,7 +451,9 @@ async function runApprovedPlan(
       request: null,
       error: clean ? null : result.summary,
       errorCodes: [],
-      resumable: !clean && isResumable(store.getById(plan.id)),
+      resumable: !clean && isResumable(updated),
+      recovery: paused?.kind,
+      canInspect: result.status === 'paused' && paused?.kind === 'unknown' && !!paused.inspection,
     });
   } catch (error) {
     publish({
@@ -453,7 +466,7 @@ async function runApprovedPlan(
     });
   } finally {
     active = undefined;
-    await scope.releaseAll();
+    await scope?.releaseAll();
   }
 }
 
@@ -505,6 +518,7 @@ export async function startFleetPanelRollout(
   draft: FleetRolloutDraft,
   deps: FleetPanelRolloutDeps,
 ): Promise<void> {
+  if (active || state.request) return;
   const planId = `plan_${generateId()}`;
   const chatSessionId = `fleet-panel-${planId}`;
   const built = buildFleetRolloutPlan(draft, {
@@ -545,7 +559,9 @@ export async function startFleetPanelRollout(
 export async function reapproveFleetPanelRollout(): Promise<void> {
   const plan = currentPlan();
   const deps = lastDeps;
-  if (!plan || !deps) return;
+  if (!plan || !deps || active || state.request) return;
+  const recovery = getPlanRecovery(plan);
+  if (recovery?.kind === 'unknown') return;
   if (plan.status === 'rolling_back' || plan.status === 'rolled_back') {
     publish({
       phase: 'failed',
@@ -568,11 +584,20 @@ export async function reapproveFleetPanelRollout(): Promise<void> {
     });
     return;
   }
-  for (const step of resumableSteps(plan)) {
-    store.setStepStatus(plan.id, step.id, 'pending');
-  }
-  store.setPlanStatus(plan.id, 'awaiting_approval');
-  await approveAndRun(store.getById(plan.id) ?? plan, plan.chatSessionId, deps);
+  sharedPlanGrantStore.revokePlan(plan.id);
+  if (recovery?.kind === 'verify') return runApprovedPlan(plan, plan.chatSessionId, deps);
+  const review = preparePlanReview(plan);
+  store.set(review);
+  await approveAndRun(review, plan.chatSessionId, deps);
+}
+
+export async function inspectFleetPanelRollout(): Promise<void> {
+  const plan = currentPlan();
+  if (!plan || plan.status !== 'executing' || !lastDeps || active || state.request || !state.canInspect) return;
+  const recovery = getPlanRecovery(plan);
+  if (recovery?.kind !== 'unknown' || !recovery.inspection || plan.steps.some(step => step.status === 'running')) return;
+  sharedPlanGrantStore.revokePlan(plan.id);
+  await runApprovedPlan(plan, plan.chatSessionId, lastDeps);
 }
 
 /** Stops the release in flight, if any. */

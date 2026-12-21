@@ -134,10 +134,59 @@ test('every fleet write tool the catalog exposes is exempt from the plan gate', 
   const fleetWrites = sidebarToolSpecs.filter(
     spec => spec.capabilityId.startsWith('fleet.') && spec.policy.write,
   );
-  assert.equal(fleetWrites.length, 5);
+  assert.deepEqual(fleetWrites.map(spec => spec.toolName).sort(), [
+    'fleet_architecture_set',
+    'fleet_draft_set',
+    'fleet_rollout_abort',
+    'fleet_rollout_pause',
+    'fleet_rollout_resume',
+    'fleet_rollout_rollback',
+  ]);
   for (const spec of fleetWrites) {
     assert.ok(PLAN_MODE_EXEMPT_TOOLS.has(spec.toolName), `${spec.toolName} would be gated mid-rollout`);
   }
+});
+
+test('proposal guard is scoped to an unchanged pause and leaves reads and explicit resume available', async () => {
+  const store = storeWithPlan('executing');
+  store.setStepStatus('plan-1', 's1', 'failed', 'first failure');
+  const guard = createPlanModeMiddleware({ planStore: store, pausedPlanNotice: () => 'Paused' });
+  const proposal = actingContext({ toolName: 'plan_propose', policy: undefined });
+  const reasoning = { ...proposal, messages: [] };
+  const submit = () => guard.onActing!(proposal, async () => pass);
+  assert.equal((await submit()).isError, true);
+  assert.equal(await guard.onReasoning!(reasoning), undefined);
+  for (const offset of [0, 1024, 2048]) {
+    const read = actingContext({ toolName: 'tool_output_read', args: { offset }, policy: { write: false } });
+    assert.equal(await guard.onActing!(read, async () => pass), pass);
+    assert.equal(await guard.onReasoning!(reasoning), undefined);
+  }
+  store.setStepStatus('plan-1', 's1', 'failed', 'different failure');
+  assert.equal((await submit()).isError, true);
+  assert.equal(await guard.onReasoning!(reasoning), undefined);
+  assert.equal((await submit()).isError, true);
+  assert.deepEqual(await guard.onReasoning!(reasoning), { veto: { text: 'Paused' } });
+  assert.equal(await guard.onReasoning!({ ...reasoning, turnId: 'next-turn' }), undefined);
+  assert.equal(await guard.onReasoning!({ ...reasoning, chatSessionId: 'another-chat' }), undefined);
+  assert.equal(await guard.onReasoning!({ ...reasoning, abortSignal: AbortSignal.abort() }), undefined);
+  const resume = actingContext({ toolName: 'plan_resume', policy: undefined });
+  assert.equal(await guard.onActing!(resume, async () => pass), pass);
+  store.setPlanStatus('plan-1', 'aborted');
+  assert.equal(await guard.onReasoning!(reasoning), undefined);
+  assert.equal(await submit(), pass);
+});
+
+test('the proposal guard never intercepts an active step, rollback, or another tool provider', async () => {
+  const store = storeWithPlan('executing');
+  const guard = createPlanModeMiddleware({ planStore: store, pausedPlanNotice: () => 'Paused' });
+  const ctx = actingContext({ toolName: 'plan_propose', policy: undefined });
+  store.setStepStatus('plan-1', 's1', 'running');
+  assert.equal(await guard.onActing!(ctx, async () => pass), pass);
+  store.setStepStatus('plan-1', 's1', 'failed');
+  const external = { ...ctx, call: { ...ctx.call, external: true } };
+  assert.equal(await guard.onActing!(external, async () => pass), pass);
+  store.setPlanStatus('plan-1', 'rolling_back');
+  assert.equal(await guard.onActing!(ctx, async () => pass), pass);
 });
 
 test('only the plan-owning chat session is gated', async () => {

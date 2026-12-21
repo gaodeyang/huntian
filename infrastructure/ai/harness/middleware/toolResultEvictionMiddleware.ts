@@ -82,10 +82,10 @@ export function createToolResultEvictionMiddleware(
         if (seenHashes.has(key)) {
           const note = `[evicted] Identical ${text.length}-character result already returned by ${ctx.call.toolName} earlier in this turn.`;
           return {
+            ...outcome,
             output: outcome.isError
               ? { type: 'error-text', value: note }
               : { type: 'text', value: note },
-            isError: outcome.isError,
             preview: note,
           };
         }
@@ -100,10 +100,10 @@ export function createToolResultEvictionMiddleware(
         const truncated = truncateText(text, maxResultChars);
         const isError = outcome.isError || outcome.output.type === 'error-text' || outcome.output.type === 'error-json';
         return {
+          ...outcome,
           output: isError
             ? { type: 'error-text', value: truncated }
             : { type: 'text', value: truncated },
-          isError: outcome.isError,
           preview: previewToolResult(truncated),
         };
       }

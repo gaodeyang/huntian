@@ -2054,8 +2054,12 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   }, [activeSessionId, isSending, planBanner, t]);
 
   const handleResumePlan = useCallback(async () => {
-    await sendCannedHuntianPrompt(t('ai.plan.resumePrompt'));
-  }, [sendCannedHuntianPrompt, t]);
+    if (!planBanner || planBanner.kind !== 'resume') return;
+    const recovery = planBanner.recovery;
+    if (recovery?.kind === 'unknown' && !recovery.inspection) return;
+    await sendCannedHuntianPrompt(t(recovery?.kind === 'unknown' ? 'ai.plan.inspectPrompt'
+      : recovery?.kind === 'verify' ? 'ai.plan.verifyPrompt' : 'ai.plan.resumePrompt'));
+  }, [planBanner, sendCannedHuntianPrompt, t]);
 
   // The rollout this chat owns, live or finished — the card reports the outcome
   // of a run that ended a moment ago just as much as one still walking.

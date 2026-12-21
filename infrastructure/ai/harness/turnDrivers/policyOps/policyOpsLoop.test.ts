@@ -4,6 +4,11 @@ import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import type { LanguageModelV4StreamPart, LanguageModelV4Usage } from '@ai-sdk/provider';
 
 import { runPolicyOpsLoop } from './policyOpsLoop';
+import { stopAgentTurn } from '../../agentStop';
+import { hasPendingApproval, onApprovalRequest, resolveApproval } from '../../../shared/approvalGate';
+import { createPlanModeMiddleware } from '../../middleware/planModeMiddleware';
+import type { MiddlewareBase } from '../../middleware/types';
+import { OpsPlanStore } from '../../policy/planStore';
 import type { PolicyOpsToolSpec, PolicyOpsToolsBundle } from './opsTools';
 import { createInitialAgentRuntimeContext } from '../../runtimeContext';
 import type { AgentEvent } from '../../types';
@@ -159,6 +164,7 @@ interface RunOverrides {
   permissionMode?: AIPermissionMode;
   maxSteps?: number;
   bundle?: PolicyOpsToolsBundle;
+  middleware?: MiddlewareBase[];
   messages?: ModelMessage[];
   signal?: AbortSignal;
   requestApproval?: (
@@ -199,6 +205,7 @@ async function runLoop(
       permissionMode: overrides.permissionMode ?? 'auto',
       scopeType: 'global',
     }),
+    ...(overrides.middleware ? { middleware: overrides.middleware } : {}),
     ...(overrides.requestApproval ? { requestApproval: overrides.requestApproval as never } : {}),
     emit: event => { events.push({ backend: 'policy-ops', ...event } as AgentEvent); },
     ui: ui.callbacks,
@@ -248,6 +255,8 @@ test('tool turn executes the tool, appends the result, and calls the model again
   assert.ok(events.some(e => e.type === 'tool_call' && (e as { toolName: string }).toolName === 'terminal_execute'));
   const toolResultEvents = events.filter(e => e.type === 'tool_result');
   assert.equal(toolResultEvents.length, 1);
+  assert.ok(events.some(event => event.type === 'step_end' && (event.modelMs ?? -1) >= 0));
+  assert.ok(toolResultEvents.some(event => event.type === 'tool_result' && (event.executionMs ?? -1) >= 0));
   assert.equal((toolResultEvents[0] as { result: string }).result, 'file1\nfile2');
   assert.equal((toolResultEvents[0] as { isError?: boolean }).isError, false);
 
@@ -266,6 +275,103 @@ test('tool turn executes the tool, appends the result, and calls the model again
   const secondPrompt = (calls[1] as { prompt: Array<{ role: string }> }).prompt;
   assert.equal(secondPrompt[secondPrompt.length - 1].role, 'tool');
   assert.equal(secondPrompt[secondPrompt.length - 2].role, 'assistant');
+});
+
+test('an unchanged failed plan stops repeat proposals with paired results, not a budget error', async () => {
+  const store = new OpsPlanStore();
+  store.set({
+    id: 'old', chatSessionId: 'chat-1', goal: 'Example', status: 'executing', createdAt: 1, updatedAt: 1,
+    steps: [
+      { id: 'one', title: 'Completed', hosts: [], dependsOn: [], status: 'done' },
+      { id: 'two', title: 'Failed', hosts: [], dependsOn: ['one'], status: 'failed' },
+      { id: 'three', title: 'Blocked', hosts: [], dependsOn: ['two'], status: 'skipped' },
+    ],
+  });
+  const original = store.get('chat-1');
+  let executed = 0;
+  const denied: string[] = [];
+  const middleware = createPlanModeMiddleware({
+    planStore: store,
+    pausedPlanNotice: () => 'Review the paused plan.',
+    onDenial: ctx => denied.push(ctx.call.toolCallId),
+  });
+  const bundle = makeBundle([], {
+    plan_propose: { execute: async () => { executed++; return 'unexpected'; } },
+  });
+  const { result, events, stepCount } = await runLoop([
+    toolCallTurn([{ toolCallId: 'p1', toolName: 'plan_propose', input: '{}' }]),
+    toolCallTurn([{ toolCallId: 'p2', toolName: 'plan_propose', input: '{"goal":"replacement"}' }]),
+    textTurn('must not request another model response'),
+  ], { bundle, middleware: [middleware] });
+  assert.equal(executed, 0);
+  assert.deepEqual(denied, ['p1', 'p2']);
+  assert.equal(stepCount(), 2);
+  assert.equal(result.stepLimitReached, false);
+  assert.equal(store.get('chat-1'), original);
+  assert.deepEqual(events.flatMap(e => e.type === 'tool_result' ? [e.toolCallId] : []), denied);
+  assert.ok(!events.some(e => e.type === 'tool_result' && e.executionMs != null));
+  assert.deepEqual(result.messages.map(m => m.role), ['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant']);
+  assert.deepEqual(result.messages.at(-1)?.content, [{ type: 'text', text: 'Review the paused plan.' }]);
+});
+
+test('unchanged reads stop without a fourth request; argument order and call ids are irrelevant', async () => {
+  let reads = 0;
+  const bundle = makeBundle([makeSpec('sftp_stat')], {
+    sftp_stat: { execute: async () => { reads++; return { ok: true, size: 7 }; } },
+  });
+  const { result, events, stepCount, ui } = await runLoop(Array.from({ length: 5 }, (_, i) => toolCallTurn([{
+    toolCallId: `read-${i}`, toolName: 'sftp_stat',
+    input: i % 2 ? '{"path":"/private","sessionId":"a"}' : '{"sessionId":"a","path":"/private"}',
+  }])), { bundle });
+  assert.equal(reads, 3);
+  assert.equal(stepCount(), 3);
+  assert.equal(result.reason, 'error');
+  assert.equal(result.stepLimitReached, false);
+  assert.equal(result.messages.filter(m => m.role === 'tool').length, 3);
+  assert.equal(events.filter(e => e.type === 'tool_result').length, 3);
+  assert.ok(events.some(e => e.type === 'error' && e.code === 'NO_PROGRESS'));
+  const last = ui.messages.get(ui.added.at(-1)!.id)!;
+  assert.match(last.content, /no progress/i);
+  assert.doesNotMatch(last.content, /private/);
+});
+
+test('same failed write is not retried; the rest of the step still gets paired results', async () => {
+  let writes = 0;
+  const bundle = makeBundle([makeSpec('sftp_write', { write: true })], {
+    sftp_write: { execute: async () => { writes++; throw new Error('connection lost'); } },
+  });
+  const call = (id: string, path: string) => ({ toolName: 'sftp_write', toolCallId: id, input: JSON.stringify({ path, sessionId: 'a' }) });
+  const { result, events, stepCount } = await runLoop([
+    toolCallTurn([call('one', 'p')]), toolCallTurn([call('two', 'p'), call('three', 'q')]), textTurn('unexpected'),
+  ], { bundle });
+  assert.equal(writes, 1);
+  assert.equal(stepCount(), 2);
+  assert.equal(result.reason, 'error');
+  assert.deepEqual(events.flatMap(e => e.type === 'tool_result' ? [e.toolCallId] : []), ['one', 'two', 'three']);
+});
+
+test('changing targets, offsets, fresh evidence and legitimate polling keep the turn moving', async () => {
+  let n = 0;
+  const bundle = makeBundle([makeSpec('sftp_stat'), makeSpec('terminal_poll')], {
+    sftp_stat: { execute: async args => args.changing ? ++n : 'same' },
+    terminal_poll: { execute: async () => ({ status: 'running' }) },
+  });
+  const chunks = ['target', 'offset', 'changing', 'poll'].flatMap(kind => Array.from({ length: 5 }, (_, i) => toolCallTurn([{
+    toolName: kind === 'poll' ? 'terminal_poll' : 'sftp_stat', toolCallId: `${kind}-${i}`,
+    input: JSON.stringify(kind === 'poll' ? { jobId: 'j' } : kind === 'changing' ? { changing: true } : { [kind]: i }),
+  }])));
+  const { result, stepCount } = await runLoop([...chunks, textTurn('done')], { bundle, maxSteps: 24 });
+  assert.equal(result.reason, 'completed');
+  assert.equal(stepCount(), 21);
+});
+
+test('a short repeating sequence stops, but a fresh result breaks the cycle', async () => {
+  const bundle = makeBundle([makeSpec('read')], { read: { execute: async args => args } });
+  const calls = ['a', 'b', 'a', 'b', 'c', 'a', 'b', 'a', 'b', 'a', 'b'].map((path, i) =>
+    toolCallTurn([{ toolName: 'read', toolCallId: `call-${i}`, input: JSON.stringify({ path }) }]));
+  const { result, stepCount } = await runLoop([...calls, textTurn('not reached')], { bundle, maxSteps: 14 });
+  assert.equal(stepCount(), 11);
+  assert.equal(result.reason, 'error');
 });
 
 test('a turn that stops asking for tools is not step-limited', async () => {
@@ -328,6 +434,20 @@ test('every tool-call keeps a paired tool-result, including for parallel calls',
   }
   assert.deepEqual(resultIds, callIds);
   assert.deepEqual(callIds, ['c1', 'c2']);
+});
+
+test('provider results are paired once and never dispatch a matching local tool', async () => {
+  let local = 0;
+  const bundle = makeBundle([makeSpec('echo')], { echo: { execute: async () => { local++; return 'local'; } } });
+  const { events, result } = await runLoop([[
+    { type: 'tool-call', toolCallId: 'remote', toolName: 'echo', input: '{}', providerExecuted: true },
+    { type: 'tool-result', toolCallId: 'remote', toolName: 'echo', result: 'remote' },
+    { type: 'tool-call', toolCallId: 'local', toolName: 'echo', input: '{}' },
+    finishChunk(),
+  ], textTurn('done')], { bundle });
+  assert.equal(local, 1);
+  assert.deepEqual(events.flatMap(e => e.type === 'tool_result' ? [e.toolCallId] : []), ['remote', 'local']);
+  assert.equal(result.messages.find(m => m.role === 'tool')?.content.length, 2);
 });
 
 test('aborted signal stops the loop with reason aborted', async () => {
@@ -494,6 +614,47 @@ test('confirm mode routes write tools through the injectable approval gate', asy
   assert.deepEqual(content[0].output, { type: 'text', value: 'written' });
 });
 
+test('stop during approval cancels queued calls and preserves result pairing even if approval just won', async () => {
+  for (const approveFirst of [false, true]) {
+    const controller = new AbortController();
+    const requested: string[] = [];
+    let executed = 0;
+    const bundle = makeBundle(
+      [makeSpec('sftp_write', { write: true })],
+      { sftp_write: { execute: async () => { executed += 1; return 'written'; } } },
+    );
+    const ids = [`first-${approveFirst}`, `queued-${approveFirst}`];
+    const unsubscribe = onApprovalRequest(({ toolCallId }) => {
+      requested.push(toolCallId);
+      queueMicrotask(() => {
+        if (toolCallId !== ids[0]) return resolveApproval(toolCallId, false);
+        if (approveFirst) resolveApproval(toolCallId, true);
+        void stopAgentTurn({ chatSessionId: 'chat-1', abortController: controller });
+        resolveApproval(toolCallId, true);
+      });
+    });
+    try {
+      const { result, events, stepCount } = await runLoop(
+        [toolCallTurn(ids.map(toolCallId => ({ toolCallId, toolName: 'sftp_write', input: '{}' })))],
+        { bundle, permissionMode: 'confirm', signal: controller.signal },
+      );
+      assert.equal(result.reason, 'aborted');
+      assert.equal(stepCount(), 1);
+      assert.deepEqual(requested, [ids[0]]);
+      assert.equal(executed, 0);
+      assert.ok(ids.every(id => !hasPendingApproval(id)));
+      const results = events.filter(event => event.type === 'tool_result');
+      assert.deepEqual(results.map(event => event.toolCallId), ids);
+      assert.ok(results.every(event => event.isError && event.executionMs == null));
+      const message = result.messages.at(-1);
+      assert.ok(message?.role === 'tool');
+      assert.deepEqual(message.content.map(part => part.type === 'tool-result' && part.toolCallId), ids);
+    } finally {
+      unsubscribe();
+    }
+  }
+});
+
 test('confirm mode denial produces an execution-denied result', async () => {
   let executed = 0;
   const bundle = makeBundle(
@@ -571,7 +732,8 @@ test('stream error part emits an error event and stops the loop', async () => {
   const errorMessages = Array.from(ui.messages.values()).filter(m => m.errorInfo);
   assert.equal(errorMessages.length, 1);
   assert.equal(ui.messages.get('assistant-1')?.content, 'partial');
-  assert.equal(result.reason, 'completed');
+  assert.equal(result.reason, 'error');
+  assert.equal(result.stepLimitReached, false);
 });
 
 test('reasoning deltas are streamed and replayed with provider options', async () => {

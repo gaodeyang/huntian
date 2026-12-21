@@ -91,7 +91,7 @@ test('boot marks running steps failed (interrupted) and persists reconciledAt', 
   const report = reports[0];
   assert.equal(report.liveOwner, false);
   assert.deepEqual(report.interrupted, ['s2']);
-  assert.equal(report.resumable, true);
+  assert.equal(report.resumable, false);
   assert.equal(report.goal, 'Rolling restart');
 
   const stored = store.getById('plan-1')!;
@@ -115,6 +115,19 @@ test('boot marks running steps failed (interrupted) and persists reconciledAt', 
   assert.equal(audit.records.length, 1);
   assert.equal(audit.records[0].input.kind, 'plan');
   assert.match(audit.records[0].input.message!, /interrupted/);
+});
+
+test('restart preserves only recorded file targets and blocks replay', async () => {
+  const attempted = [{ host: 'h1', hostId: 'h1', hostname: 'web-1' }];
+  const plan = planOf([makeStep('upload', {
+    hosts: ['h1', 'h2'], status: 'running', recovery: { kind: 'unknown', attempted },
+    invocation: { capabilityId: 'sftp.upload', args: { remotePath: '/file' } },
+  })]);
+  const fake = fakeBridge([{ chatSessionId: plan.chatSessionId, record: { plan } }]);
+  const store = new OpsPlanStore();
+  const [report] = await reconcilePlans({ bridge: fake.bridge, store, now, audit: null });
+  assert.equal(report.resumable, false);
+  assert.deepEqual(fake.writes[0].record.plan.steps[0].recovery, { kind: 'unknown', attempted });
 });
 
 test('a paused plan without running steps is still offered for resume', async () => {

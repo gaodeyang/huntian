@@ -209,6 +209,8 @@ export interface TurnSteerInput {
  * so the two can talk without the driver having to change what it returns.
  */
 export interface TurnOutcome {
+  /** The driver already reported a failure to the UI and returned without throwing. */
+  failed?: boolean;
   /** The turn ran out of tool-use steps with work still to do. */
   stepLimitReached?: boolean;
 }

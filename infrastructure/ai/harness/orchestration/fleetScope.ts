@@ -27,6 +27,8 @@ import type { FleetSessionHandle, FleetSessionProvider } from '../fleet/sessionP
  */
 export interface StepSessionResolution {
   sessionId?: string;
+  hostId?: string;
+  hostname?: string;
   /** Present when no session could be acquired — becomes the host failure reason. */
   error?: string;
 }
@@ -100,14 +102,17 @@ export function createFleetSessionScope(options: FleetSessionScopeOptions): Flee
   ];
 
   const resolve = async (host: string): Promise<StepSessionResolution> => {
-    const match = options.openSessions().find(session =>
-      session.sessionId === host
-      || session.hostId === host
-      || session.hostname === host
-      || session.label === host);
+    const open = options.openSessions();
+    const exact = open.filter(session => session.sessionId === host || session.hostId === host);
+    const candidates = exact.length ? exact : open.filter(session => session.hostname === host || session.label === host);
+    if (new Set(candidates.map(session => session.hostId || session.sessionId)).size > 1
+      || new Set(candidates.map(session => session.hostname)).size > 1) {
+      return { error: 'Ambiguous target: select a unique host or session ID.' };
+    }
+    const match = candidates.find(session => session.connected) ?? candidates[0];
     if (match) {
       if (!match.connected) return { error: `session for ${host} is disconnected` };
-      return { sessionId: match.sessionId };
+      return { sessionId: match.sessionId, hostId: match.hostId, hostname: match.hostname };
     }
     const sessions = pool();
     if (!sessions) return { error: `no open terminal session for ${host}` };
@@ -117,7 +122,8 @@ export function createFleetSessionScope(options: FleetSessionScopeOptions): Flee
     );
     if (acquired.ok === false) return { error: acquired.message };
     dialed.set(acquired.session.sessionId, acquired.session);
-    return { sessionId: acquired.session.sessionId };
+    const { sessionId, hostId, hostname } = acquired.session;
+    return { sessionId, hostId, hostname };
   };
 
   const releaseAll = async (): Promise<void> => {

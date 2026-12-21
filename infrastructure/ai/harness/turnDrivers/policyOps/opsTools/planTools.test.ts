@@ -122,7 +122,7 @@ interface SetupOptions {
   capabilityIds?: string[];
   maxApprovalRounds?: number;
   outcomeFor?: (call: RunnerToolCall) => ActingOutcome;
-  resolveSession?: (host: string) => Promise<{ sessionId?: string; error?: string }>;
+  resolveSession?: (host: string) => Promise<{ sessionId?: string; hostId?: string; hostname?: string; error?: string }>;
   rollouts?: FleetRolloutRegistry;
 }
 
@@ -417,8 +417,8 @@ test('a failed step pauses the plan and the scheduler summary reaches the model'
 
   assert.match(result, /paused after a step failure/);
   assert.match(result, /FAILED s1: systemctl: service not found/);
-  assert.match(result, /plan_resume/);
-  assert.match(result, /end the paused plan/);
+  assert.match(result, /outcome unknown/i);
+  assert.match(result, /end.*paused plan/);
   assert.doesNotMatch(result, /propose a repair/);
   // Paused = still executing per spec.md §3.1; the repair cycle demotes it.
   assert.equal(store.get('chat-2')?.status, 'executing');
@@ -448,9 +448,150 @@ function seedInterruptedPlan(store: OpsPlanStore, status: 'executing' | 'complet
   });
 }
 
-test('plan_resume re-arms interrupted steps through a fresh approval and never re-runs done steps', async () => {
+test('an interrupted write cannot be replayed by plan_resume even with an approving gate', async () => {
+  const { store, requests, calls, resume } = setup();
+  seedInterruptedPlan(store);
+  const before = store.get('chat-1');
+  assert.match(await resume({}, { toolCallId: 'retry' }), /unknown/i);
+  assert.equal(store.get('chat-1'), before);
+  assert.equal(requests.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('lost SFTP receipt requires fresh approval for stat and never replays or assumes the original write', async () => {
+  for (const mode of ['match', 'different', 'changed-host', 'changed-address', 'denied', 'cached', 'stopped']) {
+    const controller = new AbortController();
+    const approve = (request: InteractionRequest) => answered(request, { decisions: { create: 'approved' } });
+    let lookups = 0;
+    const { execute, resume, store, requests, calls, grants } = setup({
+      capabilityIds: ['sftp.mkdir', 'sftp.stat'],
+      resolveSession: async host => {
+        lookups++;
+        return { sessionId: `session-${lookups}`, hostId: lookups > 1 && mode === 'changed-host' ? 'other' : host,
+          hostname: lookups > 1 && mode === 'changed-address' ? 'new' : 'original' };
+      },
+      answers: [approve, request => {
+        if (mode === 'stopped') controller.abort();
+        return mode === 'denied' ? answered(request, { decisions: { create: 'rejected' } }) : approve(request);
+      }],
+      outcomeFor: call => call.toolName === 'sftp_mkdir'
+        ? { isError: true, preview: 'lost', output: { type: 'error-text', value: 'lost' } }
+        : { isError: false, preview: 'stat', output: { type: 'json', value: {
+          ok: true, stat: { type: mode === 'different' ? 'file' : 'directory' }, replayedCompletedResult: mode === 'cached',
+        } } },
+    });
+    await execute({ goal: 'create', steps: [{ id: 'create', title: 'create', hosts: ['h1'],
+      invocation: { capabilityId: 'sftp.mkdir', args: { path: '/example' } } }] }, { toolCallId: 'one' });
+    const result = await resume({}, { toolCallId: 'two', abortSignal: controller.signal });
+    assert.equal(requests.length, 2, mode);
+    assert.deepEqual(requests[1].steps?.[0].invocation, { capabilityId: 'sftp.stat', args: { path: '/example' } });
+    assert.deepEqual(calls.map(c => c.toolName), ['match', 'different', 'cached'].includes(mode) ? ['sftp_mkdir', 'sftp_stat'] : ['sftp_mkdir'], mode);
+    assert.equal(store.get('chat-1')?.steps[0].status, 'failed');
+    assert.equal(grants.size, 0);
+    if (mode === 'match') assert.match(result, /directory present/i);
+    else assert.doesNotMatch(result, /directory present/i);
+    assert.doesNotMatch(result, /\/example/);
+  }
+});
+
+test('a previously approved but unstarted step needs its own new approval', async () => {
+  const { store, grants, calls, resume } = setup({
+    answers: [request => answered(request, { decisions: { s2: 'approved' } })],
+  });
+  seedInterruptedPlan(store);
+  const before = store.get('chat-1')!;
+  store.set({ ...before, steps: [...interruptedPlan({ statusReason: 'unreachable' }), {
+    ...before.steps[1], id: 's3', status: 'approved', statusReason: undefined, dependsOn: ['s2'],
+  }] });
+  const stale = { planId: before.id, stepId: 's3', invocationHash: 'previous' };
+  grants.add(stale);
+  await resume({}, { toolCallId: 'retry' });
+  assert.equal(grants.has(stale), false);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(store.get('chat-1')?.steps.map(s => s.status), ['done', 'approved', 'pending']);
+});
+
+test('a failed probe rechecks only the changed batch; remaining changes need separate approval', async () => {
+  let probes = 0;
+  const approve = (request: InteractionRequest) => answered(request, { decisions: { deploy: 'approved' } });
+  const { execute, resume, store, requests, calls } = setup({
+    answers: [approve, approve, approve],
+    resolveSession: async host => ({ sessionId: host }),
+    outcomeFor: call => execOutcome(call.args.command === 'probe' && ++probes === 1 ? 1 : 0),
+  });
+  await execute({ goal: 'deploy', steps: [{
+    id: 'deploy', title: 'Apply change', hosts: ['a', 'b'],
+    invocation: { capabilityId: 'terminal.execute', args: { command: 'change' } },
+    rollout: { strategy: 'batch', batchSize: 1, healthCheck: { kind: 'command', command: 'probe' }, onFailure: 'pause' },
+  }] }, { toolCallId: 'initial' });
+  const actions = () => calls.map(call => `${call.args.command}@${call.args.sessionId}`);
+  assert.deepEqual(actions(), ['change@a', 'probe@a']);
+  assert.equal(store.get('chat-1')?.steps[0].recovery?.kind, 'verify');
+  await resume({}, { toolCallId: 'verify' });
+  assert.deepEqual(requests[1].steps?.map(step => [step.hosts, step.invocation?.args]), [[['a'], { command: 'probe' }]]);
+  assert.deepEqual(actions(), ['change@a', 'probe@a', 'probe@a']);
+  assert.equal(store.get('chat-1')?.status, 'executing');
+  await resume({}, { toolCallId: 'remaining' });
+  assert.deepEqual(requests[2].steps?.[0].hosts, ['b']);
+  assert.deepEqual(actions(), ['change@a', 'probe@a', 'probe@a', 'change@b']);
+  assert.equal(store.get('chat-1')?.status, 'completed');
+});
+
+test('a denied, edited or inconclusive recheck cannot release the next batch', async () => {
+  for (const mode of ['denied', 'edited', 'no-receipt', 'failed', 'cached']) {
+    const { store, resume, calls, grants } = setup({
+      answers: [request => answered(request, {
+        decisions: { s2: mode === 'denied' ? 'rejected' : 'approved' },
+        ...(mode === 'edited' ? { edits: { s2: { title: 'changed probe' } } } : {}),
+      })],
+      outcomeFor: mode === 'cached' ? () => ({
+        output: { type: 'json', value: { exitCode: 0, replayedCompletedResult: true } }, isError: false, preview: 'cached',
+      }) : mode === 'failed' ? () => execOutcome(1) : undefined,
+      resolveSession: async host => ({ sessionId: host }),
+    });
+    seedInterruptedPlan(store);
+    const original = store.get('chat-1')!;
+    store.set({ ...original, steps: interruptedPlan({
+      hosts: ['a', 'b'], statusReason: 'probe failed', recovery: { kind: 'verify', batch: 0 },
+      rollout: { strategy: 'batch', batchSize: 1, healthCheck: { kind: 'command', command: 'probe' }, onFailure: 'pause' },
+    }) });
+    const before = store.get('chat-1');
+    await resume({}, { toolCallId: 'check' });
+    assert.equal(store.get('chat-1'), before, mode);
+    assert.deepEqual(calls.map(call => call.args.command), ['denied', 'edited'].includes(mode) ? [] : ['probe']);
+    assert.equal(grants.size, 0);
+  }
+});
+
+test('three-step repair preserves completed work, confirms the edit and unblocks dependencies', async () => {
+  const approve = (request: InteractionRequest) => answered(request, {
+    decisions: Object.fromEntries(request.steps!.map(step => [step.id, 'approved'])),
+  });
+  const { store, execute, resume, calls, requests } = setup({
+    answers: [approve, request => answered(request, {
+      edits: { s2: { invocation: { capabilityId: 'terminal.execute', args: { command: 'fixed' } } } },
+      decisions: { s2: 'edited', s3: 'approved' },
+    }), approve],
+    outcomeFor: call => execOutcome(call.args.command === 'bad' ? 1 : 0),
+  });
+  await execute({ goal: 'repair', steps: ['prepare', 'bad', 'verify'].map((command, index) => ({
+    id: `s${index + 1}`, title: command, dependsOn: index ? [`s${index}`] : [],
+    invocation: { capabilityId: 'terminal.execute', args: { command } },
+    rollout: { strategy: 'all', onFailure: 'pause' },
+  })) }, { toolCallId: 'first' });
+  assert.deepEqual(store.get('chat-1')?.steps.map(step => step.status), ['done', 'failed', 'skipped']);
+  await resume({}, { toolCallId: 'resume' });
+  assert.deepEqual(requests[1].steps?.map(step => step.id), ['s2', 's3']);
+  assert.equal(requests[2].steps?.[0].invocation?.args?.command, 'fixed');
+  assert.deepEqual(calls.map(call => call.args.command), ['prepare', 'bad', 'fixed', 'verify']);
+  assert.equal(new Set(calls.map(call => call.toolCallId)).size, 4);
+  assert.equal(store.get('chat-1')?.status, 'completed');
+});
+
+test('plan_resume re-arms known failures through a fresh approval and never re-runs done steps', async () => {
   const { store, grants, requests, calls, resume } = setup();
   seedInterruptedPlan(store);
+  store.setStepStatus('plan_boot', 's2', 'failed', 'session not acquired');
 
   const result = await resume({}, { toolCallId: 'call-r1', messages: [] });
 
@@ -461,7 +602,7 @@ test('plan_resume re-arms interrupted steps through a fresh approval and never r
   assert.match(result, /1 approved, 1 already done/);
   assert.match(result, /completed: 1 step\(s\) executed successfully/);
 
-  // Only the interrupted step ran; the done step was never re-executed.
+  // Only the failed step ran; the done step was never re-executed.
   assert.deepEqual(calls.map(call => call.plan?.stepId), ['s2']);
   const plan = store.get('chat-1');
   assert.equal(plan?.status, 'completed');
@@ -480,12 +621,12 @@ test('plan_resume on a rejected-at-resume plan executes nothing', async () => {
     })],
   });
   seedInterruptedPlan(store);
+  store.setStepStatus('plan_boot', 's2', 'failed', 'session not acquired');
 
   await resume({}, { toolCallId: 'call-r2' });
 
   assert.equal(calls.length, 0);
-  // The done step is terminal — rejecting everything else cannot un-done it,
-  // so the plan is not wholesale 'rejected'; the survivor keeps its record.
+  assert.equal(store.get('chat-1')?.status, 'aborted');
   assert.equal(store.get('chat-1')?.steps[0].status, 'done');
   assert.equal(store.get('chat-1')?.steps[1].status, 'rejected');
   assert.equal(notices.length, 0);

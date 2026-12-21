@@ -35,6 +35,10 @@ export async function stopAgentTurn({
   reason = 'user',
   backend = 'policy-ops',
 }: StopAgentTurnParams): Promise<void> {
+  globalTraceStore.append({
+    id: `stopping-${nextStopEventId()}`, type: 'turn_stopping', sessionId: chatSessionId,
+    chatSessionId, backend, timestamp: Date.now(),
+  });
   abortController?.abort();
   clearAllPendingApprovals(chatSessionId);
 
