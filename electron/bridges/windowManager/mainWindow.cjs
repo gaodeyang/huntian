@@ -1,4 +1,5 @@
 /* eslint-disable no-undef */
+const { loadDevRenderer } = require("./devRenderer.cjs");
 const {
   windowsFramelessContentChromeOptions,
 } = require("./windowsWindowChrome.cjs");
@@ -709,12 +710,16 @@ function createMainWindowApi(ctx) {
 
       if (isDev) {
         try {
-          await win.loadURL(`${getDevRendererBaseUrl(devServerUrl)}${rendererHash}`);
-          win.webContents.openDevTools({ mode: "detach" });
-          return win;
-        } catch (e) {
-          console.warn("Dev server not reachable, falling back to bundled dist.", e);
+          await loadDevRenderer(win, `${getDevRendererBaseUrl(devServerUrl)}${rendererHash}`);
+        } catch (error) {
+          if (!win.isDestroyed()) {
+            electronModule.dialog?.showErrorBox?.("Huntian Dev", error.message);
+            win.destroy();
+          }
+          throw error;
         }
+        win.webContents.openDevTools({ mode: "detach" });
+        return win;
       }
     
       // Production mode - load via custom protocol.

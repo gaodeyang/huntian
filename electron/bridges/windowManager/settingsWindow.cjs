@@ -1,4 +1,5 @@
 /* eslint-disable no-undef */
+const { loadDevRenderer } = require("./devRenderer.cjs");
 const {
   windowsFramelessContentChromeOptions,
 } = require("./windowsWindowChrome.cjs");
@@ -277,12 +278,13 @@ function createSettingsWindowApi(ctx) {
       if (isDev) {
         try {
           const baseUrl = getDevRendererBaseUrl(devServerUrl);
-          await win.loadURL(`${baseUrl}${settingsPath}`);
-          if (showOnLoad) { showAndFocusWindow(win); }
-          return win;
-        } catch (e) {
-          console.warn("Dev server not reachable for settings window", e);
+          await loadDevRenderer(win, `${baseUrl}${settingsPath}`);
+        } catch (error) {
+          if (isLiveWindow(win)) win.destroy();
+          throw error;
         }
+        if (showOnLoad) { showAndFocusWindow(win); }
+        return win;
       }
     
       // Production mode - load via custom protocol.

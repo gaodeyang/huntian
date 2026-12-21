@@ -1,4 +1,5 @@
 /* eslint-disable no-undef */
+const { loadDevRenderer } = require("./devRenderer.cjs");
 
 const { randomUUID } = require("node:crypto");
 
@@ -330,13 +331,7 @@ function createEditorWindowApi(ctx) {
       const loadRenderer = async () => {
         try {
           if (isDev) {
-            try {
-              const baseUrl = ctx.getDevRendererBaseUrl(devServerUrl);
-              await win.loadURL(`${baseUrl}${editorPath}`);
-            } catch (e) {
-              console.warn("[EditorWindow] Dev server not reachable", e);
-              await win.loadURL(`app://huntian/index.html${editorPath}`);
-            }
+            await loadDevRenderer(win, `${ctx.getDevRendererBaseUrl(devServerUrl)}${editorPath}`);
           } else {
             await win.loadURL(`app://huntian/index.html${editorPath}`);
           }

@@ -1,4 +1,5 @@
 /* eslint-disable no-undef */
+const { loadDevRenderer } = require("./devRenderer.cjs");
 
 const { randomUUID } = require("node:crypto");
 
@@ -301,14 +302,14 @@ function createTerminalPopupWindowApi(ctx) {
               popupId,
               url: `${baseUrl}${popupPath}`,
             });
-            await win.loadURL(`${baseUrl}${popupPath}`);
+            await loadDevRenderer(win, `${baseUrl}${popupPath}`);
           } catch (e) {
             console.warn("[TerminalPopup] Dev server not reachable", e);
             crashLogBridge.captureError("terminal-popup", e, {
               popupId,
               step: "load dev popup URL",
             });
-            await win.loadURL(`app://huntian/index.html${popupPath}`);
+            throw e;
           }
         } else {
           crashLogBridge.captureDiagnostic("terminal-popup", "loading packaged popup URL", {

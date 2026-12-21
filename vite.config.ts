@@ -71,7 +71,7 @@ export default defineConfig(() => {
       base: "./",
       server: {
         port: 5173,
-        host: 'localhost',
+        host: '127.0.0.1',
         headers: {
           // Required for SharedArrayBuffer and WASM in some browsers
           'Cross-Origin-Opener-Policy': 'same-origin',
