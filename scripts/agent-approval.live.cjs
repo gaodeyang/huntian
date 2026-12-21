@@ -1,0 +1,90 @@
+/* global __dirname, __filename, process, console, setTimeout, clearTimeout */
+const fs = require('node:fs');
+const path = require('node:path');
+const { getTempFilePath } = require('../electron/bridges/tempDirBridge.cjs');
+
+if (!process.versions.electron) {
+  const dir = fs.mkdtempSync(`${getTempFilePath('agent-approval')}-`);
+  try {
+    require('esbuild').buildSync({
+      absWorkingDir: path.join(__dirname, '..'),
+      entryPoints: ['scripts/agent-approval.fixture.tsx'],
+      outfile: path.join(dir, 'bundle.js'), bundle: true, platform: 'browser',
+      define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false' },
+      external: ['pdfjs-dist/build/pdf.worker.min.mjs?url'],
+      loader: { '.woff2': 'empty', '.svg': 'empty', '.ttf': 'empty' },
+    });
+    fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'">
+      <div id="root"></div><script src="bundle.js"></script>`);
+    const result = require('node:child_process').spawnSync(require('electron'), [__filename, dir], {
+      env: require('../electron/launchEnv.cjs').applyElectronLaunchEnv(process.env), stdio: 'inherit', timeout: 45000,
+    });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+  }
+} else {
+  const { app, BrowserWindow, session } = require('electron');
+  const assert = require('node:assert/strict');
+  const dir = process.argv.at(-1);
+  app.setPath('userData', fs.mkdtempSync(path.join(dir, 'profile-')));
+  const watchdog = setTimeout(() => { console.error('Approval test timed out'); app.exit(1); }, 30000);
+  const run = (win, script) => win.webContents.executeJavaScript(`window.fixture.${script}`);
+  async function test() {
+    const isolated = session.fromPartition('agent-approval-test');
+    isolated.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_event, cb) => cb({ cancel: true }));
+    async function open(id) {
+      const win = new BrowserWindow({ show: false, width: 460, height: 740, webPreferences: {
+        sandbox: true, session: isolated, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false,
+      } });
+      win.webContents.on('console-message', (_event, details) => {
+        if (details.level === 'error') console.error(details.message);
+      });
+      await win.loadFile(path.join(dir, 'index.html'));
+      await run(win, `select('${id}')`);
+      return win;
+    }
+    const a = await open('a');
+    const b = await open('b');
+    await run(a, "ask('permit')");
+    await run(a, 'waitForCard(true)');
+    await run(b, 'waitForCard(false)');
+    await run(a, 'locate()');
+    assert.deepEqual(await run(a, 'results()'), []);
+    await run(b, "select('a')");
+    await run(b, 'waitForCard(true)');
+    await run(a, "select('b')");
+    await run(a, 'waitForCard(false)');
+    await run(a, "select('a')");
+    await run(a, 'waitForCard(true)');
+    await run(b, "click('once')");
+    await run(a, 'waitForCard(false)');
+    await run(b, 'waitForCard(false)');
+    await run(a, "late('permit')");
+    assert.deepEqual(await run(a, 'results()'), [true]);
+    for (const action of ['reject', 'stop', 'timeout']) {
+      await run(a, `ask('${action}')`);
+      await run(a, 'waitForCard(true)');
+      await run(b, 'waitForCard(true)');
+      if (action === 'reject') await run(a, "click('reject')");
+      if (action === 'stop') await run(a, 'stop()');
+      await run(a, 'waitForCard(false)');
+      await run(b, 'waitForCard(false)');
+      await run(b, `late('${action}')`);
+    }
+    assert.deepEqual(await run(a, 'results()'), [true, false, false, false]);
+    await run(a, 'question()');
+    await run(b, 'waitForQuestion(true)');
+    await run(a, 'stop()');
+    await run(b, 'waitForQuestion(false)');
+    await run(a, 'inspect()');
+    await run(b, 'approveInspection()');
+    assert.deepEqual(await run(a, 'inspectionResult()'), {
+      calls: ['huntian/sftp/stat'], evidence: [{ hostId: 'demo', kind: 'file', size: 128 }], paused: true,
+    });
+    console.log('PASS: two windows, session switching, locate, approve, reject, stop, timeout, stale replies, input and file inspection');
+  }
+  app.whenReady().then(test).then(() => { clearTimeout(watchdog); app.exit(0); }, error => { console.error(error); app.exit(1); });
+}
