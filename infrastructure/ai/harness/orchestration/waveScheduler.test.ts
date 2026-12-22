@@ -65,7 +65,7 @@ function fakeRunner(options: {
       recording.maxConcurrent = Math.max(recording.maxConcurrent, concurrent);
       try {
         if (options.delayMs) await new Promise(resolve => { setTimeout(resolve, options.delayMs); });
-        return options.outcomeFor ? options.outcomeFor(call) : okOutcome();
+        return options.outcomeFor ? options.outcomeFor(call) : execOutcome(0);
       } finally {
         concurrent -= 1;
       }
@@ -239,7 +239,7 @@ test('session acquisition failure is a step failure, never a plan abort', async 
 
 test('a failed step cascades skipped to dependents and pauses the plan', async () => {
   const { runner, recording } = fakeRunner({
-    outcomeFor: call => (call.plan?.stepId === 's2' ? errOutcome('nginx: command not found') : okOutcome()),
+    outcomeFor: call => (call.plan?.stepId === 's2' ? errOutcome('nginx: command not found') : execOutcome(0)),
   });
   const { store, deps } = setup(planOf([
     makeStep('s1'),
@@ -386,7 +386,7 @@ test('plan_update events carry per-step identity and status', async () => {
 
 test('onStepEvent observes start/end boundaries and the failure cascade', async () => {
   const { runner } = fakeRunner({
-    outcomeFor: call => (call.plan?.stepId === 's2' ? errOutcome('boom') : okOutcome()),
+    outcomeFor: call => (call.plan?.stepId === 's2' ? errOutcome('boom') : execOutcome(0)),
   });
   const stepEvents: WaveStepEvent[] = [];
   const { deps } = setup(planOf([
@@ -504,7 +504,7 @@ test('a passing gate releases the next batch and the concurrency cap holds', asy
   assert.ok(recording.maxConcurrent > 1, 'a batch must fan out, not serialise');
 });
 
-test('a rollout step is graded on exit codes, unlike a plain step', async () => {
+test('a rollout step is graded on exit codes', async () => {
   const { runner } = fakeRunner({ outcomeFor: () => execOutcome(3) });
   const { deps } = setup(planOf([fleetStep()]), { runner, resolveSession: hostSessions });
 
@@ -514,14 +514,15 @@ test('a rollout step is graded on exit codes, unlike a plain step', async () => 
   assert.match(result.failed[0].reason, /exited with code 3/);
 });
 
-test('a plain step keeps the lenient rule and ignores a non-zero exit code', async () => {
+test('a plain step pauses on a non-zero exit code', async () => {
   const { runner } = fakeRunner({ outcomeFor: () => execOutcome(3) });
   const { deps } = setup(planOf([
     makeStep('s1', { hosts: ['h1'] }),
   ]), { runner, resolveSession: hostSessions });
 
   const result = await executePlan('plan-1', deps);
-  assert.equal(result.status, 'completed');
+  assert.equal(result.status, 'paused');
+  assert.match(result.failed[0].reason, /exited with code 3/);
 });
 
 test('onFailure=continue records degraded hosts and keeps rolling out', async () => {
@@ -927,4 +928,21 @@ test('the restore spends its own grant, not the change\'s', async () => {
     }),
   };
   assert.deepEqual(restoreCall?.plan, expected);
+});
+
+test('unstructured success without an exit code blocks dependent work on a plain terminal step', async () => {
+  const { runner, recording } = fakeRunner({ outcomeFor: () => okOutcome('ok') });
+  const { deps, store } = setup(planOf([makeStep('a'), makeStep('b', { dependsOn: ['a'] })]), { runner });
+  assert.equal((await executePlan('plan-1', deps)).status, 'paused');
+  assert.equal(store.get('chat-1')?.steps[0].recovery?.kind, 'unknown');
+  assert.equal(recording.calls.length, 1);
+});
+
+test('failure evidence retains useful stderr without exposing credentials', async () => {
+  const { runner } = fakeRunner({ outcomeFor: () => ({ isError: false, preview: 'error',
+    output: { type: 'json', value: { exitCode: 1, stderr: 'port busy; password=not-for-logs' } } }) });
+  const { deps } = setup(planOf([makeStep('a')]), { runner });
+  const result = await executePlan('plan-1', deps);
+  assert.match(result.summary, /port busy/);
+  assert.doesNotMatch(result.summary, /not-for-logs/);
 });

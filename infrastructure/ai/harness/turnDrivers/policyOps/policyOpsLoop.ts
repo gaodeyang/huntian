@@ -40,8 +40,44 @@ import type { PolicyOpsToolsBundle } from './opsTools';
 import { createToolRunner, type ToolRunner } from './toolExecutor';
 import { createProgressGuard } from './progressGuard';
 
+class ModelDeadline extends Error {
+  constructor(readonly stage: 'first' | 'idle') { super('Model response timeout: ' + stage); }
+}
+
+/** One absolute first-output window, then an idle window per meaningful chunk. */
+function modelDeadline(parent: AbortSignal, limits = { firstMs: 120_000, idleMs: 90_000 }) {
+  const controller = new AbortController();
+  const signal = AbortSignal.any([parent, controller.signal]);
+  let stage: 'first' | 'idle' = 'first';
+  let deadline = Date.now() + limits.firstMs;
+  return {
+    signal,
+    progress() {
+      stage = 'idle';
+      deadline = Date.now() + limits.idleMs;
+    },
+    async wait<T>(pending: PromiseLike<T>): Promise<T> {
+      if (Date.now() >= deadline && !signal.aborted) controller.abort(new ModelDeadline(stage));
+      if (signal.aborted) {
+        void Promise.resolve(pending).catch(() => {});
+        throw signal.reason;
+      }
+      let timer: ReturnType<typeof setTimeout>;
+      let cancel: () => void;
+      const timeout = new Promise<never>((_, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener('abort', cancel, { once: true });
+        timer = setTimeout(() => controller.abort(new ModelDeadline(stage)), Math.max(0, deadline - Date.now()));
+      });
+      try { return await Promise.race([pending, timeout]); }
+      finally { clearTimeout(timer!); signal.removeEventListener('abort', cancel!); }
+    },
+  };
+}
+
 export interface PolicyOpsLoopInput {
   model: LanguageModelV4;
+  modelTimeouts?: { firstMs: number; idleMs: number };
   /** System prompt, optionally pre-split into cache-breakpoint messages. */
   systemInstructions: string | SystemModelMessage[];
   toolsBundle: PolicyOpsToolsBundle;
@@ -394,14 +430,35 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
       } as AgentEvent);
 
       const modelStartedAt = Date.now();
-      const { stream } = await model.doStream(buildCallOptions({
-        systemInstructions: input.systemInstructions,
-        messages: callMessages,
-        tools: buildStepDeclarations(),
-        abortSignal: signal,
-        ...input.callOptions,
-      }));
-      const reader = stream.getReader();
+      const clock = modelDeadline(signal, input.modelTimeouts);
+      const pendingIds = new Set<string>();
+      const reportTimeout = (err: ModelDeadline) => {
+        const first = err.stage === 'first';
+        const message = ui.translate?.(first ? 'ai.plan.modelFirstTimeout' : 'ai.plan.modelIdleTimeout')
+          ?? (first ? 'Model first output timed out.' : 'Model stream stalled.');
+        emit({ id: 'timeout-' + callId, type: 'error', message, code: first ? 'MODEL_FIRST_TIMEOUT' : 'MODEL_IDLE_TIMEOUT', recoverable: false } as AgentEvent);
+        ui.updateMessageById(chatSessionId, activeMsgId, msg => ({ ...msg, statusText: '', executionStatus: 'failed',
+          toolCalls: msg.toolCalls?.filter(call => !pendingIds.has(call.id)) }));
+        ui.addMessageToSession(chatSessionId, { id: generateId(), role: 'assistant', content: '', timestamp: Date.now(),
+          errorInfo: { type: 'timeout', message, retryable: !hadToolProgress } });
+        reason = 'error';
+      };
+      let reader: ReadableStreamDefaultReader<LanguageModelV4StreamPart>;
+      try {
+        const { stream } = await clock.wait(model.doStream(buildCallOptions({
+          systemInstructions: input.systemInstructions,
+          messages: callMessages,
+          tools: buildStepDeclarations(),
+          abortSignal: clock.signal,
+          ...input.callOptions,
+        })));
+        reader = stream.getReader();
+      } catch (err) {
+        if (signal.aborted) { reason = 'aborted'; break; }
+        if (!(clock.signal.reason instanceof ModelDeadline)) throw err;
+        reportTimeout(clock.signal.reason);
+        break;
+      }
 
       const assistantParts: AssistantPart[] = [];
       const textPartById = new Map<string, AssistantPart & { type: 'text' }>();
@@ -436,9 +493,11 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
 
       try {
         while (true) {
-          const { done, value } = await reader.read();
+          const { done, value } = await clock.wait(reader.read());
           if (done) break;
           const part = value as LanguageModelV4StreamPart;
+          if (part.type === 'tool-call' || part.type === 'tool-result'
+            || ((part.type === 'text-delta' || part.type === 'reasoning-delta' || part.type === 'tool-input-delta') && part.delta)) clock.progress();
           switch (part.type) {
             case 'text-delta': {
               firstOutputAt ??= Date.now();
@@ -521,6 +580,7 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
                 malformed = true;
               }
               if (pendingCalls.some(call => call.toolCallId === part.toolCallId)) break;
+              if (!part.providerExecuted) pendingIds.add(part.toolCallId);
               pendingCalls.push({
                 toolCallId: part.toolCallId,
                 toolName: part.toolName,
@@ -660,6 +720,13 @@ export async function runPolicyOpsLoop(input: PolicyOpsLoopInput): Promise<Polic
           if (streamErrored) break;
         }
       } catch (readErr) {
+        if (signal.aborted || clock.signal.reason instanceof ModelDeadline) void reader.cancel().catch(() => {});
+        if (!signal.aborted && clock.signal.reason instanceof ModelDeadline) {
+          cancelPendingFlush();
+          flushText();
+          reportTimeout(clock.signal.reason);
+          break;
+        }
         if (signal.aborted && !isRequestTooLargeError(readErr)) {
           reason = 'aborted';
           cancelPendingFlush();

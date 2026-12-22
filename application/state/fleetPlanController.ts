@@ -600,6 +600,26 @@ export async function inspectFleetPanelRollout(): Promise<void> {
   await runApprovedPlan(plan, plan.chatSessionId, lastDeps);
 }
 
+/** End an idle failure, keeping the registry receipt and the audit trail. */
+export function endFleetPanelRollout(expected: FleetPanelRolloutState): boolean {
+  if (state !== expected || state.phase !== 'failed' || active || state.request) return false;
+  const plan = currentPlan();
+  if (plan?.steps.some(step => step.status === 'running')) return false;
+  if (plan) {
+    sharedPlanGrantStore.revokePlan(plan.id);
+    if (plan.status !== 'completed' && plan.status !== 'rolled_back' && plan.status !== 'aborted') {
+      store.setPlanStatus(plan.id, 'aborted');
+      (lastDeps?.audit ?? getGlobalAuditLog())?.record(plan.chatSessionId, {
+        kind: 'plan', planId: plan.id, status: 'aborted', message: 'User ended release without rollback.',
+      });
+    }
+    store.clear(plan.chatSessionId);
+  }
+  lastDeps = undefined;
+  publish(IDLE_STATE);
+  return true;
+}
+
 /** Stops the release in flight, if any. */
 export function cancelFleetPanelRollout(): void {
   active?.abort.abort();

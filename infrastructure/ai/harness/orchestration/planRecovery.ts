@@ -35,6 +35,14 @@ export function getPlanRecovery(plan: OpsPlan): PlanRecovery | undefined {
   for (const step of failed) {
     // Historical multi-host failures have no reliable per-host replay boundary.
     if (step.statusReason?.includes(INTERRUPTED_REASON) || step.recovery?.kind === 'unknown') return unknownRecovery(step);
+    if (step.verifyAfter) {
+      const action = plan.steps.find(item => item.id === step.verifyAfter);
+      if (failed.length !== 1 || action?.status !== 'done' || step.hosts.length !== 1
+        || action.hosts.length !== 1 || step.hosts[0] !== action.hosts[0]
+        || step.invocation?.capabilityId !== 'terminal.execute' || typeof step.invocation.args.command !== 'string'
+        || !step.dependsOn.includes(action.id)) return unknownRecovery(step);
+      return { kind: 'verify', stepId: step.id, targets: step.hosts, remaining: [] };
+    }
     if (step.recovery?.kind === 'verify') {
       const batches = planRolloutBatches(step.hosts, step.rollout);
       const index = step.recovery.batch;
@@ -64,11 +72,17 @@ export function buildProbePlan(plan: OpsPlan, recovery: Verification, title = 'V
   return {
     ...plan, id: `probe_${crypto.randomUUID()}`, goal: `${title}: ${plan.goal}`, status: 'awaiting_approval',
     steps: [{ id: step.id, title: `${title}: ${step.title}`, hosts: recovery.targets, hostLabels: step.hostLabels,
-      status: 'pending', dependsOn: [], invocation: healthCheckInvocation(step), rollout: { strategy: 'all', onFailure: 'pause' } }],
+      status: 'pending', dependsOn: [], invocation: step.verifyAfter ? step.invocation : healthCheckInvocation(step), rollout: { strategy: 'all', onFailure: 'pause' } }],
   };
 }
 
 export function afterVerifiedBatch(plan: OpsPlan, recovery: Verification): OpsPlan {
+  if (!recovery.remaining.length) {
+    const steps = plan.steps.map(step => step.id === recovery.stepId && step.verifyAfter
+      ? { ...step, status: 'done' as const, recovery: undefined, statusReason: undefined } : step);
+    const complete = steps.every(step => step.status === 'done' || step.status === 'rejected');
+    return { ...plan, steps, updatedAt: Date.now(), status: complete ? 'completed' : 'executing' };
+  }
   return {
     ...plan, updatedAt: Date.now(),
     steps: plan.steps.map(step => step.id !== recovery.stepId ? step : {

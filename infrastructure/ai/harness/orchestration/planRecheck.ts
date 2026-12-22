@@ -49,7 +49,12 @@ export async function recheckBatch(options: RecheckOptions): Promise<{ passed: b
     if (result.status !== 'completed' || !current()) {
       return { passed: false, summary: `Verification not confirmed. Remaining changes are paused. ${result.summary}` };
     }
-    store.set(afterVerifiedBatch(plan, recovery));
+    const next = afterVerifiedBatch(plan, recovery);
+    store.set(next);
+    if (next.status === 'completed') {
+      audit?.record(plan.chatSessionId, { ...link, kind: 'plan', status: 'completed', message: 'Final verification passed.' });
+      return { passed: true, summary: 'Verification passed. Plan completed without repeating the change.' };
+    }
     audit?.record(plan.chatSessionId, { ...link, kind: 'plan', message: `Probe ${probe.id} passed. Remaining changes await fresh approval.` });
     return { passed: true, summary: 'Verification passed. No change was replayed. Wait for the user to request separate approval of the remaining batches.' };
   } finally {

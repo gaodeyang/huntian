@@ -10,6 +10,7 @@ import {
   createPlanResumeTool,
   validatePlanInput,
   type PlanProposeInput,
+  type PlanResumeInput,
 } from './planTools';
 import { OpsPlanStore, invocationHash, type PlanStep } from '../../../policy/planStore';
 import {
@@ -36,7 +37,7 @@ type ExecuteFn = (
 ) => Promise<string>;
 
 type ResumeFn = (
-  input: Record<string, never>,
+  input: PlanResumeInput,
   options: { toolCallId: string; messages?: unknown[]; abortSignal?: AbortSignal },
 ) => Promise<string>;
 
@@ -94,7 +95,7 @@ function fakeRunner(
     executeToolCall: async (): Promise<ActingOutcome> => ok,
     runToolCall: async (call): Promise<ActingOutcome> => {
       calls.push(call);
-      return outcomeFor ? outcomeFor(call) : ok;
+      return outcomeFor ? outcomeFor(call) : call.toolName === 'terminal_execute' ? execOutcome(0) : ok;
     },
     toolNameForCapability: (capabilityId: string) =>
       capabilityIds.includes(capabilityId) ? capabilityId.replace('.', '_') : undefined,
@@ -380,6 +381,7 @@ test('a proposal against a paused plan points the model at plan_resume', async (
 });
 
 test('a failed step pauses the plan and the scheduler summary reaches the model', async () => {
+  const events: AgentEvent[] = [];
   const store = new OpsPlanStore();
   const grants = new InMemoryPlanGrantStore();
   const runner: ToolRunner = {
@@ -399,7 +401,7 @@ test('a failed step pauses the plan and the scheduler summary reaches the model'
     chatSessionId: 'chat-2',
     permissionMode: 'confirm',
     getRunner: () => runner,
-    emit: () => {},
+    emit: event => events.push(event),
     planStore: store,
     grants,
     requestInteraction,
@@ -415,6 +417,7 @@ test('a failed step pauses the plan and the scheduler summary reaches the model'
     }],
   }, { toolCallId: 'call-1' });
 
+  assert.equal(events.filter(e => e.type === 'plan_update').at(-1)?.status, 'failed');
   assert.match(result, /paused after a step failure/);
   assert.match(result, /FAILED s1: systemctl: service not found/);
   assert.match(result, /outcome unknown/i);
@@ -546,7 +549,9 @@ test('a denied, edited or inconclusive recheck cannot release the next batch', a
       })],
       outcomeFor: mode === 'cached' ? () => ({
         output: { type: 'json', value: { exitCode: 0, replayedCompletedResult: true } }, isError: false, preview: 'cached',
-      }) : mode === 'failed' ? () => execOutcome(1) : undefined,
+      }) : mode === 'failed' ? () => execOutcome(1) : () => ({
+        output: { type: 'text', value: 'ok' }, isError: false, preview: 'ok',
+      }),
       resolveSession: async host => ({ sessionId: host }),
     });
     seedInterruptedPlan(store);
@@ -583,6 +588,7 @@ test('three-step repair preserves completed work, confirms the edit and unblocks
   await resume({}, { toolCallId: 'resume' });
   assert.deepEqual(requests[1].steps?.map(step => step.id), ['s2', 's3']);
   assert.equal(requests[2].steps?.[0].invocation?.args?.command, 'fixed');
+  assert.equal(store.get('chat-1')?.revisions?.[0].version, 2);
   assert.deepEqual(calls.map(call => call.args.command), ['prepare', 'bad', 'fixed', 'verify']);
   assert.equal(new Set(calls.map(call => call.toolCallId)).size, 4);
   assert.equal(store.get('chat-1')?.status, 'completed');
@@ -671,12 +677,12 @@ test('plan_resume refuses while a step is actively running', async () => {
   assert.equal(requests.length, 0);
 });
 
-test('the declaration offers plan_resume with an empty closed schema', () => {
+test('the declaration offers plan_resume with an optional scoped repair', () => {
   const declaration = planResumeDeclaration();
   assert.equal(declaration.name, PLAN_RESUME_TOOL_NAME);
   assert.equal(PLAN_RESUME_TOOL_NAME, 'plan_resume');
   const schema = declaration.inputSchema as { properties: Record<string, unknown>; additionalProperties: boolean };
-  assert.deepEqual(schema.properties, {});
+  assert.deepEqual(Object.keys(schema.properties), ['repair']);
   assert.equal(schema.additionalProperties, false);
   assert.match(declaration.description ?? '', /re-enters user approval/);
 });
@@ -1055,7 +1061,7 @@ test('an abort raised from outside the turn stops the rollout and closes it out'
   await withGroup(WEB_TIER, async () => {
     const rollouts = makeRegistry();
     let aborted = false;
-    const { execute } = setup({
+    const { execute, events } = setup({
       rollouts,
       resolveSession: async host => ({ sessionId: host }),
       outcomeFor: () => {
@@ -1070,6 +1076,7 @@ test('an abort raised from outside the turn stops the rollout and closes it out'
     const result = await execute(BATCHED_WEB_PLAN, { toolCallId: 'call-reg4' });
 
     assert.match(result, /was aborted/);
+    assert.equal(events.filter(e => e.type === 'plan_update').at(-1)?.status, 'stopped');
     const run = rollouts.history()[0];
     assert.equal(run.status, 'aborted');
     assert.deepEqual(run.hosts.map(host => host.status), ['succeeded', 'pending', 'pending']);
@@ -1079,7 +1086,7 @@ test('an abort raised from outside the turn stops the rollout and closes it out'
 
 test('a rollout that halted for rollback is closed out as rolling_back', async () => {
   const rollouts = makeRegistry();
-  const { execute } = setup({ rollouts, outcomeFor: () => execOutcome(1) });
+  const { execute, events } = setup({ rollouts, outcomeFor: () => execOutcome(1) });
 
   const result = await execute({
     goal: 'Upgrade nginx',
@@ -1093,6 +1100,7 @@ test('a rollout that halted for rollback is closed out as rolling_back', async (
   }, { toolCallId: 'call-reg5' });
 
   assert.match(result, /halted for rollback/);
+  assert.equal(events.filter(e => e.type === 'plan_update').at(-1)?.status, 'failed');
   assert.equal(rollouts.history()[0].status, 'rolling_back');
   assert.equal(rollouts.list()[0].live, false);
 });
@@ -1103,4 +1111,109 @@ test('a new plan can be proposed after ending the old one, without carrying its 
   await execute(TWO_STEP_PLAN, { toolCallId: 'replacement' });
   assert.equal(requests.length, 1);
   assert.notEqual(store.get('chat-1')?.id, 'plan_old');
+});
+
+const repair = { planId: 'plan_boot', version: 1, stepId: 's2', command: 'fixed', reason: 'Correct the failed argument' };
+
+test('a scoped repair previews the previous command and keeps the completed dependency out of approval', async () => {
+  const { store, resume, calls, requests } = setup({ outcomeFor: () => execOutcome(0) });
+  seedInterruptedPlan(store);
+  store.setStepStatus('plan_boot', 's2', 'failed', 'exit 2');
+  await resume({ repair }, { toolCallId: 'repair' });
+  assert.deepEqual(calls.map(call => call.args.command), ['fixed']);
+  assert.deepEqual(requests[0].steps?.map(step => step.id), ['s2']);
+  assert.equal(requests[0].revision?.version, 2);
+  assert.equal(requests[0].revision?.changes[0].before, 'systemctl restart nginx');
+  assert.equal(store.get('chat-1')?.revisions?.[0].changes[0].after, 'fixed');
+  assert.equal(store.get('chat-1')?.steps[0].status, 'done');
+});
+
+test('an invalid repair never silently falls back to retrying the original command', async () => {
+  for (const patch of [{ stepId: 's1' }, { version: 9 }, { planId: 'old' }, { command: ' ' },
+    { command: 'systemctl restart nginx' }, { hosts: ['another'] }, { reason: '' }]) {
+    const { store, resume, calls, requests } = setup();
+    seedInterruptedPlan(store);
+    store.setStepStatus('plan_boot', 's2', 'failed', 'exit 2');
+    const before = store.get('chat-1');
+    await resume({ repair: { ...repair, ...patch } }, { toolCallId: 'invalid' });
+    assert.equal(store.get('chat-1'), before);
+    assert.equal(requests.length + calls.length, 0);
+  }
+});
+
+test('an unknown outcome cannot be revised; denial of a repair leaves the original paused', async () => {
+  const { store, resume, calls, requests, grants } = setup({ answers: [r => answered(r, { decisions: { s2: 'rejected' } })] });
+  seedInterruptedPlan(store);
+  await resume({ repair }, { toolCallId: 'unsafe' });
+  assert.equal(requests.length, 0);
+  store.setStepStatus('plan_boot', 's2', 'failed', 'exit 2');
+  const before = store.get('chat-1');
+  await resume({ repair }, { toolCallId: 'denied' });
+  assert.equal(requests.length, 1);
+  assert.equal(store.get('chat-1'), before);
+  assert.equal(calls.length + grants.size, 0);
+});
+
+test('a postcondition is visible, ordered before dependents and never replays a successful write', async () => {
+  const approve = (r: InteractionRequest) => answered(r, { decisions: Object.fromEntries(r.steps!.map(step => [step.id, 'approved'])) });
+  let probe = 0;
+  const { execute, resume, requests, calls, store } = setup({ answers: [approve, approve, approve],
+    outcomeFor: call => execOutcome(call.args.command === 'check' && !probe++ ? 1 : 0) });
+  const result = await execute({ goal: 'verified', steps: [
+    { id: 'a', title: 'change', hosts: ['h'], invocation: { capabilityId: 'terminal.execute', args: { command: 'change' } }, verifyCommand: 'check' },
+    { id: 'b', title: 'next', hosts: ['h'], dependsOn: ['a'], invocation: { capabilityId: 'terminal.execute', args: { command: 'next' } } },
+  ] }, { toolCallId: 'initial' });
+  assert.match(result, /NOT VERIFIED: a/);
+  assert.equal(requests[0].steps?.[1].verifyAfter, 'a');
+  assert.deepEqual(requests[0].steps?.[2].dependsOn, ['a:verify']);
+  assert.deepEqual(store.get('chat-1')?.steps.map(s => s.status), ['done', 'failed', 'skipped']);
+  const follow = await resume({}, { toolCallId: 'check-again' });
+  assert.match(follow, /Verification passed/);
+  assert.deepEqual(requests[1].steps?.map(s => s.id), ['a:verify']);
+  assert.deepEqual(calls.map(call => call.args.command), ['change', 'check', 'check']);
+  await resume({}, { toolCallId: 'next' });
+  assert.deepEqual(requests[2].steps?.map(s => s.id), ['b']);
+  assert.deepEqual(calls.map(call => call.args.command), ['change', 'check', 'check', 'next']);
+});
+
+test('a postcondition without a fresh receipt never counts as verified', async () => {
+  for (const cached of [true, false]) {
+    const { execute, store } = setup({ outcomeFor: call => call.args.command === 'change' ? execOutcome(0) : {
+      output: { type: 'json', value: cached ? { replayedCompletedResult: true, exitCode: 0 } : {} }, preview: 'ok', isError: false,
+    } });
+    const result = await execute({ goal: 'verify', steps: [{ id: 'a', title: 'change', hosts: ['h'],
+      invocation: { capabilityId: 'terminal.execute', args: { command: 'change' } }, verifyCommand: 'check' }] }, { toolCallId: 'v' });
+    assert.match(result, /NOT VERIFIED/);
+    assert.equal(store.get('chat-1')?.steps[1].recovery?.kind, 'unknown');
+  }
+});
+
+test('after a failed final verification, a fresh successful probe completes without changing the host again', async () => {
+  const approve = (r: InteractionRequest) => answered(r, { decisions: Object.fromEntries(r.steps!.map(s => [s.id, 'approved'])) });
+  let count = 0;
+  const { execute, resume, calls, store } = setup({ answers: [approve, approve], outcomeFor: () => execOutcome(++count === 2 ? 1 : 0) });
+  await execute({ goal: 'demo', steps: [{ id: 'a', title: 'a', hosts: ['h'], verifyCommand: 'check',
+    invocation: { capabilityId: 'terminal.execute', args: { command: 'change' } } }] }, { toolCallId: 'demo' });
+  await resume({}, { toolCallId: 'verify' });
+  assert.equal(store.get('chat-1')?.status, 'completed');
+  assert.deepEqual(calls.map(c => c.args.command), ['change', 'check', 'check']);
+});
+
+test('rejecting a required verification cannot execute the change alone', async () => {
+  const { execute, calls } = setup({ answers: [r => answered(r, { decisions: { a: 'approved', 'a:verify': 'rejected' } })] });
+  await execute({ goal: 'demo', steps: [{ id: 'a', title: 'a', hosts: ['h'], verifyCommand: 'check',
+    invocation: { capabilityId: 'terminal.execute', args: { command: 'change' } } }] }, { toolCallId: 'demo' });
+  assert.equal(calls.length, 0);
+});
+
+test('a delayed repair response cannot change a newer snapshot or spend the prior grant', async () => {
+  const { store, resume, calls, grants } = setup({ answers: [r => {
+    store.setStepStatus('plan_boot', 's2', 'failed', 'new evidence');
+    return answered(r, { decisions: { s2: 'approved' } });
+  }] });
+  seedInterruptedPlan(store);
+  store.setStepStatus('plan_boot', 's2', 'failed', 'exit 1');
+  await resume({ repair }, { toolCallId: 'late' });
+  assert.equal(store.get('chat-1')?.steps[1].statusReason, 'new evidence');
+  assert.equal(calls.length + grants.size, 0);
 });

@@ -574,6 +574,7 @@ async function runPolicyOpsTurn(input: PolicyOpsTurnInput, ctx: TurnDriverContex
   // One shared runner: the loop's live tool calls and the wave scheduler's
   // approved-step replays go through the identical acting path (spec.md §3.1).
   planExec.runner = createToolRunner({
+    translate: ui.translate,
     chain: middlewareChain,
     toolsBundle,
     signal,

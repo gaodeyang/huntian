@@ -37,6 +37,7 @@ import { Radar } from 'lucide-react';
 import { useI18n } from '../../application/i18n/I18nProvider';
 import {
   cancelFleetPanelRollout,
+  endFleetPanelRollout,
   inspectFleetPanelRollout,
   reapproveFleetPanelRollout,
   startFleetPanelRollout,
@@ -185,6 +186,7 @@ export function FleetPanel({
   // The panel's own release: the phase it is in, the card the operator has to
   // answer, and what is left to approve if it stopped early.
   const rollout = useFleetPanelRollout();
+  const [endTarget, setEndTarget] = useState<typeof rollout>();
 
   // The architecture run: the plan it composed, the card the operator has to
   // answer, and what was decided about each machine.
@@ -654,7 +656,7 @@ export function FleetPanel({
 
       {rollout.phase !== 'idle' ? (
         <div
-          className="flex items-center gap-2 border-b border-border/60 px-3 py-1.5 text-[11px]"
+          className="flex flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1.5 text-[11px]"
           data-testid="fleet-rollout-status"
         >
           <span
@@ -673,13 +675,27 @@ export function FleetPanel({
           ) : (
             <span className="flex-1" />
           )}
-          {rollout.canInspect && (
+          {rollout.phase === 'failed' && !rollout.request && (endTarget === rollout ? (
+            <>
+              <span className="basis-full">{t('ai.plan.endWarning')}</span>
+              <Button variant="outline" size="sm" data-testid="fleet-confirm-end" onClick={() => {
+                endFleetPanelRollout(rollout);
+                setEndTarget(undefined);
+              }}>{t('ai.plan.endConfirm')}</Button>
+              <Button variant="ghost" size="sm" onClick={() => setEndTarget(undefined)}>{t('common.cancel')}</Button>
+            </>
+          ) : (
+            <Button variant="outline" size="sm" data-testid="fleet-end" onClick={() => setEndTarget(rollout)}>
+              {t('ai.plan.endButton')}
+            </Button>
+          ))}
+          {endTarget !== rollout && rollout.canInspect && (
             <Button variant="outline" size="sm" className="h-6 px-2 text-[11px]"
               onClick={() => { void inspectFleetPanelRollout(); }} data-testid="fleet-inspect">
               {t('ai.plan.inspectButton')}
             </Button>
           )}
-          {rollout.resumable ? (
+          {endTarget !== rollout && rollout.resumable ? (
             <Button
               variant="outline"
               size="sm"

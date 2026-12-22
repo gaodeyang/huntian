@@ -178,3 +178,29 @@ test('toolNameForCapability reverse-maps the catalog and reports misses', () => 
   assert.equal(runner.toolNameForCapability('terminal.execute'), 'terminal_execute');
   assert.equal(runner.toolNameForCapability('vault.list'), undefined);
 });
+
+test('only transient unplanned catalog reads retry once, through a new permission check', async () => {
+  for (const mode of ['success', 'twice', 'write', 'planned', 'denied', 'stopped', 'changed']) {
+    const controller = new AbortController();
+    const seen: ActingContext[] = [];
+    let calls = 0;
+    const bundle = bundleWith(async () => {
+      calls++;
+      if (mode === 'stopped') controller.abort();
+      if (mode === 'success' && calls === 2) return { ok: true };
+      throw new Error(mode === 'denied' ? 'permission denied' : 'ETIMEDOUT');
+    });
+    const spec = bundle.specByToolName.get('terminal_execute')!;
+    spec.capabilityId = 'sftp.stat';
+    spec.policy.write = mode === 'write';
+    const runner = createToolRunner({ chain: new MiddlewareChain([captureMiddleware(seen)]), toolsBundle: bundle,
+      signal: controller.signal, chatSessionId: 's', turnId: 't', permissionMode: 'confirm',
+      resolveTarget: () => ({ sessionId: 's', hostId: mode === 'changed' && calls ? 'changed' : 'h' }) });
+    const result = await runner.runToolCall({ toolName: 'terminal_execute', toolCallId: 'one', args: { sessionId: 's' },
+      ...(mode === 'planned' ? { plan: { planId: 'p', stepId: 's', invocationHash: 'hash' } } : {}) }, [], 1);
+    assert.equal(calls, ['success', 'twice'].includes(mode) ? 2 : 1, mode);
+    assert.equal(new Set(seen.map(ctx => ctx.call.toolCallId)).size, calls);
+    assert.equal(result.isError, mode !== 'success');
+    if (mode === 'write') assert.match(result.preview, /actual outcome/);
+  }
+});

@@ -24,6 +24,7 @@ export interface AgentSessionState {
   activeJobs: Record<string, ActiveTerminalJobState>;
   terminalReadCursors: Record<string, TerminalReadCursorState>;
   editedFiles: string[];
+  planId?: string;
   planItems: Array<{ text: string; completed: boolean; id?: string; status?: string; dependsOn?: string[] }>;
   blockers: string[];
   updatedAt: number;
@@ -115,8 +116,10 @@ export class SessionStateStore {
     this.bySession.set(chatSessionId, state);
   }
 
-  mergePlan(chatSessionId: string, items: Array<{ text: string; completed: boolean; id?: string; status?: string; dependsOn?: string[] }>): void {
+  mergePlan(chatSessionId: string, items: Array<{ text: string; completed: boolean; id?: string; status?: string; dependsOn?: string[] }>, planId?: string): void {
     const state = { ...this.get(chatSessionId) };
+    if (planId) state.planId = planId;
+    else delete state.planId;
     state.planItems = items.slice(-30).map(item => ({
       text: item.text.slice(0, 300),
       completed: item.completed,

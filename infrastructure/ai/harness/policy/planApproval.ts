@@ -31,6 +31,7 @@ import {
   type RolloutPolicy,
 } from './planStore';
 import type { InMemoryPlanGrantStore } from './permissionEngine';
+import { redactSecretsForModel } from '../modelSecretRedaction';
 import { describeRollout } from '../orchestration/rollout';
 
 /** Approval-transition sink — the driver maps these onto audit records. */
@@ -102,6 +103,7 @@ function toRolloutView(step: PlanStep): PlanStepRolloutView | undefined {
 export function toPlanStepViews(plan: OpsPlan): PlanStepView[] {
   return plan.steps.map((step) => ({
     id: step.id,
+    ...(step.verifyAfter ? { verifyAfter: step.verifyAfter } : {}),
     title: step.title,
     ...(step.detail ? { detail: step.detail } : {}),
     ...(step.hosts.length ? { hosts: [...step.hosts] } : {}),
@@ -234,6 +236,9 @@ export async function applyPlanAnswer(
   const store = deps.planStore ?? globalOpsPlanStore;
   const grants = deps.grants ?? sharedPlanGrantStore;
   const plan = store.getById(planId);
+  if (plan && (plan.status === 'aborted' || store.isEnding(plan.chatSessionId))) {
+    return { status: 'cancelled', contradictions: [], summary: 'Plan ended; approval discarded.' };
+  }
   if (!plan) {
     return {
       status: answer.status,
@@ -262,11 +267,18 @@ export async function applyPlanAnswer(
   //    command, a changed target list or a changed rollout shape all void the
   //    step's per-host grants, because none of them is what the user approved.
   if (answer.edits) {
-    const patches: Record<string, Partial<Omit<PlanStep, 'id' | 'status'>>> = {};
+    const patches: Record<string, Partial<Omit<PlanStep, 'id' | 'status'>>> = Object.create(null);
+    const changes = [];
     for (const [stepId, patch] of Object.entries(answer.edits)) {
       const step = plan.steps.find(candidate => candidate.id === stepId);
       if (!step || step.status === 'done' || step.status === 'rejected') continue;
       const stepPatch = toStepPatch(patch);
+      delete stepPatch.verifyAfter;
+      const before = step.invocation?.args.command;
+      const after = stepPatch.invocation?.args.command;
+      if (typeof before === 'string' && typeof after === 'string' && before !== after) {
+        changes.push({ stepId, before: redactSecretsForModel(before), after: redactSecretsForModel(after) });
+      }
       if (changesFrozenExecution(step, stepPatch)) {
         for (const invocation of stepInvocations(step)) {
           grants.revoke({
@@ -278,11 +290,36 @@ export async function applyPlanAnswer(
       }
       patches[stepId] = stepPatch;
     }
-    store.applyEdits(planId, patches);
+    if (store.getById(planId) !== plan || store.isEnding(plan.chatSessionId)) {
+      return { status: 'cancelled', contradictions: [], summary: 'Plan changed during edit.' };
+    }
+    for (const check of plan.steps.filter(step => step.verifyAfter)) {
+      const source = plan.steps.find(step => step.id === check.verifyAfter);
+      const action = source && { ...source, ...patches[source.id] };
+      const probe = { ...check, ...patches[check.id] };
+      if (!action || probe.invocation?.capabilityId !== 'terminal.execute' || typeof probe.invocation.args.command !== 'string'
+        || !probe.invocation.args.command.trim() || probe.invocation.args.command.trim() === String(action.invocation?.args.command ?? '').trim()
+        || action.hosts.length !== 1 || probe.hosts.length !== 1 || action.hosts[0] !== probe.hosts[0]
+        || probe.dependsOn.length !== 1 || probe.dependsOn[0] !== action.id || probe.rollout || probe.restore
+        || probe.verifyAfter !== check.verifyAfter || action.rollout?.onFailure === 'continue') {
+        grants.revokePlan(planId);
+        return { status: 'cancelled', contradictions: [], summary: 'Invalid verification edit. No steps ran.' };
+      }
+    }
+    const edited = store.applyEdits(planId, patches);
+    if (edited && changes.length) {
+      const revision = { version: (plan.revisions?.at(-1)?.version ?? 1) + 1, at: Date.now(), reason: '',
+        completed: plan.steps.filter(step => step.status === 'done').map(step => step.id), changes };
+      store.set({ ...edited, revisions: [...(plan.revisions ?? []), revision] });
+    }
   }
 
   // 2. Decisions — surface contradictions, then let the store cascade win.
-  const decisions = answer.decisions ?? {};
+  const decisions = { ...answer.decisions };
+  // A required check and its action are an approval unit: never execute an unchecked change.
+  for (const check of plan.steps) {
+    if (check.verifyAfter && decisions[check.id] === 'rejected') decisions[check.verifyAfter] = 'rejected';
+  }
   const contradictions = store.detectContradictions(planId, decisions);
   store.applyDecisions(planId, decisions);
   for (const [stepId, decision] of Object.entries(decisions)) {

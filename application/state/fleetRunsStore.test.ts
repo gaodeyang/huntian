@@ -5,6 +5,7 @@ import {
   _resetFleetRunsStoreForTests,
   abortFleetRollout,
   FLEET_UI_ABORT_REASON,
+  dismissRolloutReceipt,
   getFleetRunsSnapshot,
   haltFleetRolloutForRollback,
   pauseFleetRollout,
@@ -115,6 +116,17 @@ test('the card follows the rollout its own chat session owns', () => {
   // A finished run is still the session's run — the card reports the outcome.
   registry.end(mine.runId, 'completed');
   assert.equal(selectRolloutForSession(registry.list(), 'chat-1')?.phase, 'completed');
+  dismissRolloutReceipt(registry.snapshot(mine.runId)!);
+  assert.equal(selectRolloutForSession(registry.list(), 'chat-1'), undefined);
+  const next = registry.begin({ planId: 'new', title: 'next', chatSessionId: 'chat-1', hosts: HOSTS });
+  assert.equal(selectRolloutForSession(registry.list(), 'chat-1')?.runId, next.runId);
+  dismissRolloutReceipt(registry.snapshot(next.runId)!);
+  assert.equal(selectRolloutForSession(registry.list(), 'chat-1')?.live, true);
+  registry.end(next.runId, 'aborted');
+  dismissRolloutReceipt(registry.snapshot(next.runId)!);
+  assert.equal(selectRolloutForSession(registry.list(), 'chat-1'), undefined);
+  assert.equal(selectRolloutForSession(registry.list(), 'chat-2')?.title, 'theirs');
+  assert.equal(registry.history().filter(run => run.chatSessionId === 'chat-1').length, 2);
   setFleetRolloutRegistry(undefined);
 });
 

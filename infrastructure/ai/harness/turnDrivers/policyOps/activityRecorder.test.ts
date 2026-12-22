@@ -139,3 +139,13 @@ test('the activity follows the assistant message a retry starts', () => {
   assert.equal(store.messages.get('assistant-1')?.agentActivities, undefined);
   assert.equal((store.messages.get('assistant-2')?.agentActivities ?? []).length, 1);
 });
+
+test('a failed snapshot replaces all running snapshots for the same plan', () => {
+  const store = makeStore();
+  const recorder = createActivityRecorder({ chatSessionId: 'chat-1', getAssistantMsgId: () => 'assistant-1',
+    updateMessageById: store.updateMessageById });
+  for (const status of ['running', 'failed']) {
+    recorder.record({ type: 'plan_update', planId: 'p', id: status, status, items: [] } as AgentEvent);
+  }
+  assert.deepEqual(store.messages.get('assistant-1')?.agentActivities?.map(a => a.status), ['failed']);
+});

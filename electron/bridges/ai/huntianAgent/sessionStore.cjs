@@ -12,6 +12,7 @@
  */
 
 const fs = require("node:fs/promises");
+const { isDeepStrictEqual } = require("node:util");
 const path = require("node:path");
 
 const {
@@ -47,10 +48,37 @@ function createSessionStore({ root }) {
     return readJsonFile(planFile(chatSessionId));
   }
 
-  async function writePlan(chatSessionId, record) {
+  async function writePlan(chatSessionId, record, callerWindowId) {
     return inQueue(chatSessionId, async () => {
       const existing = await readJsonFile(planFile(chatSessionId));
-      const next = { ...existing, ...record };
+      const { expectedPlan, ...patch } = record;
+      if (callerWindowId !== undefined) {
+        if (existing?.ownerWindowId !== undefined && existing.ownerWindowId !== callerWindowId
+          && Date.now() - existing.heartbeatAt <= OWNERSHIP_STALE_MS) throw new Error("Plan owned by another window");
+        delete patch.ownerWindowId;
+        delete patch.heartbeatAt;
+      }
+      const current = existing?.plan;
+      if (expectedPlan) {
+        const revising = patch.plan?.status === "executing" && callerWindowId !== undefined
+          && patch.plan.revisions?.at(-1)?.version === (current?.revisions?.at(-1)?.version ?? 1) + 1;
+        if (!current || current.status !== "executing" || current.steps.some(step => step.status === "running")
+          || (patch.plan?.status !== "aborted" && !revising) || patch.plan.id !== current.id
+          || patch.plan.chatSessionId !== chatSessionId || !isDeepStrictEqual(current, JSON.parse(JSON.stringify(expectedPlan)))) {
+          throw new Error("Plan changed before transition");
+        }
+        if (revising) {
+          patch.ownerWindowId = callerWindowId;
+          patch.heartbeatAt = Date.now();
+        }
+      }
+      if (current && current.id === patch.plan?.id && (current.revisions?.at(-1)?.version ?? 1) > (patch.plan.revisions?.at(-1)?.version ?? 1)) {
+        throw new Error("Stale plan revision");
+      }
+      if (current?.status === "aborted" && patch.plan?.id === current.id && patch.plan.status !== "aborted") {
+        throw new Error("Cannot reopen an ended plan");
+      }
+      const next = { ...existing, ...patch };
       await writeJsonAtomic(planFile(chatSessionId), next);
       return next;
     });

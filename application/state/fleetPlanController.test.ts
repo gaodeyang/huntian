@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 
 import {
   _resetFleetPanelControllerForTests,
+  endFleetPanelRollout,
   getFleetPanelRolloutState,
   inspectFleetPanelRollout,
   reapproveFleetPanelRollout,
@@ -542,4 +543,23 @@ test('a draft the harness refuses never reaches a card', async () => {
   assert.equal(cards.raised.length, 0);
 
   _resetFleetPanelControllerForTests();
+});
+
+test('ending a failed release does not retry, roll back or delete its receipt', async () => {
+  _resetFleetPanelControllerForTests();
+  const executions: Array<{ sessionId: string; command: string }> = [];
+  const registry = fakeRegistry();
+  await startFleetPanelRollout(draft(), {
+    targets: TARGETS, bridge: fakeBridge(executions, () => 1), registry,
+    requestInteraction: cardChannel([APPROVE_ALL]).requestInteraction,
+    audit: fakeAudit(), createScope: () => fakeScope(),
+  });
+  const failed = getFleetPanelRolloutState();
+  assert.equal(endFleetPanelRollout({ ...failed }), false);
+  assert.equal(endFleetPanelRollout(failed), true);
+  assert.equal(endFleetPanelRollout(failed), false);
+  await reapproveFleetPanelRollout();
+  assert.equal(getFleetPanelRolloutState().phase, 'idle');
+  assert.equal(registry.history().length, 1);
+  assert.equal(executions.length, 2);
 });

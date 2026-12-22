@@ -20,6 +20,7 @@ import type { ModelMessage } from 'ai';
 import type { JSONSchema7 } from 'json-schema';
 import type { LanguageModelV4FunctionTool } from '@ai-sdk/provider';
 
+import { redactSecretsForModel } from '../../../modelSecretRedaction';
 import type { AIPermissionMode } from '../../../../types';
 import { generateId } from '../../../../aiChatStreamingSupport';
 import { requestInteraction as defaultRequestInteraction } from '../../../../shared/interaction/gate';
@@ -29,13 +30,13 @@ import type { AgentToolsBundle } from '../../../capabilityTools';
 import {
   globalOpsPlanStore,
   sharedPlanGrantStore,
-  type OpsPlanStore,
+  OpsPlanStore,
   type OpsPlan,
   type PlanStep,
   type RolloutPolicy,
 } from '../../../policy/planStore';
-import { requestPlanApproval, type PlanApprovalEvent } from '../../../policy/planApproval';
-import type { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
+import { buildPlanApprovalRequest, applyPlanAnswer, requestPlanApproval, type PlanApprovalEvent } from '../../../policy/planApproval';
+import { InMemoryPlanGrantStore } from '../../../policy/permissionEngine';
 import type { AuditInput, AuditSink } from '../../../policy/auditLog';
 import { resolveFleetTargets } from '../../../fleet/targetRegistry';
 import type { FleetRolloutRegistry } from '../../../fleet/rolloutRegistry';
@@ -60,6 +61,7 @@ import type { ToolRunner } from '../toolExecutor';
 export const PLAN_PROPOSE_TOOL_NAME = 'plan_propose';
 
 export interface PlanProposeStepInput {
+  verifyCommand?: string;
   id: string;
   title: string;
   detail?: string;
@@ -97,6 +99,7 @@ const PLAN_PROPOSE_INPUT_SCHEMA: JSONSchema7 = {
         properties: {
           id: { type: 'string', description: 'Short unique step id, e.g. s1.' },
           title: { type: 'string', description: 'What this step does, in the conversation language.' },
+          verifyCommand: { type: 'string', minLength: 1, description: 'Optional postcondition command for one explicit host. Runs as a separate approved step after this step. Requires fresh exit code 0.' },
           detail: { type: 'string', description: 'Optional longer explanation, expected output, or rollback note.' },
           hosts: {
             type: 'array',
@@ -226,6 +229,11 @@ export function validatePlanInput(input: PlanProposeInput): string[] {
     }
     // The canary/host subset check needs the resolved machine list, so it runs
     // in execute() once the group has been expanded.
+    if (step.verifyCommand !== undefined && (typeof step.verifyCommand !== 'string' || !step.verifyCommand.trim()
+      || step.hosts?.length !== 1 || typeof step.hosts[0] !== 'string' || !step.hosts[0].trim() || step.group || step.rollout?.onFailure === 'continue'
+      || input.steps.some(other => other.id === step.id + ':verify') || step.verifyCommand.trim() === String(invocation?.args?.command ?? '').trim() || step.verifyCommand.includes('\0'))) {
+      errors.push('Verification needs one explicit host, a distinct command and an unused :verify step id.');
+    }
     if (step.rollout) errors.push(...validateRolloutShape(step.id, step.rollout));
   }
   for (const step of input.steps) {
@@ -294,11 +302,12 @@ function targetCount(plan: OpsPlan): number {
 function emitPlanSnapshot(
   deps: CreatePlanToolDeps,
   plan: OpsPlan,
-  status: 'running' | 'completed',
+  status: 'running' | 'completed' | 'failed' | 'stopped',
 ): void {
   deps.emit({
     id: `plan-update-${plan.id}-${generateId()}`,
     type: 'plan_update',
+    planId: plan.id,
     itemId: `plan_${plan.id}`,
     status,
     items: planItems(plan),
@@ -369,38 +378,16 @@ async function approveAndExecute(
     outcome = await requestPlanApproval(planId, approvalDeps, approvalOptions);
   }
 
-  if (outcome.status === 'cancelled' || toolOptions.abortSignal?.aborted) return outcome.summary;
   const final = store.getById(planId);
+  if (outcome.status === 'cancelled' || toolOptions.abortSignal?.aborted) {
+    if (final && final === outcome.plan) emitPlanSnapshot(deps, final, 'stopped');
+    return outcome.summary;
+  }
   if (!final || final !== outcome.plan) return outcome.summary;
 
-  if (final.status === 'approved') {
-    // The runner check passed at validation; re-read because turns differ.
-    const executor = deps.getRunner();
-    if (!executor) {
-      return `${outcome.summary}\n\nPlan approved but no tool runner is available in this turn; execution did not start.`;
-    }
-    const turnSignal = toolOptions.abortSignal ?? new AbortController().signal;
-    const { result } = await executeFleetPlan(final, {
-      runner: executor,
-      store,
-      chatSessionId: deps.chatSessionId,
-      turnId: deps.turnId ?? '',
-      permissionMode: deps.permissionMode,
-      signal: turnSignal,
-      stepMessages: toolOptions.messages ?? [],
-      emit: deps.emit,
-      ...(deps.rollouts ? { registry: deps.rollouts } : {}),
-      ...(audit ? { audit } : {}),
-      ...(deps.turnId ? { auditTurnId: deps.turnId } : {}),
-      ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
-      ...(deps.maxConcurrency !== undefined ? { maxConcurrency: deps.maxConcurrency } : {}),
-      ...(deps.requestGateApproval ? { requestGateApproval: deps.requestGateApproval } : {}),
-      ...(deps.releaseSessions ? { releaseSessions: deps.releaseSessions } : {}),
-    });
-    emitPlanSnapshot(deps, store.getById(final.id) ?? final, result.status === 'completed' ? 'completed' : 'running');
-    return `${outcome.summary}\n\n${result.summary}`;
-  }
+  if (final.status === 'approved') return executeApproved(final, outcome.summary, deps, store, toolOptions);
 
+  emitPlanSnapshot(deps, final, 'stopped');
   if (final.status === 'aborted') {
     (deps.grants ?? sharedPlanGrantStore).revokePlan(planId);
     return 'The remaining steps were rejected. The plan ended without repeating or undoing completed work.';
@@ -413,8 +400,47 @@ async function approveAndExecute(
   // Deferred / timed out / edit rounds exhausted — the plan stays
   // `awaiting_approval`; execution resumes when approval arrives (the
   // store, not this turn, is the source of truth — spec.md §3).
-  emitPlanSnapshot(deps, final, 'running');
   return `${outcome.summary}\n\nNothing was executed. The plan stays awaiting approval; execution begins once the user approves it. Continue with work that does not depend on it.`;
+}
+
+async function executeApproved(
+  final: OpsPlan, approvalSummary: string, deps: CreatePlanToolDeps, store: OpsPlanStore, toolOptions: GateToolOptions,
+): Promise<string> {
+  if (store.getById(final.id) !== final || toolOptions.abortSignal?.aborted || foreignOwner(final)) {
+    return 'Plan changed or stopped before dispatch.';
+  }
+  const audit = deps.audit;
+  // The runner check passed at validation; re-read because turns differ.
+  const executor = deps.getRunner();
+  if (!executor) {
+    emitPlanSnapshot(deps, final, 'failed');
+    return `${approvalSummary}\n\nPlan approved but no tool runner is available in this turn; execution did not start.`;
+  }
+  const turnSignal = toolOptions.abortSignal ?? new AbortController().signal;
+  const { result } = await executeFleetPlan(final, {
+    runner: executor,
+    store,
+    chatSessionId: deps.chatSessionId,
+    turnId: deps.turnId ?? '',
+    permissionMode: deps.permissionMode,
+    signal: turnSignal,
+    stepMessages: toolOptions.messages ?? [],
+    emit: deps.emit,
+    ...(deps.rollouts ? { registry: deps.rollouts } : {}),
+    ...(audit ? { audit } : {}),
+    ...(deps.turnId ? { auditTurnId: deps.turnId } : {}),
+    ...(deps.resolveSession ? { resolveSession: deps.resolveSession } : {}),
+    ...(deps.maxConcurrency !== undefined ? { maxConcurrency: deps.maxConcurrency } : {}),
+    ...(deps.requestGateApproval ? { requestGateApproval: deps.requestGateApproval } : {}),
+    ...(deps.releaseSessions ? { releaseSessions: deps.releaseSessions } : {}),
+  });
+  const current = store.getById(final.id);
+  if (current) {
+    const status = result.status === 'aborted' ? 'stopped'
+      : result.status === 'completed' && !result.degraded.length ? 'completed' : 'failed';
+    emitPlanSnapshot(deps, current, status);
+  }
+  return `${approvalSummary}\n\n${result.summary}`;
 }
 
 export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundle['tools'][string] {
@@ -431,6 +457,7 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
       const runner = deps.getRunner();
       if (errors.length === 0 && runner) {
         for (const step of input.steps) {
+          if (step.verifyCommand && !runner.toolNameForCapability('terminal.execute')) errors.push('Verification requires terminal.execute.');
           if (step.invocation?.capabilityId && !runner.toolNameForCapability(step.invocation.capabilityId)) {
             errors.push(`Step ${step.id}: no equipped tool provides capability "${step.invocation.capabilityId}". Use the capability id of a tool you currently have.`);
           }
@@ -465,6 +492,7 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
         return `Plan not created — fix these problems and propose again:\n- ${errors.join('\n- ')}`;
       }
 
+      if (options.abortSignal?.aborted || store.isEnding(deps.chatSessionId)) return 'Plan creation cancelled.';
       const existing = store.get(deps.chatSessionId);
       if (existing && existing.status === 'executing') {
         const trulyRunning = existing.steps.some(step => step.status === 'running');
@@ -488,14 +516,15 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
       }
 
       const now = Date.now();
+      const withCheck = new Set(input.steps.filter(step => step.verifyCommand).map(step => step.id));
       const plan: OpsPlan = {
         id: `plan_${generateId()}`,
         chatSessionId: deps.chatSessionId,
         goal: input.goal.trim(),
-        steps: input.steps.map((step) => {
+        steps: input.steps.flatMap((step): PlanStep[] => {
           const targets = resolved.get(step.id) ?? { hosts: [...(step.hosts ?? [])], labels: {} };
           const labels = Object.keys(targets.labels).length ? targets.labels : undefined;
-          return {
+          const action: PlanStep = {
             id: step.id,
             title: step.title.trim(),
             ...(step.detail ? { detail: step.detail } : {}),
@@ -503,13 +532,19 @@ export function createPlanProposeTool(deps: CreatePlanToolDeps): AgentToolsBundl
             ...(labels ? { hostLabels: labels } : {}),
             ...(step.group?.trim() ? { group: step.group.trim() } : {}),
             status: 'pending' as const,
-            dependsOn: step.dependsOn ?? [],
+            dependsOn: (step.dependsOn ?? []).map(id => withCheck.has(id) ? id + ':verify' : id),
             invocation: {
               capabilityId: step.invocation!.capabilityId,
               args: step.invocation!.args ?? {},
             },
             ...(step.rollout ? { rollout: step.rollout } : {}),
           };
+          if (!step.verifyCommand) return [action];
+          return [action, {
+            id: step.id + ':verify', verifyAfter: step.id, title: step.title.trim(), hosts: [...targets.hosts],
+            dependsOn: [step.id], status: 'pending',
+            invocation: { capabilityId: 'terminal.execute', args: { command: step.verifyCommand.trim() } },
+          }];
         }),
         status: 'awaiting_approval',
         createdAt: now,
@@ -546,9 +581,23 @@ export function planProposeDeclaration(): LanguageModelV4FunctionTool {
 
 export const PLAN_RESUME_TOOL_NAME = 'plan_resume';
 
+export interface PlanResumeInput {
+  repair?: { planId: string; version: number; stepId: string; command: string; reason: string };
+}
+
 const PLAN_RESUME_INPUT_SCHEMA: JSONSchema7 = {
   type: 'object',
-  properties: {},
+  properties: {
+    repair: {
+      type: 'object', additionalProperties: false,
+      description: 'Only on request to revise a known failed terminal step. Use current planId and version. Explain the change and provide the full replacement command for the same targets. Never supply this for unknown outcomes or health gates.',
+      required: ['planId', 'version', 'stepId', 'command', 'reason'],
+      properties: {
+        planId: { type: 'string' }, version: { type: 'integer', minimum: 1 }, stepId: { type: 'string' },
+        command: { type: 'string', minLength: 1 }, reason: { type: 'string', minLength: 1, maxLength: 500 },
+      },
+    },
+  },
   additionalProperties: false,
 };
 
@@ -560,15 +609,78 @@ function foreignOwner(plan: OpsPlan): boolean {
     || getPlanReconcileReports().some(report => report.liveOwner && report.planId === plan.id && report.chatSessionId === plan.chatSessionId);
 }
 
+/** Keep the failed plan authoritative until the operator accepts the exact replacement. */
+async function reviewRepair(
+  patch: PlanResumeInput['repair'], plan: OpsPlan, deps: CreatePlanToolDeps,
+  store: OpsPlanStore, options: GateToolOptions,
+): Promise<string> {
+  const version = plan.revisions?.at(-1)?.version ?? 1;
+  const step = plan.steps.find(item => item.id === patch?.stepId);
+  const before = step?.invocation?.args.command;
+  if (!patch || typeof patch !== 'object' || Object.keys(patch).some(k => !['planId', 'version', 'stepId', 'command', 'reason'].includes(k))
+    || patch.planId !== plan.id || patch.version !== version || plan.status !== 'executing' || getPlanRecovery(plan)
+    || !step || step.status !== 'failed' || step.invocation?.capabilityId !== 'terminal.execute' || step.restore
+    || typeof before !== 'string' || typeof patch.command !== 'string' || !patch.command.trim() || patch.command.includes('\0')
+    || before.trim() === patch.command.trim() || typeof patch.reason !== 'string' || !patch.reason.trim() || patch.reason.length > 500
+    || plan.steps.some(s => (s.status === 'done' || s.verifyAfter === step.id)
+      && typeof s.invocation?.args.command === 'string' && s.invocation.args.command.trim() === patch.command.trim())
+    || !deps.getRunner()?.toolNameForCapability('terminal.execute')) {
+    return 'Repair unavailable or stale. Only a known failed terminal command can be revised. Nothing executed.';
+  }
+  const review = preparePlanReview(plan);
+  const revision = {
+    version: version + 1, at: Date.now(), reason: redactSecretsForModel(patch.reason.trim()),
+    completed: plan.steps.filter(item => item.status === 'done').map(item => item.id),
+    changes: [{ stepId: step.id, before: redactSecretsForModel(before), after: redactSecretsForModel(patch.command) }],
+  };
+  const invocation = { ...step.invocation, args: { ...step.invocation.args, command: patch.command } };
+  review.steps = review.steps.map(item => item.id === step.id ? { ...item, invocation } : item);
+  review.revisions = [...(plan.revisions ?? []), revision];
+  const request = buildPlanApprovalRequest(review, { turnId: deps.turnId, scope: deps.scope });
+  const grants = deps.grants ?? sharedPlanGrantStore;
+  grants.revokePlan(plan.id);
+  const record = createAuditRecorder(deps);
+  const link = { planId: plan.id, stepId: step.id };
+  record({ ...link, kind: 'plan', message: 'Proposed revision v' + revision.version });
+  const answer = await (deps.requestInteraction ?? defaultRequestInteraction)({ ...request, allowDefer: false, revision });
+  const accepted = answer.status === 'answered' && answer.interactionId === request.interactionId
+    && !Object.keys(answer.edits ?? {}).length && request.steps?.every(item => answer.decisions?.[item.id] === 'approved')
+    && Object.keys(answer.decisions ?? {}).length === request.steps.length;
+  if (!accepted || options.abortSignal?.aborted || store.get(plan.chatSessionId) !== plan || foreignOwner(plan) || store.isEnding(plan.chatSessionId)) {
+    record({ ...link, kind: 'approval', message: 'Revision v' + revision.version + ' not applied.' });
+    return 'Revision not approved in full or plan changed. Original plan unchanged. Do not retry.';
+  }
+  // Stage decisions outside the live store so no transient approved state releases ownership.
+  const staged = new OpsPlanStore();
+  staged.set(review);
+  const stagedGrants = new InMemoryPlanGrantStore();
+  const outcome = await applyPlanAnswer(plan.id, answer, { planStore: staged, grants: stagedGrants });
+  if (outcome.plan?.status !== 'approved') return 'Revision not approved.';
+  const revised: OpsPlan = { ...outcome.plan, status: 'executing' };
+  const current = () => !options.abortSignal?.aborted && !foreignOwner(plan) && !store.isEnding(plan.chatSessionId);
+  if (!current() || store.get(plan.chatSessionId) !== plan) return 'Revision stopped before execution.';
+  const persistence = store === globalOpsPlanStore ? getGlobalPlanPersistence() : undefined;
+  if (persistence && !await persistence.saveRevision(plan, revised)) return 'Revision could not be saved. No steps ran.';
+  if (store.get(plan.chatSessionId) !== plan) return 'Plan changed. No steps ran.';
+  store.set(revised);
+  if (!current() || store.get(plan.chatSessionId) !== revised) return 'Revision stopped before execution.';
+  grants.takeApprovedPlan(plan.id, stagedGrants);
+  record({ ...link, kind: 'approval', status: 'approved', message: 'Approved revision v' + revision.version });
+  emitPlanSnapshot(deps, revised, 'running');
+  try { return await executeApproved(revised, outcome.summary, deps, store, options); }
+  finally { grants.revokePlan(plan.id); }
+}
+
 export function createPlanResumeTool(deps: CreatePlanToolDeps): AgentToolsBundle['tools'][string] {
   const store = deps.planStore ?? globalOpsPlanStore;
   const auditRecord = createAuditRecorder(deps);
 
   return tool({
     description: PLAN_RESUME_DESCRIPTION,
-    inputSchema: jsonSchema<Record<string, never>>(PLAN_RESUME_INPUT_SCHEMA),
-    execute: async (_input, options) => {
+    inputSchema: jsonSchema<PlanResumeInput>(PLAN_RESUME_INPUT_SCHEMA),
+    execute: async (input, options) => {
       const plan = store.get(deps.chatSessionId);
+      if (store.isEnding(deps.chatSessionId)) return 'Plan is ending; do not resume.';
       if (!plan) {
         return 'No plan exists for this session — nothing to resume. Propose one with plan_propose if the goal still stands.';
       }
@@ -591,6 +703,14 @@ export function createPlanResumeTool(deps: CreatePlanToolDeps): AgentToolsBundle
       if (options.abortSignal?.aborted) return 'Turn stopped. No steps were resumed.';
       const recovery = getPlanRecovery(plan);
       const grants = deps.grants ?? sharedPlanGrantStore;
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => k !== 'repair')) {
+        return 'Invalid resume arguments. Nothing executed.';
+      }
+      if ('repair' in input) {
+        return reviewRepair(input.repair, plan, deps, store, {
+          messages: options.messages as ModelMessage[], abortSignal: options.abortSignal,
+        });
+      }
       grants.revokePlan(plan.id);
       if (recovery?.kind === 'unknown' && !recovery.inspection) return recoveryGuidance(recovery);
       if (recovery) {
@@ -617,6 +737,8 @@ export function createPlanResumeTool(deps: CreatePlanToolDeps): AgentToolsBundle
           return `Original outcome unknown. This check did not repeat the write. Do not retry or resume. Metadata only: ${JSON.stringify(observations)}`;
         }
         const result = await recheckBatch({ ...check, recovery, title: deps.probeTitle });
+        const next = store.getById(plan.id);
+        if (next && result.passed) emitPlanSnapshot(deps, next, next.status === 'completed' ? 'completed' : 'stopped');
         return result.summary;
       }
 

@@ -171,3 +171,34 @@ test("deleteSession removes the session directory but not the audit tree", async
     assert.deepEqual(await store.deleteSession("never-existed"), { ok: true });
   });
 });
+
+test("ending a plan checks owner and revision inside the write queue", async () => {
+  await withStore(async store => {
+    const paused = { ...PLAN, status: "executing", steps: [{ status: "failed" }] };
+    const end = { plan: { ...paused, status: "aborted" }, expectedPlan: paused };
+    await store.writePlan("s1", { plan: paused }, 1);
+    await store.claimPlan("s1", 1);
+    await assert.rejects(store.writePlan("s1", end, 2), /another window/);
+    await assert.rejects(store.writePlan("s1", { ...end, expectedPlan: PLAN }, 1), /changed/);
+    await store.writePlan("s1", end, 1);
+    await store.releasePlan("s1", 1);
+    await assert.rejects(store.writePlan("s1", { plan: paused }, 2), /reopen/);
+    assert.deepEqual(await store.readPlan("s1"), { plan: end.plan });
+    await store.writePlan("s1", { plan: { ...PLAN, id: "fresh" } }, 1);
+    assert.equal((await store.readPlan("s1")).plan.id, "fresh");
+  });
+});
+
+test("two windows cannot both commit the next version of one failure", async () => {
+  await withStore(async store => {
+    const failed = { ...PLAN, status: "executing", steps: [{ status: "failed" }] };
+    const next = { ...failed, revisions: [{ version: 2 }], steps: [{ status: "approved" }] };
+    await store.writePlan("s1", { plan: failed }, 1);
+    const writes = await Promise.allSettled([1, 2].map(id => store.writePlan("s1", { plan: next, expectedPlan: failed }, id)));
+    assert.equal(writes.filter(item => item.status === "fulfilled").length, 1);
+    const saved = await store.readPlan("s1");
+    assert.deepEqual(saved.plan, next);
+    await assert.rejects(store.writePlan("s1", { plan: failed }, saved.ownerWindowId), /Stale/);
+    assert.equal(saved.expectedPlan, undefined);
+  });
+});

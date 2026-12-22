@@ -32,9 +32,9 @@ function toActivity(event: AgentEvent): AgentActivity | undefined {
   }
   if (event.type === 'plan_update') {
     return {
-      id: event.id,
+      id: event.planId ? 'plan:' + event.planId : event.id,
       type: 'plan_update',
-      status: event.status === 'completed' ? 'completed' : 'running',
+      status: event.status,
       items: event.items.map(item => ({ text: item.text, completed: item.completed })),
     };
   }

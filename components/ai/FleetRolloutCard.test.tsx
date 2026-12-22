@@ -227,3 +227,13 @@ test('a machine the restore could not put back says a human is needed', async ()
   // A machine that may be half changed still needs an inverse plan.
   assert.match(markup, /fleet-rollout-rollback/);
 });
+
+test('only a finished receipt can be dismissed, even while the agent replies', async () => {
+  const onDismiss = () => { clicks++; };
+  let clicks = 0;
+  assert.doesNotMatch(render(<FleetRolloutCard rollout={snapshot()} onDismiss={onDismiss} />), /fleet-rollout-close/);
+  const renderer = await mount(<FleetRolloutCard rollout={snapshot({ live: false, phase: 'failed' })} busy onDismiss={onDismiss} />);
+  await act(async () => { renderer.root.findByProps({ 'data-testid': 'fleet-rollout-close' }).props.onClick(); });
+  assert.equal(clicks, 1);
+  await act(async () => renderer.unmount());
+});

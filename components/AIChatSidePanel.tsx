@@ -79,6 +79,7 @@ import { useAIPermissionGrantsState } from '../application/state/useAIPermission
 import { endPausedPlan, usePlanResumeBanner } from '../application/state/usePlanResumeBanner';
 import {
   abortFleetRollout,
+  dismissRolloutReceipt,
   haltFleetRolloutForRollback,
   pauseFleetRollout,
   resumeFleetRollout,
@@ -2043,15 +2044,14 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   // Resume affordance for an interrupted plan (spec.md §3.1). Nothing runs
   // here: a canned user message asks the model to call `plan_resume`, which
   // re-arms every unfinished step through a fresh approval cycle.
-  const handleEndPausedPlan = useCallback(() => {
-    if (!activeSessionId || planBanner?.kind !== 'resume') return;
-    const busy = isSending || isAIChatSessionStreaming(activeSessionId);
-    if (endPausedPlan(activeSessionId, planBanner.planId, busy)) {
-      setPanelCommandNote(t('ai.plan.ended'));
-    } else {
-      toast.warning(t('ai.plan.endUnavailable'));
-    }
-  }, [activeSessionId, isSending, planBanner, t]);
+  const handleRepairPlan = useCallback(async () => {
+    const plan = planBanner?.revision;
+    if (!plan || plan.chatSessionId !== activeSessionRef.current?.id || !planBanner?.failure?.repairable) return;
+    const prompt = t('ai.plan.repairPrompt', {
+      id: plan.id, version: String(plan.revisions?.at(-1)?.version ?? 1), step: planBanner.failedStepId ?? '',
+    });
+    if (await sendCannedHuntianPrompt(prompt)) toast.warning(t('ai.plan.repairUnavailable'));
+  }, [planBanner, sendCannedHuntianPrompt, t]);
 
   const handleResumePlan = useCallback(async () => {
     if (!planBanner || planBanner.kind !== 'resume') return;
@@ -2065,6 +2065,9 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
   // of a run that ended a moment ago just as much as one still walking.
   const { runs: fleetRuns } = useFleetRuns();
   const fleetRollout = selectRolloutForSession(fleetRuns, activeSessionId);
+  const dismissRollout = useCallback(() => {
+    if (fleetRollout) dismissRolloutReceipt(fleetRollout);
+  }, [fleetRollout]);
   const handleFleetRolloutControl = useCallback((
     verb: 'pause' | 'resume' | 'abort' | 'rollback',
     runId: string,
@@ -2158,6 +2161,18 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
       abortControllersRef.current.delete(sessionId);
     }
   }, [setStreamingForScope, updateLastMessage, abortControllersRef]);
+
+  const handleEndPausedPlan = useCallback(async () => {
+    const plan = planBanner?.revision;
+    if (!plan || plan.chatSessionId !== activeSessionId) return;
+    const selected = () => activeSessionRef.current?.id === activeSessionId;
+    const ended = await endPausedPlan(plan, getAgentRuntime(), stopStreamingForSession, selected)
+      .catch(() => false);
+    if (ended && fleetRollout?.planId === plan.id) dismissRollout();
+    if (!selected()) return;
+    if (ended) setPanelCommandNote(t('ai.plan.ended'));
+    else toast.warning(t('ai.plan.endUnavailable'));
+  }, [activeSessionId, planBanner, stopStreamingForSession, fleetRollout, dismissRollout, t]);
 
   const { addGrant } = useAIPermissionGrantsState();
 
@@ -2344,8 +2359,10 @@ const AIChatSidePanelActive: React.FC<AIChatSidePanelProps> = ({
         handleCompact={handleCompact}
         planBanner={planBanner}
         onResumePlan={handleResumePlan}
+        onRepairPlan={handleRepairPlan}
         onEndPausedPlan={handleEndPausedPlan}
         fleetRollout={fleetRollout}
+        onDismissRollout={dismissRollout}
         onFleetControl={handleFleetRolloutControl}
         onRenameSession={handleRenameSession}
         onRenameActiveChat={handleRenameSlashCommand}

@@ -2,6 +2,13 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { I18nProvider } from '../application/i18n/I18nProvider';
+import { PlanResumeBanner } from '../components/ai/PlanResumeBanner';
+import { usePlanResumeBanner, endPausedPlan } from '../application/state/usePlanResumeBanner';
+import { AgentRuntime } from '../infrastructure/ai/harness/agentRuntime';
+import type { AgentEvent } from '../infrastructure/ai/harness/types';
+import { initGlobalPlanReconcile, getPlanReconcileReports } from '../infrastructure/ai/harness/orchestration/planReconcile';
+import { getGlobalPlanPersistence } from '../infrastructure/ai/harness/policy/planPersistence';
+import { createPlanProposeTool, createPlanResumeTool } from '../infrastructure/ai/harness/turnDrivers/policyOps/opsTools/planTools';
 import ChatMessageList from '../components/ai/ChatMessageList';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { requestApproval, resolveApproval } from '../infrastructure/ai/shared/approvalGate';
@@ -9,7 +16,7 @@ import { requestInteraction } from '../infrastructure/ai/shared/interaction/gate
 import { stopAgentTurn } from '../infrastructure/ai/harness/agentStop';
 import { inspectUnknownStep } from '../infrastructure/ai/harness/orchestration/planInspection';
 import { getPlanRecovery } from '../infrastructure/ai/harness/orchestration/planRecovery';
-import { OpsPlanStore, type OpsPlan } from '../infrastructure/ai/harness/policy/planStore';
+import { globalOpsPlanStore, OpsPlanStore, type OpsPlan } from '../infrastructure/ai/harness/policy/planStore';
 import { createPanelPlanRunner } from '../infrastructure/ai/harness/orchestration/panelRunner';
 import type { HuntianBridge } from '../infrastructure/ai/agentBridge';
 
@@ -55,7 +62,111 @@ async function inspect() {
 }
 let inspection: ReturnType<typeof inspect> | undefined;
 
+const controller = new AbortController();
+const runtime = new AgentRuntime({ drivers: [{
+  backend: 'policy-ops',
+  async run(input, ctx) {
+    ctx.emit({ type: 'plan_update', id: 'failed-event', planId: 'failed', itemId: 'plan_failed', status: 'failed',
+      items: [{ text: 'Demo', completed: false }] } as AgentEvent);
+    await new Promise<void>(resolve => input.signal.addEventListener('abort', () => resolve(), { once: true }));
+  },
+}] });
+function PausedPlan() {
+  const state = usePlanResumeBanner('paused', true);
+  if (!state?.revision) return null;
+  const plan = state.revision;
+  return <PlanResumeBanner state={state} disabled onResume={() => { throw new Error('unexpected resume'); }}
+    onEnd={async () => {
+      await endPausedPlan(plan, runtime, async id => {
+        await stopAgentTurn({ chatSessionId: id, abortController: controller });
+        await runtime.waitForActiveTurn(id);
+      }, () => true);
+    }} />;
+}
+let revisionRun: Promise<string>;
+const revisedCommands: string[] = [];
 Object.assign(window, { fixture: {
+  async reopen() {
+    await initGlobalPlanReconcile();
+    const plan = globalOpsPlanStore.get('a');
+    return { status: plan?.status, version: plan?.revisions?.at(-1)?.version,
+      ended: globalOpsPlanStore.get('ended')?.status, resumable: getPlanReconcileReports().some(r => r.resumable) };
+  },
+  async beginRepair() {
+    await initGlobalPlanReconcile();
+    globalOpsPlanStore.set({ id: 'revision', chatSessionId: 'a', status: 'executing', createdAt: 1, updatedAt: 2, goal: 'Demo',
+      steps: [{ id: 'bad', title: 'Demo', hosts: ['demo'], dependsOn: [], status: 'failed', statusReason: 'exit 2',
+        invocation: { capabilityId: 'terminal.execute', args: { command: 'broken' } } }] });
+    await waitFor(() => getGlobalPlanPersistence()?.getOwnership('a').state === 'owner');
+    const tool = createPlanResumeTool({ chatSessionId: 'a', permissionMode: 'confirm', emit: () => {},
+      getRunner: () => ({ toolNameForCapability: () => 'synthetic', lookupToolEntry: () => undefined,
+        executeToolCall: async () => { throw new Error('unexpected direct execution'); },
+        runToolCall: async call => {
+          revisedCommands.push(String(call.args.command));
+          return { isError: false, preview: 'ok', output: { type: 'json', value: { exitCode: 0 } } };
+        } }) });
+    const execute = tool.execute as unknown as (input: unknown, options: unknown) => Promise<string>;
+    revisionRun = execute({ repair: { planId: 'revision', stepId: 'bad', version: 1, command: 'corrected', reason: 'Demo repair' } }, { toolCallId: 'repair' });
+  },
+  async checkForeign() {
+    await initGlobalPlanReconcile();
+    const plan = globalOpsPlanStore.get('a');
+    if (!plan || !getPlanReconcileReports().some(r => r.liveOwner && r.chatSessionId === 'a')) throw new Error('Missing foreign owner');
+    if (await endPausedPlan(plan, runtime, async () => { throw new Error('foreign stop'); }, () => true)) throw new Error('Foreign end');
+    if (await getGlobalPlanPersistence()!.saveEnd(plan, { ...plan, status: 'aborted' })) throw new Error('Foreign write');
+  },
+  async approveRepair() {
+    await waitFor(() => !!document.querySelector('[data-testid="plan-revision"]') && !!button('Approve'));
+    const diff = document.querySelector('[data-testid="plan-revision"]')!.textContent!;
+    if (!['v1', 'v2', 'broken', 'corrected'].every(text => diff.includes(text))) throw new Error(diff);
+    button('Approve')!.click();
+    await waitFor(() => button('Submit decisions')?.disabled === false);
+    button('Submit decisions')!.click();
+  },
+  async finishRepair() {
+    const result = await revisionRun;
+    if (!result.includes('completed')) throw new Error(result);
+    await getGlobalPlanPersistence()!.flush('a');
+    return revisedCommands;
+  },
+  async closePlan() {
+    const plan: OpsPlan = {
+      id: 'failed', chatSessionId: 'paused', status: 'executing', createdAt: 1, updatedAt: 2, goal: 'Demo',
+      steps: [{ id: 'bad', title: 'Demo', hosts: ['demo'], dependsOn: [], status: 'failed' }],
+    };
+    globalOpsPlanStore.set(plan);
+    const ended = { ...plan, id: 'ended', chatSessionId: 'ended' };
+    globalOpsPlanStore.set(ended);
+    if (!await endPausedPlan(ended, runtime, async () => {}, () => true)) throw new Error('Failed to persist end');
+    const turn = runtime.runTurn({ backend: 'policy-ops', chatSessionId: 'paused', sendScopeKey: 'paused',
+      userText: 'demo', signal: controller.signal, currentSession: undefined, assistantMsgId: 'msg',
+      maxIterations: 1, context: {} as never, ui: {} as never });
+    flushSync(() => root.render(<I18nProvider locale="en"><PausedPlan /></I18nProvider>));
+    const control = (id: string) => document.querySelector<HTMLButtonElement>('[data-testid="plan-banner-' + id + '"]');
+    await waitFor(() => !!control('collapse'));
+    control('collapse')!.click();
+    await waitFor(() => !!control('expand'));
+    if (globalOpsPlanStore.get('paused') !== plan) throw new Error('Collapse mutated plan');
+    control('expand')!.click();
+    await waitFor(() => !!control('end-button'));
+    if (!control('resume-button')?.disabled || control('end-button')!.disabled) throw new Error('Wrong controls');
+    control('end-button')!.click();
+    await waitFor(() => document.body.innerText.includes('will not be rolled back'));
+    control('end-button')!.click();
+    await waitFor(() => !control('end-button'));
+    const status = globalOpsPlanStore.get('paused')?.status;
+    let approvals = 0;
+    const propose = createPlanProposeTool({ chatSessionId: 'paused', permissionMode: 'confirm',
+      getRunner: () => undefined, emit: () => {}, requestInteraction: async request => {
+        approvals++;
+        return { interactionId: request.interactionId, status: 'cancelled', answeredAt: Date.now() };
+      } });
+    const execute = propose.execute as unknown as (input: unknown, options: unknown) => Promise<string>;
+    await execute({ goal: 'New', steps: [{ id: 'fresh', title: 'Demo', hosts: ['demo'],
+      invocation: { capabilityId: 'terminal.execute', args: { command: 'synthetic' } } }] }, { toolCallId: 'new' });
+    await getGlobalPlanPersistence()!.flush('paused');
+    return { reason: (await turn).reason, status, approvals, goal: globalOpsPlanStore.get('paused')?.goal };
+  },
   inspect() { inspection = inspect(); },
   inspectionResult: () => inspection,
   async approveInspection() {

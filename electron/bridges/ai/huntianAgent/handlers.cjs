@@ -150,8 +150,8 @@ function registerHuntianAgentHandlers({ ipcMain, validateSender, stores }) {
     const record = await get().sessionStore.readPlan(chatSessionId);
     return { ok: true, record: record ?? null, callerWindowId: senderWindowId(event) };
   });
-  handle("huntian:agent:session:plan:set", async (_event, { chatSessionId, record }) => {
-    const next = await get().sessionStore.writePlan(chatSessionId, record);
+  handle("huntian:agent:session:plan:set", async (event, { chatSessionId, record }) => {
+    const next = await get().sessionStore.writePlan(chatSessionId, record, senderWindowId(event));
     return { ok: true, record: next };
   });
   handle("huntian:agent:session:plan:claim", async (event, { chatSessionId }) => {

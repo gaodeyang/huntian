@@ -161,6 +161,7 @@ function makeUi(assistantMsgId = 'assistant-1') {
 }
 
 interface RunOverrides {
+  stalled?: 'first' | 'idle' | 'connect';
   permissionMode?: AIPermissionMode;
   maxSteps?: number;
   bundle?: PolicyOpsToolsBundle;
@@ -187,7 +188,17 @@ async function runLoop(
   const ui = makeUi(overrides.assistantMsgId);
   const { model, calls, stepCount } = makeModel(stepChunks);
   const result = await runPolicyOpsLoop({
-    model: model as never,
+    model: overrides.stalled ? new MockLanguageModelV4({ doStream: async () => {
+      if (overrides.stalled === 'connect') return new Promise<never>(() => {});
+      return { stream: new ReadableStream<LanguageModelV4StreamPart>({ start(controller) {
+        controller.enqueue({ type: 'stream-start', warnings: [] });
+        if (overrides.stalled === 'idle') {
+          controller.enqueue({ type: 'text-delta', id: 'partial', delta: 'partial' });
+          controller.enqueue({ type: 'tool-call', toolCallId: 'never', toolName: 'test', input: '{}' });
+        }
+      } }) };
+    } }) : model as never,
+    ...(overrides.stalled ? { modelTimeouts: { firstMs: 30, idleMs: 30 } } : {}),
     systemInstructions: 'You are 浑天 huntian-AI.',
     toolsBundle: overrides.bundle ?? makeBundle([], {}),
     messages: overrides.messages ?? [{ role: 'user', content: 'hello' }],
@@ -780,4 +791,20 @@ test('tool messages split the UI transcript into continuation assistant messages
   assert.equal(continuation[0].content, 'final answer');
   const toolMessage = Array.from(ui.messages.values()).find(m => m.role === 'tool');
   assert.deepEqual(toolMessage?.toolResults, [{ toolCallId: 'c1', content: 'ok', isError: false }]);
+});
+
+test('a stalled model distinguishes first output from idle and never dispatches an unfinished tool turn', async () => {
+  for (const stalled of ['connect', 'first', 'idle'] as const) {
+    const { result, events, ui } = await runLoop([], { stalled });
+    assert.equal(result.reason, 'error');
+    const error = events.find(e => e.type === 'error');
+    assert.equal(error?.code, stalled === 'idle' ? 'MODEL_IDLE_TIMEOUT' : 'MODEL_FIRST_TIMEOUT');
+    assert.equal(ui.added.at(-1)?.errorInfo?.type, 'timeout');
+    assert.ok(!events.some(e => e.type === 'tool_result'));
+    if (stalled === 'idle') {
+      assert.equal(ui.messages.get('assistant-1')?.content, 'partial');
+      assert.deepEqual(ui.messages.get('assistant-1')?.toolCalls, []);
+      assert.equal(ui.added.at(-1)?.errorInfo?.retryable, false);
+    }
+  }
 });

@@ -131,9 +131,11 @@ interface AIChatPanelContentProps {
   /** Resume / read-only banner for interrupted huntian plans (spec.md §3.1). */
   planBanner?: import('../application/state/usePlanResumeBanner').PlanBannerState | null;
   onResumePlan?: () => void;
+  onRepairPlan?: () => void;
   onEndPausedPlan?: () => void;
   /** The fleet rollout this chat owns, live or finished. */
   fleetRollout?: import('../infrastructure/ai/harness/fleet/rolloutRegistry').RolloutSnapshot | null;
+  onDismissRollout?: () => void;
   onFleetControl?: (
     verb: 'pause' | 'resume' | 'abort' | 'rollback',
     runId: string,
@@ -228,8 +230,10 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
   onOpenVaultSection,
   planBanner = null,
   onResumePlan,
+  onRepairPlan,
   onEndPausedPlan,
   fleetRollout = null,
+  onDismissRollout,
   onFleetControl,
   parked = false,
   sending = false,
@@ -422,6 +426,8 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                 {fleetRollout ? (
                   <div className="mx-3 mb-1.5">
                     <FleetRolloutCard
+                      key={fleetRollout.runId}
+                      onDismiss={onDismissRollout}
                       rollout={fleetRollout}
                       busy={sending || isStreaming}
                       {...(onFleetControl ? {
@@ -439,6 +445,7 @@ export const AIChatPanelContent: React.FC<AIChatPanelContentProps> = ({
                     state={planBanner}
                     onEnd={onEndPausedPlan}
                     onResume={onResumePlan}
+                    onRepair={onRepairPlan}
                     disabled={sending || isStreaming}
                   />
                 ) : null}

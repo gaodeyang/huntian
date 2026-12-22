@@ -118,6 +118,7 @@ export interface PlanStepAgentView {
 }
 
 export interface PlanStepView {
+  verifyAfter?: string;
   id: string;
   title: string;
   detail?: string;
@@ -140,6 +141,14 @@ export interface InteractionScope {
   sessionId?: string;
   hostId?: string;
   serverIp?: string;
+}
+
+export interface PlanRevision {
+  version: number;
+  at: number;
+  reason: string;
+  completed: string[];
+  changes: Array<{ stepId: string; before: string; after: string }>;
 }
 
 export interface InteractionRequest {
@@ -173,6 +182,7 @@ export interface InteractionRequest {
   /** Plan approval payload, for `plan-approval` kind. */
   planId?: string;
   steps?: PlanStepView[];
+  revision?: PlanRevision;
   scope?: InteractionScope;
   persistence: InteractionPersistence;
   /** Idle window; the hard deadline is min(3x idle, 30 min) from creation. */

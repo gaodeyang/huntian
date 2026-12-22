@@ -328,3 +328,32 @@ test('dispose stops timers and flushes the pending plan write', async () => {
   await wait(30);
   assert.equal(bridge.count('heartbeatPlan:'), beats);
 });
+
+test('a failed end write stays paused; a committed end survives hydration and precedes release', async () => {
+  const store = new OpsPlanStore();
+  const bridge = new FakeBridge();
+  const persistence = createPlanPersistence({ store, bridge });
+  const paused = makePlan([makeStep('s1', { status: 'failed' })], { status: 'executing' });
+  const ended: OpsPlan = { ...paused, status: 'aborted' };
+  try {
+    store.set(paused);
+    await persistence.flush('chat-1');
+    const write = bridge.setPlan.bind(bridge);
+    bridge.setPlan = async () => { throw new Error('disk full'); };
+    assert.equal(await persistence.saveEnd(paused, ended), false);
+    assert.equal(store.get('chat-1'), paused);
+    assert.equal(bridge.count('releasePlan:'), 0);
+    bridge.setPlan = write;
+    assert.equal(await persistence.saveEnd(paused, ended), true);
+    store.set(ended);
+    assert.deepEqual(bridge.calls.slice(-2), ['setPlan:chat-1', 'releasePlan:chat-1']);
+    bridge.listEntries = [{ chatSessionId: 'chat-1', record: bridge.plans.get('chat-1')! }];
+    const reopened = new OpsPlanStore();
+    const fresh = createPlanPersistence({ store: reopened, bridge });
+    try {
+      await fresh.hydrate();
+      assert.equal(reopened.get('chat-1')?.status, 'aborted');
+      assert.equal(reopened.toReinjectionText('chat-1'), undefined);
+    } finally { await fresh.dispose(); }
+  } finally { await persistence.dispose(); }
+});

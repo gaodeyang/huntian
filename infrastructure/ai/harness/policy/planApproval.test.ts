@@ -444,3 +444,12 @@ test('onEvent reports a non-answered outcome as a plan transition only', async (
     { type: 'plan', status: 'deferred' },
   );
 });
+
+test('a delayed approval cannot reopen an ended plan or reissue grants', async () => {
+  const { store, grants } = setup([makeStep('s1')]);
+  store.setPlanStatus('plan-1', 'aborted');
+  const result = await applyPlanAnswer('plan-1', answered('old', { decisions: { s1: 'approved' } }), { planStore: store, grants });
+  assert.equal(result.status, 'cancelled');
+  assert.equal(store.getById('plan-1')?.status, 'aborted');
+  assert.equal(grants.size, 0);
+});

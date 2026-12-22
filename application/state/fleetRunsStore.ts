@@ -16,6 +16,9 @@
 
 import { useSyncExternalStore } from 'react';
 
+import { STORAGE_KEY_DISMISSED_ROLLOUTS } from '../../infrastructure/config/storageKeys';
+import { localStorageAdapter } from '../../infrastructure/persistence/localStorageAdapter';
+import { DEFAULT_FLEET_MAX_RUNS } from '../../infrastructure/ai/harness/fleet/runStore';
 import { topLevelGroupPath, type FleetScope } from '../../domain/fleetScope';
 import {
   getFleetRolloutRegistry,
@@ -85,13 +88,39 @@ export function useFleetRuns(options?: { enabled?: boolean }): FleetRunsSnapshot
   );
 }
 
+// A receipt is presentation state, not part of the rollout audit record.
+let dismissed: Map<string, string> | undefined;
+function dismissedReceipts(): Map<string, string> {
+  if (dismissed) return dismissed;
+  dismissed = new Map();
+  try {
+    const rows = localStorageAdapter.read<unknown>(STORAGE_KEY_DISMISSED_ROLLOUTS);
+    if (Array.isArray(rows)) for (const row of rows.slice(-DEFAULT_FLEET_MAX_RUNS)) {
+      if (Array.isArray(row) && typeof row[0] === 'string' && typeof row[1] === 'string') dismissed.set(row[0], row[1]);
+    }
+  } catch { /* storage unavailable: keep the window-local dismissals */ }
+  return dismissed;
+}
+
+export function dismissRolloutReceipt(run: RolloutSnapshot): void {
+  if (run.live || !run.chatSessionId) return;
+  const receipts = dismissedReceipts();
+  receipts.delete(run.chatSessionId);
+  receipts.set(run.chatSessionId, run.runId);
+  if (receipts.size > DEFAULT_FLEET_MAX_RUNS) receipts.delete(receipts.keys().next().value!);
+  try { localStorageAdapter.write(STORAGE_KEY_DISMISSED_ROLLOUTS, [...receipts]); } catch { /* window-local */ }
+  notify();
+}
+
 /** The run a chat is walking now, or the last one it walked. */
 export function selectRolloutForSession(
   runs: readonly RolloutSnapshot[],
   chatSessionId: string | null | undefined,
 ): RolloutSnapshot | undefined {
   if (!chatSessionId) return undefined;
-  return runs.find(run => run.chatSessionId === chatSessionId);
+  const latest = runs.find(run => run.chatSessionId === chatSessionId && run.live)
+    ?? runs.find(run => run.chatSessionId === chatSessionId);
+  return latest?.live || latest?.runId !== dismissedReceipts().get(chatSessionId) ? latest : undefined;
 }
 
 /**
@@ -142,4 +171,5 @@ export function _resetFleetRunsStoreForTests(): void {
   registryUnsubscribe = undefined;
   listeners.clear();
   snapshot = EMPTY_SNAPSHOT;
+  dismissed = undefined;
 }

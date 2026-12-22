@@ -116,7 +116,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() =>
-    new Set(request.metadata?.probeOnly === true ? steps.map(step => step.id) : []));
+    new Set(request.metadata?.probeOnly === true || request.revision ? steps.map(step => step.id) : []));
   const [noteText, setNoteText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -135,6 +135,11 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
       }
       const decision = decisions[step.id];
       if (decision) result[step.id] = decision;
+    }
+    for (const check of steps) {
+      if (check.verifyAfter && result[check.id] === 'rejected' && steps.some(step => step.id === check.verifyAfter)) {
+        result[check.verifyAfter] = 'rejected';
+      }
     }
     return result;
   }, [steps, autoRejected, decisions]);
@@ -157,7 +162,8 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   }, [steps, effective]);
 
   const hasDecisions = Object.keys(effective).length > 0;
-  const canSubmit = hasDecisions && contradictions.length === 0;
+  const canSubmit = hasDecisions && contradictions.length === 0
+    && (!request.revision || counts.approved === steps.length || counts.rejected > 0);
 
   const setDecision = (stepId: string, decision: StepDecision) => {
     setDecisions((current) => {
@@ -285,6 +291,19 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
         </div>
       </div>
 
+      {request.revision && (
+        <div data-testid="plan-revision" className="space-y-1 rounded-md border border-primary/30 p-2 text-xs break-words">
+          <strong>v{request.revision.version - 1} → v{request.revision.version}</strong> · {request.revision.reason}
+          {!!request.revision.completed.length && <div>{t('ai.plan.kept')}: {request.revision.completed.join(', ')}</div>}
+          {request.revision.changes.map(change => (
+            <div key={change.stepId} className="max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono">
+              <div className="text-red-600">− {change.before}</div>
+              <div className="text-primary">+ {change.after}</div>
+            </div>
+          ))}
+          <div>{t('ai.plan.repairReview')}</div>
+        </div>
+      )}
       <div className="space-y-2">
         {steps.map((step) => {
           const decision = effective[step.id];
@@ -303,6 +322,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 text-xs">
                   <span className="font-mono text-[10px] text-muted-foreground">{step.id}</span>
+                  {step.verifyAfter && <strong className="ml-2 text-primary">{t('ai.plan.checkAfter', { step: step.verifyAfter })}</strong>}
                   <span className="ml-2 font-medium">{displayedTitle}</span>
                   {step.hosts?.length ? (
                     <span className="ml-2 text-muted-foreground">
@@ -481,7 +501,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={submitting || cascadeSource !== undefined || request.metadata?.probeOnly === true}
+                    disabled={submitting || cascadeSource !== undefined || !!request.revision || request.metadata?.probeOnly === true}
                     className={decisionClass('edit', decision === 'edited')}
                     onClick={() => beginEdit(step)}
                   >
@@ -533,7 +553,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
         </div>
       </div>
 
-      {counts.pending > 0 && hasDecisions ? (
+      {counts.pending > 0 && hasDecisions && !request.revision ? (
         <p className="text-[11px] text-muted-foreground">{t('ai.plan.undecidedHint')}</p>
       ) : null}
 
@@ -559,7 +579,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
             {t('ai.interaction.skip')}
           </Button>
         ) : null}
-        {onDefer ? (
+        {onDefer && !request.revision ? (
           <Button
             variant="outline"
             size="sm"

@@ -14,7 +14,7 @@
  */
 
 import { InMemoryPlanGrantStore } from './permissionEngine';
-import type { StepDecision } from '../../shared/interaction/types';
+import type { PlanRevision, StepDecision } from '../../shared/interaction/types';
 import type { InteractionAnswer, InteractionRequest } from '../../shared/interaction/types';
 
 export type PlanStatus =
@@ -125,6 +125,7 @@ export type StepRecovery =
   | { kind: 'verify'; batch: number };
 
 export interface PlanStep {
+  verifyAfter?: string;
   /** Written by the scheduler only, never supplied by an approval edit. */
   recovery?: StepRecovery;
   id: string;
@@ -155,6 +156,8 @@ export interface PlanStep {
 }
 
 export interface OpsPlan {
+  /** Accepted revisions only; v1 is the original. Never copy grants here. */
+  revisions?: PlanRevision[];
   id: string;
   chatSessionId: string;
   goal: string;
@@ -304,6 +307,19 @@ export class OpsPlanStore {
     return undefined;
   }
 
+  private readonly ending = new Set<string>();
+
+  isEnding(chatSessionId: string): boolean {
+    return this.ending.has(chatSessionId);
+  }
+
+  async withEndLock(plan: OpsPlan, end: () => Promise<boolean>): Promise<boolean> {
+    const id = plan.chatSessionId;
+    if (this.get(id) !== plan || this.isEnding(id)) return false;
+    this.ending.add(id);
+    try { return await end(); } finally { this.ending.delete(id); }
+  }
+
   set(plan: OpsPlan): void {
     this.byChatSession.set(plan.chatSessionId, plan);
     this.notify(plan);
@@ -354,7 +370,7 @@ export class OpsPlanStore {
 
   setPlanStatus(planId: string, status: PlanStatus): OpsPlan | undefined {
     const plan = this.getById(planId);
-    if (!plan) return undefined;
+    if (!plan || plan.status === 'aborted' || this.isEnding(plan.chatSessionId)) return undefined;
     return this.touch({ ...plan, status });
   }
 
@@ -366,7 +382,7 @@ export class OpsPlanStore {
     recovery?: StepRecovery,
   ): OpsPlan | undefined {
     const plan = this.getById(planId);
-    if (!plan) return undefined;
+    if (!plan || plan.status === 'aborted' || this.isEnding(plan.chatSessionId)) return undefined;
     return this.touch({
       ...plan,
       steps: plan.steps.map(step => (step.id === stepId
@@ -404,7 +420,7 @@ export class OpsPlanStore {
    */
   applyDecisions(planId: string, decisions: Record<string, StepDecision>): OpsPlan | undefined {
     const plan = this.getById(planId);
-    if (!plan) return undefined;
+    if (!plan || plan.status === 'aborted' || this.isEnding(plan.chatSessionId)) return undefined;
     const steps = new Map(plan.steps.map(step => [step.id, { ...step }]));
     const cascadeReject = (stepId: string, reason: string) => {
       for (const dependent of this.dependentsOf(plan, stepId)) {
@@ -466,7 +482,7 @@ export class OpsPlanStore {
     grants?: InMemoryPlanGrantStore,
   ): OpsPlan | undefined {
     const plan = this.getById(planId);
-    if (!plan) return undefined;
+    if (!plan || plan.status === 'aborted' || this.isEnding(plan.chatSessionId)) return undefined;
     let touched = false;
     let invocationChangedAny = false;
     const nextSteps = plan.steps.map((step) => {
@@ -529,6 +545,7 @@ export class OpsPlanStore {
     if (!plan || plan.status === 'completed' || plan.status === 'rejected'
       || plan.status === 'aborted' || plan.status === 'rolled_back') return undefined;
     const lines = [`Active plan ${plan.id} (${plan.status}): ${plan.goal}`];
+    lines.push('Plan version: ' + (plan.revisions?.at(-1)?.version ?? 1));
     for (const step of plan.steps) {
       const deps = step.dependsOn.length ? ` [depends on ${step.dependsOn.join(', ')}]` : '';
       const reason = step.statusReason ? ` — ${step.statusReason}` : '';

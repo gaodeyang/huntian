@@ -366,6 +366,7 @@ export const STORAGE_KEY_SESSION_LOG_APPLICATION = "huntian.sessionLogApplicatio
 // Fleet rollouts: the per-machine state of the recent runs, so an
 // interrupted rollout is still readable after a restart.
 export const STORAGE_KEY_FLEET_RUNS = 'huntian_fleet_runs_v1';
+export const STORAGE_KEY_DISMISSED_ROLLOUTS = 'huntian_dismissed_rollouts_v1';
 
 // Fleet topology view state: manual node coordinates, collapsed groups and the
 // canvas viewport. Presentation only -- it is never vault data and the rollout

@@ -42,7 +42,7 @@ function planOf(steps: PlanStep[], overrides: Partial<OpsPlan> = {}): OpsPlan {
 }
 
 function okOutcome(): ActingOutcome {
-  return { output: { type: 'text', value: 'ok' }, isError: false, preview: 'ok' };
+  return { output: { type: 'json', value: { exitCode: 0 } }, isError: false, preview: 'ok' };
 }
 
 function fakeRunner(): ToolRunner {

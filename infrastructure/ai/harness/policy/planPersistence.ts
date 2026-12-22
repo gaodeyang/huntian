@@ -37,7 +37,7 @@ export interface PersistedPlanRecord {
 }
 
 export interface PlanPersistenceBridge {
-  setPlan(chatSessionId: string, record: { plan: OpsPlan; reconciledAt?: number }): Promise<{ ok: boolean; record?: PersistedPlanRecord; error?: string }>;
+  setPlan(chatSessionId: string, record: { plan: OpsPlan; reconciledAt?: number; expectedPlan?: OpsPlan }): Promise<{ ok: boolean; record?: PersistedPlanRecord; error?: string }>;
   claimPlan(chatSessionId: string): Promise<{ ok: boolean; reason?: 'no-plan' | 'owned'; ownerWindowId?: number; heartbeatAt?: number; callerWindowId?: number; error?: string }>;
   heartbeatPlan(chatSessionId: string): Promise<{ ok: boolean; reason?: 'not-owner'; ownerWindowId?: number; heartbeatAt?: number; error?: string }>;
   releasePlan(chatSessionId: string): Promise<{ ok: boolean; reason?: 'not-owner'; error?: string }>;
@@ -78,6 +78,8 @@ export interface PlanPersistence {
   forgetSession(chatSessionId: string): void;
   /** Resolves once pending write-throughs for the session have been issued. */
   flush(chatSessionId: string): Promise<void>;
+  saveRevision(expected: OpsPlan, revised: OpsPlan): Promise<boolean>;
+  saveEnd(expected: OpsPlan, ended: OpsPlan): Promise<boolean>;
   dispose(): Promise<void>;
 }
 
@@ -93,6 +95,7 @@ export function createPlanPersistence(options: PlanPersistenceOptions): PlanPers
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
   const noPlanRetryMs = options.noPlanRetryMs ?? NO_PLAN_RETRY_MS;
 
+  const precommitted = new WeakSet<OpsPlan>();
   const dirtyPlans = new Set<string>();
   const planWrites = new Map<string, Promise<void>>();
   const lastStatus = new Map<string, PlanStatus>();
@@ -275,7 +278,7 @@ export function createPlanPersistence(options: PlanPersistenceOptions): PlanPers
     const previous = lastStatus.get(chatSessionId);
     lastStatus.set(chatSessionId, plan.status);
     if (hydrating || forgotten.has(chatSessionId)) return;
-    schedulePlanWrite(chatSessionId);
+    if (!precommitted.has(plan)) schedulePlanWrite(chatSessionId);
     if (plan.status === 'executing' && previous !== 'executing') {
       void acquireOwnership(chatSessionId);
     } else if (plan.status !== 'executing' && previous === 'executing') {
@@ -348,6 +351,18 @@ export function createPlanPersistence(options: PlanPersistenceOptions): PlanPers
     dirtyPlans.clear();
   }
 
+  // Compare against the exact persisted failure under the main-process session lock.
+  async function saveTransition(expected: OpsPlan, next: OpsPlan): Promise<boolean> {
+    const id = expected.chatSessionId;
+    await flush(id);
+    if (disposed || hydrating || forgotten.has(id) || store.get(id) !== expected
+      || ownership.get(id)?.state === 'read-only') return false;
+    const saved = await bridge.setPlan(id, { plan: next, expectedPlan: expected }).catch(() => null);
+    if (!saved?.ok || store.get(id) !== expected) return false;
+    precommitted.add(next);
+    return true;
+  }
+
   return {
     hydrate,
     getOwnership: (chatSessionId) => ownership.get(chatSessionId) ?? { state: 'none' },
@@ -357,6 +372,13 @@ export function createPlanPersistence(options: PlanPersistenceOptions): PlanPers
     },
     forgetSession,
     flush,
+    saveEnd: saveTransition,
+    async saveRevision(expected, revised) {
+      if (!await saveTransition(expected, revised)) return false;
+      setOwnership(expected.chatSessionId, { state: 'owner' });
+      startHeartbeat(expected.chatSessionId);
+      return true;
+    },
     dispose,
   };
 }

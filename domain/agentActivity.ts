@@ -17,7 +17,7 @@ export type AgentActivity =
   | {
       id: string;
       type: 'plan_update';
-      status: Exclude<AgentActivityStatus, 'failed'>;
+      status: AgentActivityStatus | 'stopped';
       items: Array<{ text: string; completed: boolean }>;
     }
   | {

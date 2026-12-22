@@ -105,7 +105,8 @@ export interface WebSearchEvent extends AgentEventBase {
 export interface PlanUpdateEvent extends AgentEventBase {
   type: 'plan_update';
   itemId: string;
-  status: 'running' | 'completed';
+  planId?: string;
+  status: 'running' | 'completed' | 'failed' | 'stopped';
   /**
    * Flat checklist view plus optional plan-step identity
    * so the policy-ops UI can render per-step status and dependencies

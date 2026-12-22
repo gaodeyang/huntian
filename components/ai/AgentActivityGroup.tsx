@@ -22,7 +22,7 @@ interface AgentActivityGroupProps {
   t: (key: string) => string;
 }
 
-function statusLabel(status: 'running' | 'completed' | 'failed', t: AgentActivityGroupProps['t']): string {
+function statusLabel(status: 'running' | 'completed' | 'failed' | 'stopped', t: AgentActivityGroupProps['t']): string {
   return t(`ai.chat.activity.status.${status}`);
 }
 
@@ -60,15 +60,16 @@ const AgentActivityGroup: React.FC<AgentActivityGroupProps> = ({
           <CollapsibleContent className="mt-1 space-y-1 rounded-md border border-border/30 bg-muted/10 p-2">
             {visibleActivities.map((activity) => {
               if (activity.type === 'plan_update') {
+                const status = !isStreaming && activity.status === 'running' ? 'stopped' : activity.status;
                 return (
                   <div key={activity.id} className="space-y-1.5">
                     <div className="flex items-center gap-1.5 font-medium text-foreground/80">
-                      {activity.status === 'running'
+                      {status === 'running'
                         ? <Loader2 size={12} className="animate-spin" />
-                        : <Check size={12} />}
+                        : status === 'completed' ? <Check size={12} /> : <Circle size={12} />}
                       <span>{t('ai.chat.activity.plan')}</span>
                       <span className="font-normal text-muted-foreground">
-                        · {statusLabel(activity.status, t)}
+                        · {statusLabel(status, t)}
                       </span>
                     </div>
                     <div className="space-y-1 pl-0.5">

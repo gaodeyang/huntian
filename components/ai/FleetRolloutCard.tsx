@@ -106,6 +106,7 @@ export interface FleetRolloutCardProps {
   /** Halts the run and reports the machines to undo; nothing is undone here. */
   onRollback?: () => void;
   /** A control is in flight — every button dims so a click cannot double up. */
+  onDismiss?: () => void;
   busy?: boolean;
 }
 
@@ -115,6 +116,7 @@ export function FleetRolloutCard({
   onResume,
   onAbort,
   onRollback,
+  onDismiss,
   busy,
 }: FleetRolloutCardProps) {
   const { t } = useI18n();
@@ -172,6 +174,11 @@ export function FleetRolloutCard({
             {rollout.groupPath ? ` · ${rollout.groupPath}` : ''}
           </div>
         </div>
+        {!rollout.live && onDismiss && (
+          <button type="button" data-testid="fleet-rollout-close" onClick={onDismiss}
+            title={t('ai.plan.closeReceipt')} aria-label={t('ai.plan.closeReceipt')}
+            className="rounded px-1 text-muted-foreground hover:bg-muted">&times;</button>
+        )}
       </div>
 
       {expanded ? (

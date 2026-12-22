@@ -15,10 +15,8 @@
  * hosts concurrently under a cap, and passes the health gate before the next
  * batch is released.
  *
- * Grading: a step with a rollout policy is graded on exit codes, because a
- * canary that exits 1 has to hold the rest of the fleet back. A plain step
- * keeps the loop's lenient rule — only a tool error fails it, and the model
- * reads the output and judges.
+ * A terminal step needs a fresh exit code, with or without a rollout policy.
+ * An exit of zero proves command completion, not service health.
  *
  * Failure semantics follow `rollout.onFailure`: `pause` halts the step,
  * cascades `skipped` to its dependents and leaves the plan `executing` for the
@@ -40,6 +38,7 @@
 import type { ModelMessage } from 'ai';
 
 import type { AIPermissionMode } from '../../types';
+import { redactSecretsForModel } from '../modelSecretRedaction';
 import type { AgentEvent } from '../types';
 import { getPlanRecovery, inspectionPath, recoveryGuidance } from './planRecovery';
 import type { ActingOutcome } from '../middleware/types';
@@ -327,7 +326,7 @@ async function runPlan(
 ): Promise<WaveSchedulerResult> {
   const store = deps.planStore ?? globalOpsPlanStore;
   const initial = store.getById(planId);
-  if (!initial || (initial.status !== 'approved' && initial.status !== 'executing')) {
+  if (!initial || store.isEnding(initial.chatSessionId) || (initial.status !== 'approved' && initial.status !== 'executing')) {
     return {
       status: 'not-executable',
       summary: `Plan ${planId} is not executable (status: ${initial?.status ?? 'missing'}).`
@@ -359,13 +358,14 @@ async function runPlan(
   let updateSeq = 0;
   const concurrency = Math.max(1, deps.maxConcurrency ?? DEFAULT_FLEET_MAX_CONCURRENCY);
 
-  const emitUpdate = (stepId: string, status: 'running' | 'completed') => {
+  const emitUpdate = (stepId: string, status: 'running' | 'completed' | 'failed') => {
     const current = store.getById(planId);
     if (!current) return;
     updateSeq += 1;
     deps.emit({
       id: `plan-update-${planId}-${updateSeq}`,
       type: 'plan_update',
+      planId,
       itemId: `plan_${planId}_${stepId}`,
       status,
       items: planItems(current),
@@ -419,7 +419,7 @@ async function runPlan(
     store.setStepStatus(planId, stepId, 'failed', reason, checkpoint);
     endStep(stepId, 'failed', reason);
     cascadeSkips(stepId);
-    emitUpdate(stepId, 'completed');
+    emitUpdate(stepId, 'failed');
     if (halt === 'rollback') rollbackRequested = true;
     else if (halt === 'rolled-back') rolledBack = true;
     else paused = true;
@@ -478,7 +478,7 @@ async function runPlan(
   const denialReason = (outcome: ActingOutcome): string => (
     outcome.output.type === 'execution-denied'
       ? outcome.output.reason ?? 'Execution denied.'
-      : truncate(outcome.preview)
+      : truncate(redactSecretsForModel(outcome.preview))
   );
 
   /** True when the call was refused before it ran — the machine is as it was. */
@@ -616,15 +616,16 @@ async function runPlan(
         return { ...report('failed', reason), unknown: true };
       }
       const code = toolResultExitCode(outcome);
-      if (invocation.capabilityId === 'terminal.execute' && code === undefined
-        && outcome.output.type === 'json' && outcome.output.value && typeof outcome.output.value === 'object'
-        && ('exitCode' in outcome.output.value || 'replayedCompletedResult' in outcome.output.value)) {
+      if (invocation.capabilityId === 'terminal.execute' && code === undefined) {
         return { ...report('failed', 'No fresh command exit code received.'), unknown: true };
       }
-      if (live.rollout) {
+      if (live.rollout || invocation.capabilityId === 'terminal.execute') {
         if (deps.requireExitCode && code === undefined) return report('failed', 'No exit code received.');
         if (typeof code === 'number' && code !== 0) {
-          return putBack(`Command exited with code ${code}.`);
+          const value = outcome.output.type === 'json' ? outcome.output.value : undefined;
+          const stderr = value && typeof value === 'object' && 'stderr' in value && typeof value.stderr === 'string'
+            ? truncate(redactSecretsForModel(value.stderr.trim())) : '';
+          return putBack(`Command exited with code ${code}.${stderr ? ' ' + stderr : ''}`);
         }
       }
       return report('done');
@@ -995,7 +996,15 @@ async function runPlan(
   } else {
     lines.push(`Plan ${planId} paused after a step failure. No step is retried automatically.`);
   }
-  for (const entry of done) lines.push(`- done: ${entry}`);
+  const checks = new Map(initial.steps.filter(step => step.verifyAfter).map(step => [step.id, step.verifyAfter]));
+  for (const entry of done) {
+    const verified = checks.get(entry);
+    lines.push(verified ? '- verified by exit code: ' + verified + ' via ' + entry : '- done: ' + entry);
+  }
+  const finalSteps = store.getById(planId)?.steps ?? [];
+  for (const check of finalSteps) {
+    if (check.verifyAfter && check.status !== 'done') lines.push('- NOT VERIFIED: ' + check.verifyAfter + ' (' + check.status + ')');
+  }
   for (const entry of failed) lines.push(`- FAILED ${describeFailure(entry)}: ${entry.reason}`);
   for (const entry of degraded) {
     lines.push(`- DEGRADED ${describeFailure(entry)}: ${entry.reason} (the rollout continued per policy)`);
@@ -1018,7 +1027,9 @@ async function runPlan(
       + ' Nothing is left to propose.',
     );
   } else if (status === 'paused') {
-    const recovery = getPlanRecovery(store.getById(planId) ?? initial);
+    const pausedPlan = store.getById(planId) ?? initial;
+    const recovery = getPlanRecovery(pausedPlan);
+    lines.push('Plan version: ' + (pausedPlan.revisions?.at(-1)?.version ?? 1));
     lines.push(recovery ? recoveryGuidance(recovery) : 'Do not retry or propose a replacement while paused. Explain the failure and ask the user to choose: resume with plan_resume for fresh approval of unfinished steps, or end the paused plan in the chat banner before proposing a new plan. Ending does not roll back changes.');
   }
   return {

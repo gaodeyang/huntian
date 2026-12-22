@@ -133,3 +133,18 @@ test('ending requires confirmation, can be cancelled and never calls Resume', as
   assert.equal(ends, 1);
   await act(async () => { renderer.unmount(); });
 });
+
+test('a confirmation cannot carry over to a different plan while streaming', async () => {
+  let ends = 0;
+  const view = (id: string) => <I18nProvider locale="en">
+    <PlanResumeBanner state={{ ...resumeState, planId: id }} onEnd={() => { ends++; }} disabled />
+  </I18nProvider>;
+  const renderer = await mount(view('first'));
+  const end = () => renderer.root.findByProps({ 'data-testid': 'plan-banner-end-button' });
+  assert.equal(end().props.disabled, false);
+  await act(async () => { await end().props.onClick(); });
+  await act(async () => renderer.update(view('second')));
+  await act(async () => { await end().props.onClick(); });
+  assert.equal(ends, 0);
+  await act(async () => renderer.unmount());
+});

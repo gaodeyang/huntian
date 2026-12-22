@@ -17,28 +17,50 @@ if (!process.versions.electron) {
     fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'">
       <div id="root"></div><script src="bundle.js"></script>`);
-    const result = require('node:child_process').spawnSync(require('electron'), [__filename, dir], {
-      env: require('../electron/launchEnv.cjs').applyElectronLaunchEnv(process.env), stdio: 'inherit', timeout: 45000,
-    });
-    if (result.error) throw result.error;
-    process.exitCode = result.status ?? 1;
+    fs.writeFileSync(path.join(dir, 'preload.cjs'), `
+      const { contextBridge, ipcRenderer } = require('electron');
+      const invoke = (name, args) => ipcRenderer.invoke('huntian:agent:session:' + name, args);
+      contextBridge.exposeInMainWorld('huntian', {
+        huntianSessionSetPlan: (chatSessionId, record) => invoke('plan:set', { chatSessionId, record }),
+        huntianSessionClaimPlan: chatSessionId => invoke('plan:claim', { chatSessionId }),
+        huntianSessionReleasePlan: chatSessionId => invoke('plan:release', { chatSessionId }),
+        huntianSessionPlanHeartbeat: chatSessionId => invoke('plan:heartbeat', { chatSessionId }),
+        huntianSessionListPlans: () => invoke('plan:list'),
+        huntianSessionGetDeferred: chatSessionId => invoke('deferred:get', { chatSessionId }),
+        huntianSessionSetDeferred: (chatSessionId, questions) => invoke('deferred:set', { chatSessionId, questions }),
+      });
+    `);
+    for (const stage of ['run', 'reopen']) {
+      const result = require('node:child_process').spawnSync(require('electron'), [__filename, stage, dir], {
+        env: require('../electron/launchEnv.cjs').applyElectronLaunchEnv(process.env), stdio: 'inherit', timeout: 45000,
+      });
+      if (result.error) throw result.error;
+      if (result.status !== 0) { process.exitCode = result.status ?? 1; break; }
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
   }
 } else {
-  const { app, BrowserWindow, session } = require('electron');
+  const { app, BrowserWindow, session, ipcMain } = require('electron');
   const assert = require('node:assert/strict');
   const dir = process.argv.at(-1);
   app.setPath('userData', fs.mkdtempSync(path.join(dir, 'profile-')));
   const watchdog = setTimeout(() => { console.error('Approval test timed out'); app.exit(1); }, 30000);
   const run = (win, script) => win.webContents.executeJavaScript(`window.fixture.${script}`);
   async function test() {
+    const { createSessionStore } = require('../electron/bridges/ai/huntianAgent/sessionStore.cjs');
+    const sessionStore = createSessionStore({ root: path.join(dir, 'agent') });
+    const trusted = new Set();
+    require('../electron/bridges/ai/huntianAgent/handlers.cjs').registerHuntianAgentHandlers({
+      ipcMain, stores: { sessionStore }, validateSender: event => trusted.has(event.sender),
+    });
     const isolated = session.fromPartition('agent-approval-test');
     isolated.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_event, cb) => cb({ cancel: true }));
     async function open(id) {
       const win = new BrowserWindow({ show: false, width: 460, height: 740, webPreferences: {
-        sandbox: true, session: isolated, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false,
+        preload: path.join(dir, 'preload.cjs'), sandbox: true, session: isolated, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false,
       } });
+      trusted.add(win.webContents);
       win.webContents.on('console-message', (_event, details) => {
         if (details.level === 'error') console.error(details.message);
       });
@@ -47,6 +69,11 @@ if (!process.versions.electron) {
       return win;
     }
     const a = await open('a');
+    if (process.argv.at(-2) === 'reopen') {
+      assert.deepEqual(await run(a, 'reopen()'), { status: 'completed', version: 2, ended: 'aborted', resumable: false });
+      console.log('PASS: fresh Electron process restored v2 and did not reopen the ended plan');
+      return;
+    }
     const b = await open('b');
     await run(a, "ask('permit')");
     await run(a, 'waitForCard(true)');
@@ -84,6 +111,13 @@ if (!process.versions.electron) {
     assert.deepEqual(await run(a, 'inspectionResult()'), {
       calls: ['huntian/sftp/stat'], evidence: [{ hostId: 'demo', kind: 'file', size: 128 }], paused: true,
     });
+    await run(a, 'beginRepair()');
+    await run(b, 'checkForeign()');
+    await run(b, 'approveRepair()');
+    assert.deepEqual(await run(a, 'finishRepair()'), ['corrected']);
+    console.log('PASS: foreign window cannot end a claimed failure; revision approved across windows');
+    assert.deepEqual(await run(a, 'closePlan()'), { reason: 'aborted', status: 'aborted', approvals: 1, goal: 'New' });
+    console.log('PASS: collapse, expand and end failed plan during reply');
     console.log('PASS: two windows, session switching, locate, approve, reject, stop, timeout, stale replies, input and file inspection');
   }
   app.whenReady().then(test).then(() => { clearTimeout(watchdog); app.exit(0); }, error => { console.error(error); app.exit(1); });

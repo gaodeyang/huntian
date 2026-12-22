@@ -38,6 +38,8 @@ function isFailedToolResult(result: string): boolean {
 }
 
 interface ActiveTurn {
+  planId?: string;
+  tools: Set<string>;
   turnId: string;
   backend: AgentBackend;
   driver: TurnDriver;
@@ -98,6 +100,12 @@ export class AgentRuntime {
     this.toolOutputStore.pruneTerminalSessionEverywhere(terminalSessionId);
   }
 
+  planTurnState(chatSessionId: string, planId: string): 'idle' | 'replying' | 'busy' {
+    const turn = this.activeTurns.get(chatSessionId);
+    if (!turn) return 'idle';
+    return turn.backend === 'policy-ops' && turn.planId === planId && !turn.tools.size ? 'replying' : 'busy';
+  }
+
   async waitForActiveTurn(chatSessionId: string): Promise<void> {
     await this.activeTurnPromises.get(chatSessionId)?.catch(() => {});
   }
@@ -116,7 +124,7 @@ export class AgentRuntime {
     }
 
     const chatSessionId = input.chatSessionId;
-    if (this.activeTurnPromises.has(chatSessionId)) {
+    if (globalOpsPlanStore.isEnding(chatSessionId) || this.activeTurnPromises.has(chatSessionId)) {
       const error = new Error(`Agent turn already in progress for session ${chatSessionId}`);
       (error as Error & { code?: string }).code = 'AGENT_TURN_BUSY';
       throw error;
@@ -147,6 +155,7 @@ export class AgentRuntime {
     }
 
     this.activeTurns.set(chatSessionId, {
+      tools: new Set(),
       turnId,
       backend: input.backend,
       driver,
@@ -219,8 +228,20 @@ export class AgentRuntime {
           event.changes.map(change => change.path),
         );
       }
-      if (event.type === 'plan_update') {
-        sessionStateStore.mergePlan(chatSessionId, event.items);
+      const active = this.activeTurns.get(chatSessionId);
+      // Include meta calls: validation, approval and probe setup precede tool_execution.
+      if (active?.turnId === turnId) {
+        if (event.type === 'tool_call') active.tools.add(event.toolCallId);
+        if (event.type === 'tool_result') active.tools.delete(event.toolCallId);
+        if (event.type === 'tool_execution') {
+          const key = 'execution:' + event.toolCallId;
+          if (event.phase === 'start') active.tools.add(key);
+          else active.tools.delete(key);
+        }
+      }
+      if (active?.turnId === turnId && event.type === 'plan_update') {
+        active.planId = event.planId;
+        sessionStateStore.mergePlan(chatSessionId, event.items, event.planId);
       }
 
       this.traceStore.append(event);

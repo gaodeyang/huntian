@@ -60,6 +60,7 @@ export interface RunnerToolsBundle {
 
 export interface ToolRunnerDeps {
   chain: MiddlewareChain;
+  translate?: (key: string) => string;
   onExecution?: (phase: 'start' | 'end', call: Pick<RunnerToolCall, 'toolCallId' | 'toolName'>, hostId?: string) => void;
   toolsBundle: RunnerToolsBundle;
   signal: AbortSignal;
@@ -102,7 +103,7 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
 export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
   const { chain, toolsBundle, signal, chatSessionId, turnId, permissionMode } = deps;
   const { toolsContext, specByToolName } = toolsBundle;
-  const resolveTarget = deps.resolveTarget
+  const resolveTarget: NonNullable<ToolRunnerDeps['resolveTarget']> = deps.resolveTarget
     ?? ((args: Record<string, unknown>) => ({
       sessionId: typeof args.sessionId === 'string' ? args.sessionId : undefined,
     }));
@@ -220,7 +221,34 @@ export function createToolRunner(deps: ToolRunnerDeps): ToolRunner {
       permissionMode,
       ...(deps.subagentId ? { subagentId: deps.subagentId } : {}),
     };
-    return chain.runOnActing(actingContext, () => executeToolCall(call, stepMessages));
+    const invoke = (ctx: ActingContext, attempt: RunnerToolCall) =>
+      chain.runOnActing(ctx, () => executeToolCall(attempt, stepMessages));
+    let result = await invoke(actingContext, call);
+    const retryable = !call.plan && !external && spec?.policy.write === false
+      && (spec.capabilityId === 'sftp.stat' || spec.capabilityId === 'sftp.list')
+      && typeof call.args.sessionId === 'string' && !!call.args.sessionId;
+    if (retryable && result.executionMs !== undefined && !signal.aborted && result.isError && result.output.type !== 'execution-denied'
+      && /\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b/.test(result.preview)
+      && !/denied|permission|cancel|auth|forbidden/i.test(result.preview)) {
+      // Never reuse a mirrored ASK or bypass a changed permission/target.
+      await new Promise(resolve => setTimeout(resolve, 250));
+      const target = resolveTarget(call.args);
+      const prior = actingContext.call.target;
+      if (!signal.aborted && !!target.hostId && target.sessionId === call.args.sessionId
+        && target.sessionId === prior?.sessionId && target.hostId === prior?.hostId
+        && target.hostname === prior?.hostname && specByToolName.get(call.toolName) === spec
+        && !toolsBundle.externalBindingFor?.(call.toolName)) {
+        const toolCallId = call.toolCallId + ':retry:' + crypto.randomUUID();
+        const retried = await invoke({ ...actingContext, call: { ...actingContext.call, toolCallId, target } }, { ...call, toolCallId });
+        result = { ...retried, executionMs: (result.executionMs ?? 0) + (retried.executionMs ?? 0) };
+      }
+    }
+    if (result.isError && result.output.type !== 'execution-denied' && !signal.aborted
+      && /\b(ETIMEDOUT|timeout|timed out)\b|超时/i.test(result.preview)) {
+      const label = deps.translate?.('ai.plan.toolTimeout') ?? 'Tool response timed out. Check the actual outcome.';
+      return { ...result, preview: label + ' ' + result.preview };
+    }
+    return result;
   };
 
   const toolNameForCapability = (capabilityId: string): string | undefined => {

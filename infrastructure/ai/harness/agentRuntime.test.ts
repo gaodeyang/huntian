@@ -387,3 +387,32 @@ test('AgentRuntime runTurn rejects a concurrent start for the same session', asy
   await first;
   assert.equal(driver.runs.length, 1);
 });
+
+test('only a matching plan reply, not a pending approval, check or unrelated turn, can be stopped by end', async () => {
+  let emit!: TurnDriverContext['emit'];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const runtime = new AgentRuntime({ traceStore: new TraceStore(), drivers: [{ backend: 'policy-ops',
+    async run(_input, ctx) { emit = ctx.emit; await gate; },
+  }] });
+  const run = runtime.runTurn({ backend: 'policy-ops', chatSessionId: 'end', sendScopeKey: 'end', userText: 'test',
+    signal: new AbortController().signal, assistantMsgId: 'a', currentSession: undefined, maxIterations: 1,
+    context: {} as never, ui: {} as never });
+  const state = () => runtime.planTurnState('end', 'p');
+  const update = { id: 'e', type: 'plan_update', planId: 'p', itemId: 'p', status: 'failed', items: [] } as import('./types').AgentEvent;
+  assert.equal(state(), 'busy');
+  emit(update);
+  assert.equal(state(), 'replying');
+  assert.equal(runtime.planTurnState('end', 'other'), 'busy');
+  const call = { id: 'call', toolCallId: 'check', toolName: 'plan_resume' };
+  emit({ ...call, type: 'tool_call', args: {} } as import('./types').AgentEvent);
+  assert.equal(state(), 'busy');
+  emit({ ...call, type: 'tool_result', result: 'ok' } as import('./types').AgentEvent);
+  assert.equal(state(), 'replying');
+  release();
+  await run;
+  assert.equal(state(), 'idle');
+  runtime.getSessionStateStore().mergePlan('end', [], 'new');
+  emit(update);
+  assert.equal(runtime.getSessionStateStore().get('end').planId, 'new');
+});

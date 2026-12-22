@@ -109,6 +109,16 @@ export class InMemoryPlanGrantStore implements PlanGrantStore {
     return this.grants.delete(InMemoryPlanGrantStore.keyOf(key));
   }
 
+  /** Move only the grants computed for a reviewed revision, without re-hashing or duplicating them. */
+  takeApprovedPlan(planId: string, staged: InMemoryPlanGrantStore): void {
+    this.revokePlan(planId);
+    for (const key of staged.grants) {
+      if (!key.startsWith(planId + '\n')) continue;
+      staged.grants.delete(key);
+      this.grants.add(key);
+    }
+  }
+
   revokePlan(planId: string): void {
     const prefix = planId + '\n';
     for (const key of this.grants) if (key.startsWith(prefix)) this.grants.delete(key);
