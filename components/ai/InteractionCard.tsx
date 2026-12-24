@@ -127,7 +127,6 @@ const A2UIInteractionBody: React.FC<{
   });
   const renderedSurface = processor.getSurface(surfaceId);
   const [noteText, setNoteText] = useState('');
-  const [liveValues, setLiveValues] = useState<Record<string, unknown>>({});
 
   const respondRef = React.useRef<((name: string, sourceComponentId: string) => Promise<void>) | null>(null);
 
