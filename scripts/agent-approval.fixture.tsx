@@ -9,7 +9,10 @@ import type { AgentEvent } from '../infrastructure/ai/harness/types';
 import { initGlobalPlanReconcile, getPlanReconcileReports } from '../infrastructure/ai/harness/orchestration/planReconcile';
 import { getGlobalPlanPersistence } from '../infrastructure/ai/harness/policy/planPersistence';
 import { createPlanProposeTool, createPlanResumeTool } from '../infrastructure/ai/harness/turnDrivers/policyOps/opsTools/planTools';
+import { createAskUserTool } from '../infrastructure/ai/harness/turnDrivers/policyOps/opsTools/askUserTool';
+import { validateSurface } from '../infrastructure/ai/harness/turnDrivers/policyOps/opsTools/a2uiSurface';
 import ChatMessageList from '../components/ai/ChatMessageList';
+import { InteractionCard } from '../components/ai/InteractionCard';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { requestApproval, resolveApproval } from '../infrastructure/ai/shared/approvalGate';
 import { requestInteraction } from '../infrastructure/ai/shared/interaction/gate';
@@ -176,6 +179,47 @@ Object.assign(window, { fixture: {
     await waitFor(() => button('Submit decisions')?.disabled === false);
     button('Submit decisions')!.click();
     await waitFor(() => !button('Submit decisions'));
+  },
+  async a2uiCardSafe() {
+    try { return await this.a2uiCard(); }
+    catch (error) { return 'FIXTURE_ERROR: ' + (error instanceof Error ? error.stack || error.message : String(error)); }
+  },
+  async a2uiCard() {
+    const surface = {
+      components: [
+        { id: 'title', component: 'Text', text: 'Deploy nginx' },
+        { id: 'port', component: 'TextField', label: 'Port', value: { '@path': '/port' } },
+        { id: 'mode', component: 'ChoicePicker', label: 'Mode', options: [{ value: 'add', label: 'Add' }, { value: 'replace', label: 'Replace' }], value: { '@path': '/mode' } },
+        { id: 'go', component: 'Button', child: 'gotext', action: { event: { name: 'apply' } } },
+        { id: 'gotext', component: 'Text', text: 'Apply' },
+      ],
+      dataModel: { port: 8080, mode: 'add' },
+    };
+    const invalid = validateSurface('demo', surface);
+    if (invalid.length) throw new Error('fixture surface invalid: ' + JSON.stringify(invalid));
+    let result: unknown;
+    const tool = createAskUserTool({ chatSessionId: 'a', requestInteraction: async request => {
+      flushSync(() => root.render(
+        <I18nProvider locale='en'><TooltipProvider>
+          <InteractionCard request={request} onSubmit={payload => { result = payload; }} />
+        </TooltipProvider></I18nProvider>,
+      ));
+      try {
+        await waitFor(() => document.querySelectorAll('[data-testid=a2ui-card] button').length > 0);
+      } catch {
+        throw new Error('surface never rendered buttons; body=' + document.querySelector('[data-testid=a2ui-card]')!.innerHTML.slice(0, 300));
+      }
+      await new Promise(r => setTimeout(r, 150));
+      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid=a2ui-card] button'));
+      const apply = buttons.find(b => b.textContent?.includes('Apply'));
+      if (!apply) throw new Error('Apply button missing; got: ' + buttons.map(b => b.textContent).join(','));
+      apply.click();
+      await new Promise(r => setTimeout(r, 120));
+      return { interactionId: request.interactionId, status: 'answered', answeredAt: Date.now(),
+        value: result && (result as { value: unknown }).value };
+    } });
+    return (tool.execute as unknown as (i: unknown, o: unknown) => Promise<string>)(
+      { question: 'Confirm deployment', surface }, { toolCallId: 'a2ui-demo' });
   },
   select(id: string) {
     flushSync(() => root.render(

@@ -6,17 +6,19 @@ const { getTempFilePath } = require('../electron/bridges/tempDirBridge.cjs');
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(`${getTempFilePath('agent-approval')}-`);
   try {
+    fs.writeFileSync(path.join(dir, 'stub-url.js'), 'export default "";\n');
     require('esbuild').buildSync({
       absWorkingDir: path.join(__dirname, '..'),
       entryPoints: ['scripts/agent-approval.fixture.tsx'],
       outfile: path.join(dir, 'bundle.js'), bundle: true, platform: 'browser',
       define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false' },
-      external: ['pdfjs-dist/build/pdf.worker.min.mjs?url'],
+      format: 'esm',
+      alias: { 'pdfjs-dist/build/pdf.worker.min.mjs?url': path.join(dir, 'stub-url.js') },
       loader: { '.woff2': 'empty', '.svg': 'empty', '.ttf': 'empty' },
     });
     fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'">
-      <div id="root"></div><script src="bundle.js"></script>`);
+      <div id="root"></div><script type="module" src="bundle.js"></script>`);
     fs.writeFileSync(path.join(dir, 'preload.cjs'), `
       const { contextBridge, ipcRenderer } = require('electron');
       const invoke = (name, args) => ipcRenderer.invoke('huntian:agent:session:' + name, args);
@@ -58,12 +60,15 @@ if (!process.versions.electron) {
     isolated.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_event, cb) => cb({ cancel: true }));
     async function open(id) {
       const win = new BrowserWindow({ show: false, width: 460, height: 740, webPreferences: {
-        preload: path.join(dir, 'preload.cjs'), sandbox: true, session: isolated, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false,
+        preload: path.join(dir, 'preload.cjs'), sandbox: true, session: isolated, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false, webSecurity: false,
       } });
       trusted.add(win.webContents);
-      win.webContents.on('console-message', (_event, details) => {
-        if (details.level === 'error') console.error(details.message);
+      win.webContents.on('console-message', (event) => {
+        const p = event.params || event;
+        console.log('[renderer]', p.message ?? JSON.stringify(p).slice(0, 200));
       });
+      win.webContents.on('did-fail-load', (_e, code, desc, url) => console.log('[fail-load]', code, desc, url));
+      win.webContents.on('render-process-gone', (_e, details) => console.log('[gone]', details.reason));
       await win.loadFile(path.join(dir, 'index.html'));
       await run(win, `select('${id}')`);
       return win;
@@ -106,6 +111,9 @@ if (!process.versions.electron) {
     await run(b, 'waitForQuestion(true)');
     await run(a, 'stop()');
     await run(b, 'waitForQuestion(false)');
+    const a2ui = await run(a, 'a2uiCard()');
+    if (!/apply/.test(a2ui) || !/8080/.test(a2ui)) throw new Error('a2ui card result: ' + a2ui);
+    console.log('PASS: official @a2ui surface rendered and answered in a real window');
     await run(a, 'inspect()');
     await run(b, 'approveInspection()');
     assert.deepEqual(await run(a, 'inspectionResult()'), {

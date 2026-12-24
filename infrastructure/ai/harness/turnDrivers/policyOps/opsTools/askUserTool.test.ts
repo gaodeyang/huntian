@@ -165,3 +165,51 @@ test('askUserDeclaration exposes a provider-layer function tool', () => {
   assert.deepEqual(schema.required, ['question']);
   assert.equal(schema.additionalProperties, false);
 });
+
+test('ask_user validates an A2UI surface through the official processor and returns the action payload', async () => {
+  const { requests, execute } = setup({
+    value: { action: { name: 'apply', sourceComponentId: 'go' }, values: { port: 9090 } },
+  });
+  const content = await execute(
+    {
+      question: 'Confirm the nginx deployment',
+      surface: {
+        components: [
+          { id: 'root', component: 'Column', children: ['port', 'go'] },
+          { id: 'port', component: 'TextField', label: 'Port', value: { '@path': '/defaults/port' } },
+          { id: 'gotext', component: 'Text', text: 'Apply' },
+          { id: 'go', component: 'Button', child: 'gotext', action: { event: { name: 'apply' } } },
+        ],
+        dataModel: { defaults: { port: 8080 } },
+      },
+    },
+    { toolCallId: 'call-a2ui' },
+  );
+
+  assert.equal(requests.length, 1);
+  const request = requests[0];
+  assert.equal(request.kind, 'a2ui');
+  assert.equal((request.surface?.components as unknown[] | undefined)?.length, 4);
+  assert.deepEqual(request.surface?.dataModel, { defaults: { port: 8080 } });
+  assert.match(content, /"action"/);
+  assert.match(content, /"apply"/);
+});
+
+test('an invalid surface raises no card and reports the exact errors to the model', async () => {
+  const { requests, execute } = setup();
+  for (const bad of [
+    { components: [] },
+    { components: [{ id: 'a', component: 'iframe', src: 'https://evil' }] },
+    { components: Array.from({ length: 41 }, (_, i) => ({ id: 't' + i, component: 'Text', text: 'x' })) },
+    { components: 'nope' },
+  ]) {
+    const content = await execute({ question: 'q', surface: bad }, { toolCallId: 'call-bad' });
+    assert.match(content, /Surface rejected/, JSON.stringify(bad));
+  }
+  const mixed = await execute(
+    { question: 'q', surface: { components: [{ id: 'r', component: 'Text', text: 'x' }, { id: 'b', component: 'Button', child: 'r', action: { event: { name: 'go' } } }] }, options: [{ label: 'x' }] },
+    { toolCallId: 'call-mixed' },
+  );
+  assert.match(mixed, /take no options or schema/);
+  assert.equal(requests.length, 0);
+});

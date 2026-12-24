@@ -28,6 +28,12 @@ import {
   type InteractionFormField,
   type InteractionFormValidationIssue,
 } from '../../domain/interactionForm';
+import {
+  buildSurfaceMessages,
+} from '../../infrastructure/ai/harness/turnDrivers/policyOps/opsTools/a2uiSurface';
+import { MessageProcessor } from '@a2ui/web_core';
+import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
+import { A2uiSurface } from '@a2ui/react';
 import type {
   InteractionRequest,
   PlanStepView,
@@ -83,6 +89,141 @@ export interface InteractionCardProps {
 }
 
 type RenderMode = 'questions' | 'select' | 'multiselect' | 'form';
+
+/**
+ * The `a2ui` body — the same card chrome and respond contract as every other
+ * interaction, with the OFFICIAL @a2ui renderer as the body. The
+ * MessageProcessor validates and materializes the surface (already vetted by
+ * the tool), `A2uiSurface` renders the basic catalog, and the processor's
+ * actionHandler routes button presses into the one-shot interaction answer.
+ * User input travels back via the renderer data model (`sendDataModel`).
+ */
+const A2UIInteractionBody: React.FC<{
+  request: InteractionRequest;
+  labels?: InteractionCardLabels;
+  /** The A2UI declaration: kind 'a2ui' carries it; migrated kinds build one. */
+  surfaceInput: { components?: unknown; dataModel?: unknown };
+  /** Maps the renderer's (action, values) into the kind's answer payload. */
+  buildPayload: (action: { name: string; sourceComponentId: string }, values: Record<string, unknown>) => InteractionCardSubmitPayload;
+  /** Gate for the generic submit button when the surface has no Button. */
+  isComplete: (values: Record<string, unknown>) => boolean;
+  allowNote?: boolean;
+  onSubmit?: (payload: InteractionCardSubmitPayload) => void | Promise<void>;
+  onSkip?: () => void | Promise<void>;
+  onDefer?: () => void | Promise<void>;
+  onCancel?: () => void | Promise<void>;
+}> = ({ request, labels, surfaceInput, buildPayload, isComplete, allowNote, onSubmit, onSkip, onDefer, onCancel }) => {
+  const { t } = useI18n();
+  const surfaceId = `surface_${request.interactionId}`;
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const [processor] = useState(() => {
+    const instance = new MessageProcessor([basicCatalog], action => {
+      void respondRef.current?.(action.name, action.sourceComponentId);
+    });
+    instance.processMessages(buildSurfaceMessages(surfaceId, surfaceInput) as never);
+    return instance;
+  });
+  const renderedSurface = processor.getSurface(surfaceId);
+  const [noteText, setNoteText] = useState('');
+  const [liveValues, setLiveValues] = useState<Record<string, unknown>>({});
+
+  const respondRef = React.useRef<((name: string, sourceComponentId: string) => Promise<void>) | null>(null);
+
+  const respond = async (action: () => void | Promise<void> | undefined) => {
+    if (submitting || !action) return;
+    setSubmitting(true);
+    setError('');
+    try {
+      await action();
+    } catch (responseError) {
+      setError(responseError instanceof Error ? responseError.message : String(responseError));
+      setSubmitting(false);
+    }
+  };
+
+  const hasButton = useMemo(() => Array.isArray(surfaceInput.components)
+    && surfaceInput.components.some(entry => (entry as { component?: unknown })?.component === 'Button'),
+    [surfaceInput]);
+
+  const currentValues = () => {
+    const reported = processor.getRendererDataModel('1.0') as
+      | { surfaces?: Record<string, unknown> }
+      | undefined;
+    const model = reported?.surfaces?.[surfaceId];
+    return { ...(liveValues ?? {}), ...((model as Record<string, unknown>) ?? {}) };
+  };
+  const submitWith = (name: string, sourceComponentId: string) => respond(() =>
+    onSubmit?.(buildPayload({ name, sourceComponentId }, currentValues())));
+  respondRef.current = submitWith;
+
+  return (
+    <div className="rounded-lg border border-border/70 bg-card/70 p-3 space-y-3" data-testid="a2ui-card">
+      <div className="flex items-start gap-2">
+        <MessageCircleQuestion size={16} className="mt-0.5 shrink-0 text-blue-500" />
+        <div className="min-w-0">
+          <div className="text-sm font-medium">{labels?.title ?? request.title}</div>
+          {(labels?.description ?? request.why ?? request.description) ? (
+            <div className="text-xs text-muted-foreground leading-5">{labels?.description ?? request.why ?? request.description}</div>
+          ) : null}
+          {request.badge ? (
+            <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-muted/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+              <Bot size={10} />
+              {request.badge}
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {renderedSurface ? (
+        <A2uiSurface surface={renderedSurface} />
+      ) : (
+        <p className="text-xs text-destructive" data-testid="a2ui-invalid">{t('ai.a2ui.invalid')}</p>
+      )}
+
+      {allowNote ? (
+        <input
+          type="text"
+          disabled={submitting}
+          value={noteText}
+          onChange={event => setNoteText(event.target.value)}
+          placeholder={labels?.note ?? t('ai.interaction.notePlaceholder')}
+          className={inputClass}
+        />
+      ) : null}
+
+      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+
+      <div className="flex flex-wrap justify-end gap-2">
+        {onCancel ? (
+          <Button variant="ghost" size="sm" disabled={submitting} onClick={() => void respond(onCancel)}>
+            {labels?.cancel ?? t('common.cancel')}
+          </Button>
+        ) : null}
+        {onSkip ? (
+          <Button variant="ghost" size="sm" disabled={submitting} onClick={() => void respond(onSkip)}>
+            {labels?.skip ?? t('ai.interaction.skip')}
+          </Button>
+        ) : null}
+        {onDefer ? (
+          <Button variant="outline" size="sm" disabled={submitting} onClick={() => void respond(onDefer)}>
+            {labels?.defer ?? t('ai.interaction.defer')}
+          </Button>
+        ) : null}
+        {onSubmit && !hasButton ? (
+          <Button
+            size="sm"
+            disabled={submitting || !isComplete(currentValues())}
+            onClick={() => submitWith('submit', 'surface')}
+          >
+            {labels?.submit ?? t('ai.interaction.submit')}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+};
 
 function validationMessage(
   validationIssue: InteractionFormValidationIssue,
@@ -223,6 +364,21 @@ export const InteractionCard: React.FC<InteractionCardProps> = ({
         onSubmit={onSubmit ? (payload) => onSubmit(payload) : undefined}
         onSkip={onSkip}
         onDefer={onDefer}
+      />
+    );
+  }
+  if (request.kind === 'a2ui' && request.surface) {
+    return (
+      <A2UIInteractionBody
+        request={request}
+        labels={labels}
+        surfaceInput={request.surface}
+        buildPayload={(action, values) => ({ value: { action, values } })}
+        isComplete={() => true}
+        onSubmit={onSubmit}
+        onSkip={onSkip}
+        onDefer={onDefer}
+        onCancel={onCancel}
       />
     );
   }

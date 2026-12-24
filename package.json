@@ -84,6 +84,9 @@
     "test:plugin-host-drawn:electron": "electron electron/plugins/hostReactUi.live.test.cjs"
   },
   "dependencies": {
+    "@a2ui/catalog-foundation": "0.1.0",
+    "@a2ui/react": "0.17.3",
+    "@a2ui/web_core": "0.19.1",
     "@aws-sdk/client-s3": "^3.956.0",
     "@huntian/plugin-cli": "0.1.0-internal.1",
     "@huntian/plugin-contract": "0.1.0-internal.1",

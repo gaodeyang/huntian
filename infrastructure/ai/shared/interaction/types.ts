@@ -25,7 +25,7 @@ export interface InteractionQuestion {
   options?: Array<{ label: string; description?: string }> | null;
 }
 
-export type InteractionKind = 'confirm' | 'select' | 'multiselect' | 'form' | 'plan-approval';
+export type InteractionKind = 'confirm' | 'select' | 'multiselect' | 'form' | 'plan-approval' | 'a2ui';
 
 /**
  * Who raised the interaction.
@@ -177,6 +177,12 @@ export interface InteractionRequest {
   allowOther?: boolean;
   /** JSON Schema for `form` kind (domain/interactionForm engine). */
   schema?: Record<string, unknown>;
+  /**
+   * A2UI payload for `a2ui` kind — the official v1.0 component table plus an
+   * optional dataModel, already budget-checked and validated through the
+   * official @a2ui processor before the card is raised.
+   */
+  surface?: { components?: unknown; dataModel?: unknown };
   /** Codex-compatible question shape, for `source: 'codex-app-server'`. */
   questions?: InteractionQuestion[];
   /** Plan approval payload, for `plan-approval` kind. */

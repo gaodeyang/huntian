@@ -267,6 +267,7 @@ export const ruAiMessages: Messages = {
   'ai.codebuddy.elicitation.validation.option': 'Выберите допустимый вариант для «{field}».',
 
   // AI generic interaction protocol (docs/huntian/interactions.md)
+  'ai.a2ui.invalid': 'Не удалось отобразить эту форму.',
   'ai.interaction.title': 'Требуется ваш ответ',
   'ai.interaction.description': 'Ответьте, чтобы продолжить текущий ход.',
   'ai.interaction.submit': 'Продолжить',

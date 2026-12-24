@@ -19,17 +19,24 @@ import type {
   InteractionScope,
 } from '../../../../shared/interaction/types';
 import { globalOpsPlanStore, type OpsPlanStore } from '../../../policy/planStore';
+import {
+  checkSurfaceBudget,
+  validateSurface,
+  type AskUserSurfaceInput,
+} from './a2uiSurface';
 
 export const ASK_USER_TOOL_NAME = 'ask_user';
 
 export interface AskUserToolInput {
   question: string;
   why?: string;
-  kind?: 'select' | 'multiselect' | 'form';
+  kind?: 'select' | 'multiselect' | 'form' | 'a2ui';
   options?: Array<{ value?: string; label: string; description?: string }>;
   allowOther?: boolean;
   schema?: Record<string, unknown>;
   allowDefer?: boolean;
+  /** A2UI declarative surface — implies kind "a2ui"; validated before any card is raised. */
+  surface?: { components?: unknown; dataModel?: unknown };
 }
 
 const ASK_USER_INPUT_SCHEMA: JSONSchema7 = {
@@ -45,8 +52,18 @@ const ASK_USER_INPUT_SCHEMA: JSONSchema7 = {
     },
     kind: {
       type: 'string',
-      enum: ['select', 'multiselect', 'form'],
-      description: 'select = one choice; multiselect = several choices; form = schema-driven input. Defaults to form.',
+      enum: ['select', 'multiselect', 'form', 'a2ui'],
+      description: 'select = one choice; multiselect = several choices; form = schema-driven input; a2ui = declarative surface (pass `surface`). Defaults to form.',
+    },
+    surface: {
+      type: 'object',
+      description: 'A2UI surface for kind=a2ui: a component tree over the Huntian catalog (text, heading, badge, alert, divider, row, column, textField, numberField, select, checkbox, switch, button, hostSelector) plus an optional dataModel. Props may reference dataModel values via {"@path": "/json/pointer"}. hostSelector renders the real vault host list — supply only label/multiple/required, never host data. At least one button with an action is required. Invalid trees are rejected and nothing is shown.',
+      required: ['components'],
+      properties: {
+        components: { type: 'array', minItems: 1, items: { type: 'object' } },
+        dataModel: { type: 'object' },
+      },
+      additionalProperties: false,
     },
     options: {
       type: 'array',
@@ -127,9 +144,29 @@ export function createAskUserTool(deps: CreateAskUserToolDeps): AgentToolsBundle
     description: ASK_USER_DESCRIPTION,
     inputSchema: jsonSchema<AskUserToolInput>(ASK_USER_INPUT_SCHEMA),
     execute: async (input, { toolCallId }) => {
+      // The A2UI trust boundary: budget limits and the OFFICIAL processor's
+      // zod validation run BEFORE any card exists. A rejected surface never
+      // reaches the user — the model gets the errors to fix instead.
+      let surface: AskUserSurfaceInput | undefined;
+      if (input.surface !== undefined) {
+        if (input.options || input.schema) {
+          return 'Surface questions take no options or schema. Fix the arguments and call again.';
+        }
+        const budgetErrors = checkSurfaceBudget(input.surface);
+        if (budgetErrors.length > 0) {
+          return `Surface rejected — fix these problems and call again:\n- ${budgetErrors.join('\n- ')}`;
+        }
+        const official = validateSurface(`surface_${toolCallId}`, input.surface);
+        if (official.length > 0) {
+          const messages = official.map(error => `${error.code ?? 'VALIDATION'}: ${error.message ?? 'invalid surface'}`);
+          return `Surface rejected — fix these problems and call again:\n- ${messages.join('\n- ')}`;
+        }
+        surface = input.surface;
+      }
+      const kind = surface ? 'a2ui' : input.kind ?? 'form';
       const request: InteractionRequest = {
         interactionId: `int_${toolCallId}`,
-        kind: input.kind ?? 'form',
+        kind,
         source: 'huntian',
         backend: 'policy-ops',
         chatSessionId: deps.chatSessionId,
@@ -150,6 +187,7 @@ export function createAskUserTool(deps: CreateAskUserToolDeps): AgentToolsBundle
           : {}),
         ...(input.allowOther ? { allowOther: true } : {}),
         ...(input.schema ? { schema: input.schema } : {}),
+        ...(surface ? { surface } : {}),
         ...(deps.scope ? { scope: deps.scope } : {}),
         persistence: 'turn',
         allowDefer: input.allowDefer !== false,

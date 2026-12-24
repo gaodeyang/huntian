@@ -280,6 +280,7 @@ export const zhCNAiMessages: Messages = {
   'ai.codebuddy.elicitation.validation.option': '请为 {field} 选择有效选项。',
 
   // AI generic interaction protocol (docs/huntian/interactions.md)
+  'ai.a2ui.invalid': '无法显示此表单。',
   'ai.interaction.title': '需要你的输入',
   'ai.interaction.description': '回答后当前回合将继续。',
   'ai.interaction.submit': '继续',

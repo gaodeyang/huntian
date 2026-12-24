@@ -280,6 +280,7 @@ export const enAiMessages: Messages = {
   'ai.codebuddy.elicitation.validation.option': 'Select a valid option for {field}.',
 
   // AI generic interaction protocol (docs/huntian/interactions.md)
+  'ai.a2ui.invalid': 'This form could not be displayed.',
   'ai.interaction.title': 'Your input is needed',
   'ai.interaction.description': 'Answer to continue the current turn.',
   'ai.interaction.submit': 'Continue',
